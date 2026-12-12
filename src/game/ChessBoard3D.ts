@@ -15,6 +15,9 @@ const CYAN_HEX = 0x2ae6d5;
 const LEGAL_CYAN_HEX = 0x38e8ff;
 const CAPTURE_CRIMSON_HEX = 0xff4a38;
 const CHECK_CRIMSON_HEX = 0xff2238;
+const TRAINER_FROM_HEX = 0x34d399;
+const TRAINER_TO_HEX = 0x10b981;
+const TRAINER_TO_ACCENT_HEX = 0x6ee7b7;
 
 const HIGHLIGHT_Y = 0.008;
 const RIPPLE_Y = 0.011;
@@ -419,6 +422,71 @@ function createCheckBeaconMaterial(): THREE.ShaderMaterial {
   });
 }
 
+function createTrainerHintMaterial(
+  colorHex: number,
+  accentHex: number,
+  mode: number,
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uAccent: { value: new THREE.Color(accentHex) },
+      uTime: { value: 0 },
+      uMode: { value: mode }, // 0: from ring, 1: to target beacon
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      uniform vec3 uAccent;
+      uniform float uTime;
+      uniform float uMode;
+      varying vec2 vUv;
+
+      void main() {
+        vec2 c = vUv - 0.5;
+        float r = length(c);
+        vec2 p = abs(c) * 2.0;
+        float edge = max(p.x, p.y);
+        float minAxis = min(p.x, p.y);
+
+        float border = smoothstep(0.76, 0.92, edge) * smoothstep(1.0, 0.94, edge);
+        float corner = smoothstep(0.46, 0.62, minAxis) * smoothstep(0.74, 0.90, edge) * smoothstep(1.0, 0.94, edge);
+
+        if (uMode < 0.5) {
+          // Soft emerald-gold pulsing ring around source piece
+          float pulse = 0.72 + 0.28 * sin(uTime * 3.8);
+          float ringR = 0.36 + 0.018 * sin(uTime * 3.8);
+          float ring = smoothstep(0.052, 0.008, abs(r - ringR));
+          float wash = smoothstep(0.46, 0.16, r) * 0.20;
+          vec3 col = mix(uColor, uAccent, corner * 0.45 + border * 0.25);
+          float alpha = (ring * 0.92 + corner * 0.75 + border * 0.38 + wash) * pulse;
+          gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+        } else {
+          // Bright emerald-gold pulsing destination beacon
+          float pulse = 0.68 + 0.32 * sin(uTime * 5.0);
+          float waveR = fract(uTime * 0.78) * 0.44;
+          float waveRing = smoothstep(0.052, 0.008, abs(r - waveR)) * (1.0 - waveR / 0.46);
+          float steadyRing = smoothstep(0.044, 0.008, abs(r - 0.26));
+          float core = smoothstep(0.16, 0.02, r) * (0.62 + 0.28 * pulse);
+          float halo = smoothstep(0.46, 0.08, r) * 0.32;
+          vec3 col = mix(uColor, uAccent, clamp(core + waveRing * 0.6 + steadyRing * 0.4, 0.0, 1.0));
+          float alpha = (core + steadyRing * 0.85 + waveRing * 0.9 + border * 0.78 + corner * 0.8 + halo) * (0.84 + 0.16 * pulse);
+          gl_FragColor = vec4(col * 1.15, clamp(alpha, 0.0, 1.0));
+        }
+      }
+    `,
+  });
+}
+
 function createEchoRippleMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true,
@@ -475,6 +543,11 @@ export class ChessBoard3D {
 
   private checkMesh!: THREE.Mesh;
   private checkMaterial!: THREE.ShaderMaterial;
+
+  private trainerFromMesh!: THREE.Mesh;
+  private trainerFromMaterial!: THREE.ShaderMaterial;
+  private trainerToMesh!: THREE.Mesh;
+  private trainerToMaterial!: THREE.ShaderMaterial;
 
   private legalMarkers: LegalMarkerEntry[] = [];
   private ripples: RippleEntry[] = [];
@@ -839,6 +912,28 @@ export class ChessBoard3D {
     this.checkMesh.renderOrder = 5;
     overlayGroup.add(this.checkMesh);
 
+    // Opening Trainer from & to hint planes (kept separate from clearHighlights)
+    this.trainerFromMaterial = createTrainerHintMaterial(
+      TRAINER_FROM_HEX,
+      GOLD_HEX,
+      0,
+    );
+    this.trainerFromMesh = new THREE.Mesh(tilePlaneGeo, this.trainerFromMaterial);
+    this.trainerFromMesh.position.y = HIGHLIGHT_Y + 0.002;
+    this.trainerFromMesh.visible = false;
+    this.trainerFromMesh.renderOrder = 5;
+
+    this.trainerToMaterial = createTrainerHintMaterial(
+      TRAINER_TO_HEX,
+      TRAINER_TO_ACCENT_HEX,
+      1,
+    );
+    this.trainerToMesh = new THREE.Mesh(tilePlaneGeo, this.trainerToMaterial);
+    this.trainerToMesh.position.y = HIGHLIGHT_Y + 0.002;
+    this.trainerToMesh.visible = false;
+    this.trainerToMesh.renderOrder = 5;
+    overlayGroup.add(this.trainerFromMesh, this.trainerToMesh);
+
     // Pooled legal move markers (32 covers any possible single-piece move count)
     for (let i = 0; i < MAX_LEGAL_MARKERS; i++) {
       const mat = createLegalMoveMaterial();
@@ -949,6 +1044,27 @@ export class ChessBoard3D {
     this.checkMesh.visible = true;
   }
 
+  public setTrainerHint(from: SquareName | null, to: SquareName | null): void {
+    if (this.disposed) return;
+    if (from) {
+      this.trainerFromMesh.position.copy(squareToWorld(from, HIGHLIGHT_Y + 0.002));
+      this.trainerFromMesh.visible = true;
+    } else {
+      this.trainerFromMesh.visible = false;
+    }
+
+    if (to) {
+      this.trainerToMesh.position.copy(squareToWorld(to, HIGHLIGHT_Y + 0.002));
+      this.trainerToMesh.visible = true;
+    } else {
+      this.trainerToMesh.visible = false;
+    }
+  }
+
+  public clearTrainerHint(): void {
+    this.setTrainerHint(null, null);
+  }
+
   clearHighlights(): void {
     this.setHoverSquare(null);
     this.setSelectedSquare(null);
@@ -981,6 +1097,12 @@ export class ChessBoard3D {
     this.selectedMaterial.uniforms.uTime.value = elapsed;
     this.lastMoveMaterial.uniforms.uTime.value = elapsed;
     this.checkMaterial.uniforms.uTime.value = elapsed;
+    if (this.trainerFromMesh.visible) {
+      this.trainerFromMaterial.uniforms.uTime.value = elapsed;
+    }
+    if (this.trainerToMesh.visible) {
+      this.trainerToMaterial.uniforms.uTime.value = elapsed;
+    }
 
     for (const marker of this.legalMarkers) {
       if (marker.mesh.visible) {

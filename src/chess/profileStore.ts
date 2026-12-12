@@ -1,5 +1,11 @@
 import type { AIDifficulty, ChessColor } from './types.ts';
 import {
+  OPENINGS_BY_ID,
+  type DrillEvaluation,
+  type OpeningProgressEntry,
+  type OpeningStarCount,
+} from './openings.ts';
+import {
   AI_DIFFICULTY_LIST,
   createDefaultLedger,
   loadEloLedger,
@@ -34,6 +40,7 @@ export interface PlayerProfile {
   updatedAt: string;
   ledger: EloLedger;
   activeMatch: SavedMatchSnapshot | null;
+  openingProgress: Record<string, OpeningProgressEntry>;
 }
 
 export interface ProfileStoreState {
@@ -96,6 +103,60 @@ export function sanitizeProfileName(raw: string): string {
 
 function isFiniteNonNegNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+export function sanitizeOpeningProgress(
+  raw: unknown,
+): Record<string, OpeningProgressEntry> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+
+  const now = new Date().toISOString();
+  const out: Record<string, OpeningProgressEntry> = {};
+
+  for (const [openingId, item] of Object.entries(
+    raw as Record<string, unknown>,
+  )) {
+    if (!Object.prototype.hasOwnProperty.call(OPENINGS_BY_ID, openingId)) {
+      continue;
+    }
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      continue;
+    }
+    const r = item as Record<string, unknown>;
+
+    const rawStars =
+      typeof r.stars === 'number' && Number.isFinite(r.stars)
+        ? Math.floor(r.stars)
+        : 0;
+    const stars = Math.min(3, Math.max(0, rawStars)) as OpeningStarCount;
+
+    const bestTimeSec =
+      r.bestTimeSec === null || r.bestTimeSec === undefined
+        ? null
+        : isFiniteNonNegNumber(r.bestTimeSec)
+          ? r.bestTimeSec
+          : null;
+
+    const completions = isFiniteNonNegNumber(r.completions)
+      ? Math.floor(r.completions)
+      : 0;
+
+    const updatedAt =
+      typeof r.updatedAt === 'string' && r.updatedAt.trim().length > 0
+        ? r.updatedAt.trim()
+        : now;
+
+    out[openingId] = {
+      stars,
+      bestTimeSec,
+      completions,
+      updatedAt,
+    };
+  }
+
+  return out;
 }
 
 function sanitizeSavedMatchSnapshot(raw: unknown): SavedMatchSnapshot | null {
@@ -184,6 +245,7 @@ export function createDefaultProfileStore(
     updatedAt: now,
     ledger,
     activeMatch: null,
+    openingProgress: {},
   };
   return {
     version: 1,
@@ -226,6 +288,7 @@ export function createProfileInStore(
     updatedAt: now,
     ledger: createDefaultLedger(),
     activeMatch: null,
+    openingProgress: {},
   };
 
   return {
@@ -352,6 +415,67 @@ export function saveActiveMatchInStore(
   };
 }
 
+export function recordOpeningResultInStore(
+  state: ProfileStoreState,
+  openingId: string,
+  evalResult: DrillEvaluation,
+): ProfileStoreState {
+  if (!Object.prototype.hasOwnProperty.call(OPENINGS_BY_ID, openingId)) {
+    return state;
+  }
+
+  const active = getActiveProfile(state);
+  const prev = active.openingProgress[openingId];
+  const prevStars: OpeningStarCount = prev ? prev.stars : 0;
+  const rawEvalStars =
+    typeof evalResult.stars === 'number' && Number.isFinite(evalResult.stars)
+      ? Math.floor(evalResult.stars)
+      : 0;
+  const clampedEvalStars = Math.min(
+    3,
+    Math.max(0, rawEvalStars),
+  ) as OpeningStarCount;
+  const stars = Math.max(prevStars, clampedEvalStars) as OpeningStarCount;
+
+  const completions = (prev ? prev.completions : 0) + 1;
+  const isCleanRun = evalResult.hintsUsed === 0 && evalResult.mistakes === 0;
+  const cleanSec =
+    isCleanRun && isFiniteNonNegNumber(evalResult.thinkTimeSec)
+      ? Math.round(evalResult.thinkTimeSec * 10) / 10
+      : null;
+
+  let bestTimeSec: number | null = prev ? prev.bestTimeSec : null;
+  if (cleanSec !== null) {
+    bestTimeSec =
+      bestTimeSec === null ? cleanSec : Math.min(bestTimeSec, cleanSec);
+  }
+
+  const now = new Date().toISOString();
+  const nextEntry: OpeningProgressEntry = {
+    stars,
+    bestTimeSec,
+    completions,
+    updatedAt: now,
+  };
+
+  return {
+    ...state,
+    activeProfileId: active.id,
+    profiles: state.profiles.map((p) =>
+      p.id === active.id
+        ? {
+            ...p,
+            openingProgress: {
+              ...p.openingProgress,
+              [openingId]: nextEntry,
+            },
+            updatedAt: now,
+          }
+        : p,
+    ),
+  };
+}
+
 export function getLeaderboard(state: ProfileStoreState): LeaderboardRow[] {
   const sorted = [...state.profiles].sort((a, b) => {
     if (b.ledger.currentElo !== a.ledger.currentElo) {
@@ -466,6 +590,7 @@ function sanitizeProfileStoreState(
       p.activeMatch === null || p.activeMatch === undefined
         ? null
         : sanitizeSavedMatchSnapshot(p.activeMatch);
+    const openingProgress = sanitizeOpeningProgress(p.openingProgress);
 
     profiles.push({
       id,
@@ -474,6 +599,7 @@ function sanitizeProfileStoreState(
       updatedAt,
       ledger,
       activeMatch,
+      openingProgress,
     });
   }
 

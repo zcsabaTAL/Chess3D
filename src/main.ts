@@ -156,6 +156,15 @@ function mountArena(
     onDeleteProfile: (profileId) => app.deleteProfile(profileId),
     onExportBackup: () => app.exportProfilesBackup(),
     onImportBackup: (rawJson) => app.importProfilesBackup(rawJson),
+    onOpenOpeningTrainer: (openingId, mode) =>
+      app.openOpeningTrainer(openingId, mode),
+    onExitTrainerToArena: () => app.exitOpeningTrainerToArena(),
+    onSelectTrainerOpening: (openingId) => app.selectTrainerOpening(openingId),
+    onSetTrainerMode: (mode) => app.setTrainerMode(mode),
+    onRestartTrainerLine: () => app.restartTrainerLine(),
+    onRequestTrainerHint: () => app.requestTrainerHint(),
+    onNextTrainerOpening: () => app.nextTrainerOpening(),
+    onPlayMiddlegameFromTrainer: () => app.playMiddlegameFromTrainer(),
   });
 
   ui.syncState(app.getState());

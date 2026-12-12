@@ -37,7 +37,9 @@ import {
   getLeaderboard,
   importProfileStoreJson,
   loadProfileStore,
+  recordOpeningResultInStore,
   renameProfileInStore,
+  sanitizeOpeningProgress,
   sanitizeProfileName,
   saveActiveMatchInStore,
   saveProfileStore,
@@ -45,6 +47,14 @@ import {
   updateActiveProfileLedger,
   type SavedMatchSnapshot,
 } from './profileStore.ts';
+import {
+  OPENINGS_BY_ID,
+  OPENINGS_CATALOG,
+  countPlayerMoves,
+  evaluateDrillStars,
+  getOpeningById,
+  summarizeOpeningMastery,
+} from './openings.ts';
 import type { AIDifficulty } from './types.ts';
 
 test('initializes 32 pieces with stable IDs across moves and undo', () => {
@@ -1239,4 +1249,406 @@ test('createDefaultProfileStore migrates legacy EloLedger cleanly and Node stora
   assert.equal(safeLoaded.profiles.length, 1);
   assert.equal(getActiveProfile(safeLoaded).ledger.currentElo, STARTING_ELO);
   saveProfileStore(migrated);
+});
+
+test('OPENINGS_CATALOG contains 12 legal classical openings (6 White, 6 Black) verified move-by-move via ChessGame', () => {
+  assert.equal(OPENINGS_CATALOG.length, 12);
+  assert.equal(Object.keys(OPENINGS_BY_ID).length, 12);
+
+  const seenIds = new Set<string>();
+  let whiteCount = 0;
+  let blackCount = 0;
+
+  for (const opening of OPENINGS_CATALOG) {
+    assert.ok(opening.id.length > 0);
+    assert.equal(seenIds.has(opening.id), false, `Duplicate opening id: ${opening.id}`);
+    seenIds.add(opening.id);
+
+    assert.equal(getOpeningById(opening.id), opening);
+    assert.ok(opening.name.trim().length > 0);
+    assert.match(opening.eco, /^[A-E]\d{2}$/);
+    assert.ok(opening.tagline.trim().length > 0);
+    assert.ok(opening.parSeconds > 0);
+
+    if (opening.side === 'w') {
+      whiteCount += 1;
+    } else {
+      blackCount += 1;
+    }
+
+    const expectedPlayerMoves = opening.id === 'fried_liver' ? 6 : 5;
+    assert.equal(
+      countPlayerMoves(opening),
+      expectedPlayerMoves,
+      `Expected ${expectedPlayerMoves} player moves for ${opening.id}`,
+    );
+
+    // Replay every move through ChessGame and verify exact from, to, and SAN
+    const game = new ChessGame();
+    for (let ply = 0; ply < opening.moves.length; ply++) {
+      const step = opening.moves[ply];
+      assert.ok(step.note.trim().length > 0, `${opening.id} ply ${ply} missing note`);
+      const res = game.makeMove(step.from, step.to);
+      assert.ok(
+        res,
+        `${opening.id} ply ${ply} (${step.san} ${step.from}->${step.to}) must be legal`,
+      );
+      assert.equal(
+        res.record.san,
+        step.san,
+        `${opening.id} ply ${ply}: expected SAN ${step.san}, got ${res.record.san}`,
+      );
+      assert.equal(res.record.from, step.from);
+      assert.equal(res.record.to, step.to);
+    }
+
+    // Also confirm replaySanMoves agrees with the exact sequence
+    const replayGame = new ChessGame();
+    assert.equal(
+      replayGame.replaySanMoves(opening.moves.map((m) => m.san)),
+      true,
+      `${opening.id} replaySanMoves failed`,
+    );
+    assert.equal(replayGame.getFen(), game.getFen());
+  }
+
+  assert.equal(whiteCount, 6);
+  assert.equal(blackCount, 6);
+  assert.equal(getOpeningById('nonexistent_opening'), undefined);
+  assert.equal(getOpeningById('__proto__'), undefined);
+});
+
+test('evaluateDrillStars awards exact 3, 2, 1, and 0 stars across time, hints, and mistake thresholds', () => {
+  // 3 Stars: 0 hints, 0 mistakes, strictly under par AND exact par boundary
+  const threeFast = evaluateDrillStars({
+    thinkTimeSec: 18.4,
+    parSeconds: 30,
+    hintsUsed: 0,
+    mistakes: 0,
+  });
+  assert.equal(threeFast.stars, 3);
+  assert.equal(threeFast.isMastered, true);
+  assert.equal(threeFast.summary, 'Mastered! Flawless recall within par time.');
+
+  const threeExactPar = evaluateDrillStars({
+    thinkTimeSec: 30,
+    parSeconds: 30,
+    hintsUsed: 0,
+    mistakes: 0,
+  });
+  assert.equal(threeExactPar.stars, 3);
+  assert.equal(threeExactPar.isMastered, true);
+
+  // 2 Stars: flawless recall but over par time
+  const twoSlow = evaluateDrillStars({
+    thinkTimeSec: 30.1,
+    parSeconds: 30,
+    hintsUsed: 0,
+    mistakes: 0,
+  });
+  assert.equal(twoSlow.stars, 2);
+  assert.equal(twoSlow.isMastered, false);
+  assert.equal(
+    twoSlow.summary,
+    'Flawless recall! Beat the 30s par time for ★★★.',
+  );
+
+  // 2 Stars: <= 1 hint and <= 1 mistake
+  const twoOneEach = evaluateDrillStars({
+    thinkTimeSec: 22,
+    parSeconds: 30,
+    hintsUsed: 1,
+    mistakes: 1,
+  });
+  assert.equal(twoOneEach.stars, 2);
+  assert.equal(twoOneEach.isMastered, false);
+  assert.equal(
+    twoOneEach.summary,
+    'Strong recall! Complete with 0 hints and 0 mistakes within 30s for ★★★.',
+  );
+
+  const twoOneHintOnly = evaluateDrillStars({
+    thinkTimeSec: 45,
+    parSeconds: 30,
+    hintsUsed: 1,
+    mistakes: 0,
+  });
+  assert.equal(twoOneHintOnly.stars, 2);
+
+  // 1 Star: <= 2 hints and <= 2 mistakes (outside 2-star bounds)
+  const oneTwoHints = evaluateDrillStars({
+    thinkTimeSec: 15,
+    parSeconds: 30,
+    hintsUsed: 2,
+    mistakes: 0,
+  });
+  assert.equal(oneTwoHints.stars, 1);
+  assert.equal(oneTwoHints.isMastered, false);
+  assert.equal(
+    oneTwoHints.summary,
+    'Line completed! Trim hints and mistakes for more stars.',
+  );
+
+  const oneTwoMistakes = evaluateDrillStars({
+    thinkTimeSec: 12,
+    parSeconds: 30,
+    hintsUsed: 0,
+    mistakes: 2,
+  });
+  assert.equal(oneTwoMistakes.stars, 1);
+
+  const oneTwoEach = evaluateDrillStars({
+    thinkTimeSec: 18,
+    parSeconds: 30,
+    hintsUsed: 2,
+    mistakes: 2,
+  });
+  assert.equal(oneTwoEach.stars, 1);
+  assert.equal(oneTwoEach.isMastered, false);
+
+  // 0 Stars: 3 or more hints OR 3 or more mistakes
+  const zeroThreeHints = evaluateDrillStars({
+    thinkTimeSec: 10,
+    parSeconds: 30,
+    hintsUsed: 3,
+    mistakes: 0,
+  });
+  assert.equal(zeroThreeHints.stars, 0);
+  assert.equal(zeroThreeHints.isMastered, false);
+  assert.equal(
+    zeroThreeHints.summary,
+    'Practice complete. Try again with 2 or fewer hints and mistakes to earn stars.',
+  );
+
+  const zeroThreeMistakes = evaluateDrillStars({
+    thinkTimeSec: 10,
+    parSeconds: 30,
+    hintsUsed: 0,
+    mistakes: 3,
+  });
+  assert.equal(zeroThreeMistakes.stars, 0);
+  assert.equal(zeroThreeMistakes.isMastered, false);
+  assert.equal(
+    zeroThreeMistakes.summary,
+    'Practice complete. Try again with 2 or fewer hints and mistakes to earn stars.',
+  );
+});
+
+test('recordOpeningResultInStore preserves highest stars, records bestTimeSec only on clean runs, and isolates per profile', () => {
+  let store = createDefaultProfileStore();
+  const profileAId = getActiveProfile(store).id;
+  assert.deepEqual(getActiveProfile(store).openingProgress, {});
+
+  // 1st run: 1 star with 1 hint + 2 mistakes -> bestTimeSec stays null
+  const dirtyRun = evaluateDrillStars({
+    thinkTimeSec: 11.2,
+    parSeconds: 30,
+    hintsUsed: 1,
+    mistakes: 2,
+  });
+  const afterRun1 = recordOpeningResultInStore(store, 'italian_game', dirtyRun);
+  // Original store stays immutable
+  assert.deepEqual(getActiveProfile(store).openingProgress, {});
+  store = afterRun1;
+
+  const entry1 = getActiveProfile(store).openingProgress.italian_game;
+  assert.ok(entry1);
+  assert.equal(entry1.stars, 1);
+  assert.equal(entry1.bestTimeSec, null);
+  assert.equal(entry1.completions, 1);
+
+  // 2nd run: 3 stars clean in 24.64s -> stars upgrade to 3, bestTimeSec becomes 24.6
+  const cleanRun1 = evaluateDrillStars({
+    thinkTimeSec: 24.64,
+    parSeconds: 30,
+    hintsUsed: 0,
+    mistakes: 0,
+  });
+  store = recordOpeningResultInStore(store, 'italian_game', cleanRun1);
+  const entry2 = getActiveProfile(store).openingProgress.italian_game;
+  assert.equal(entry2.stars, 3);
+  assert.equal(entry2.bestTimeSec, 24.6);
+  assert.equal(entry2.completions, 2);
+
+  // 3rd run: faster dirty run (9.0s, 2 hints, 1 star) -> stars NEVER downgrade, bestTimeSec untouched
+  const fastDirtyRun = evaluateDrillStars({
+    thinkTimeSec: 9.0,
+    parSeconds: 30,
+    hintsUsed: 2,
+    mistakes: 0,
+  });
+  store = recordOpeningResultInStore(store, 'italian_game', fastDirtyRun);
+  const entry3 = getActiveProfile(store).openingProgress.italian_game;
+  assert.equal(entry3.stars, 3);
+  assert.equal(entry3.bestTimeSec, 24.6);
+  assert.equal(entry3.completions, 3);
+
+  // 4th run: slower clean run (28.5s) -> bestTimeSec stays 24.6
+  const slowerClean = evaluateDrillStars({
+    thinkTimeSec: 28.5,
+    parSeconds: 30,
+    hintsUsed: 0,
+    mistakes: 0,
+  });
+  store = recordOpeningResultInStore(store, 'italian_game', slowerClean);
+  assert.equal(getActiveProfile(store).openingProgress.italian_game.bestTimeSec, 24.6);
+  assert.equal(getActiveProfile(store).openingProgress.italian_game.completions, 4);
+
+  // 5th run: faster clean run (19.3s) -> bestTimeSec improves to 19.3
+  const fasterClean = evaluateDrillStars({
+    thinkTimeSec: 19.3,
+    parSeconds: 30,
+    hintsUsed: 0,
+    mistakes: 0,
+  });
+  store = recordOpeningResultInStore(store, 'italian_game', fasterClean);
+  assert.equal(getActiveProfile(store).openingProgress.italian_game.bestTimeSec, 19.3);
+  assert.equal(getActiveProfile(store).openingProgress.italian_game.completions, 5);
+
+  // Unknown opening ID returns state unchanged
+  const unchanged = recordOpeningResultInStore(store, 'unknown_gambit', fasterClean);
+  assert.equal(unchanged, store);
+
+  // Isolation: second profile starts with empty openingProgress while Profile A retains hers
+  const createdB = createProfileInStore(store, 'Gergo');
+  assert.ok('state' in createdB);
+  store = selectProfileInStore(createdB.state, createdB.profile.id);
+  assert.deepEqual(getActiveProfile(store).openingProgress, {});
+  assert.equal(
+    store.profiles.find((p) => p.id === profileAId)?.openingProgress.italian_game?.stars,
+    3,
+  );
+});
+
+test('summarizeOpeningMastery computes exact totalStars, maxStars (36), and masteredCount', () => {
+  const empty = summarizeOpeningMastery({});
+  assert.deepEqual(empty, {
+    totalStars: 0,
+    maxStars: 36,
+    masteredCount: 0,
+    totalOpenings: 12,
+  });
+
+  let store = createDefaultProfileStore();
+  // Master 2 openings (3★ each = 6)
+  store = recordOpeningResultInStore(
+    store,
+    'fried_liver',
+    evaluateDrillStars({ thinkTimeSec: 22, parSeconds: 36, hintsUsed: 0, mistakes: 0 }),
+  );
+  store = recordOpeningResultInStore(
+    store,
+    'sicilian_najdorf',
+    evaluateDrillStars({ thinkTimeSec: 27, parSeconds: 30, hintsUsed: 0, mistakes: 0 }),
+  );
+  // 2★ on London System
+  store = recordOpeningResultInStore(
+    store,
+    'london_system',
+    evaluateDrillStars({ thinkTimeSec: 38, parSeconds: 30, hintsUsed: 0, mistakes: 0 }),
+  );
+  // 1★ on Caro-Kann
+  store = recordOpeningResultInStore(
+    store,
+    'caro_kann',
+    evaluateDrillStars({ thinkTimeSec: 25, parSeconds: 30, hintsUsed: 2, mistakes: 0 }),
+  );
+  // 0★ on French Defense
+  store = recordOpeningResultInStore(
+    store,
+    'french_defense',
+    evaluateDrillStars({ thinkTimeSec: 20, parSeconds: 30, hintsUsed: 3, mistakes: 0 }),
+  );
+
+  const summary = summarizeOpeningMastery(getActiveProfile(store).openingProgress);
+  assert.deepEqual(summary, {
+    totalStars: 3 + 3 + 2 + 1 + 0,
+    maxStars: 36,
+    masteredCount: 2,
+    totalOpenings: 12,
+  });
+});
+
+test('profile backup JSON round-trips openingProgress, stays backward-compatible with legacy backups, and sanitizes malformed entries', () => {
+  let store = createDefaultProfileStore();
+  store = recordOpeningResultInStore(
+    store,
+    'ruy_lopez',
+    evaluateDrillStars({ thinkTimeSec: 21.4, parSeconds: 30, hintsUsed: 0, mistakes: 0 }),
+  );
+  store = recordOpeningResultInStore(
+    store,
+    'kings_indian',
+    evaluateDrillStars({ thinkTimeSec: 35.0, parSeconds: 30, hintsUsed: 1, mistakes: 0 }),
+  );
+
+  // Full export/import round-trip preserves openingProgress identically
+  const exported = exportProfileStoreJson(store);
+  const imported = importProfileStoreJson(exported);
+  assert.ok('state' in imported);
+  assert.deepEqual(imported.state, store);
+  assert.equal(
+    getActiveProfile(imported.state).openingProgress.ruy_lopez?.stars,
+    3,
+  );
+  assert.equal(
+    getActiveProfile(imported.state).openingProgress.ruy_lopez?.bestTimeSec,
+    21.4,
+  );
+  assert.equal(
+    getActiveProfile(imported.state).openingProgress.kings_indian?.bestTimeSec,
+    null,
+  );
+
+  // Backward compatibility: legacy v1 backup without openingProgress imports cleanly with {}
+  const legacyBackup = JSON.stringify({
+    version: 1,
+    activeProfileId: 'legacy_p1',
+    profiles: [
+      {
+        id: 'legacy_p1',
+        name: 'Legacy Player',
+        createdAt: '2026-12-01T10:00:00.000Z',
+        updatedAt: '2026-12-01T10:00:00.000Z',
+        ledger: createDefaultLedger(),
+        activeMatch: null,
+      },
+    ],
+  });
+  const importedLegacy = importProfileStoreJson(legacyBackup);
+  assert.ok('state' in importedLegacy);
+  assert.deepEqual(importedLegacy.state.profiles[0].openingProgress, {});
+
+  // Malformed entries sanitize safely: unknown IDs dropped, stars clamped, invalid times/counts cleaned
+  const sanitized = sanitizeOpeningProgress({
+    italian_game: {
+      stars: 99,
+      bestTimeSec: -5,
+      completions: 4.9,
+      updatedAt: '2026-12-12T12:00:00.000Z',
+    },
+    scotch_game: {
+      stars: -3,
+      bestTimeSec: 17.5,
+      completions: -2,
+      updatedAt: '',
+    },
+    bogus_opening: {
+      stars: 3,
+      bestTimeSec: 10,
+      completions: 1,
+      updatedAt: '2026-12-12T12:00:00.000Z',
+    },
+    french_defense: 'not-an-object',
+  });
+
+  assert.deepEqual(Object.keys(sanitized).sort(), ['italian_game', 'scotch_game']);
+  assert.equal(sanitized.italian_game.stars, 3);
+  assert.equal(sanitized.italian_game.bestTimeSec, null);
+  assert.equal(sanitized.italian_game.completions, 4);
+  assert.equal(sanitized.italian_game.updatedAt, '2026-12-12T12:00:00.000Z');
+  assert.equal(sanitized.scotch_game.stars, 0);
+  assert.equal(sanitized.scotch_game.bestTimeSec, 17.5);
+  assert.equal(sanitized.scotch_game.completions, 0);
+  assert.ok(sanitized.scotch_game.updatedAt.length > 0);
 });

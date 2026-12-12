@@ -18,6 +18,19 @@ import {
   type MaxWinGainPreview,
 } from '../chess/scoring';
 import {
+  OPENINGS_CATALOG,
+  countPlayerMoves,
+  evaluateDrillStars,
+  getOpeningById,
+  summarizeOpeningMastery,
+  type DrillEvaluation,
+  type OpeningDefinition,
+  type OpeningMasterySummary,
+  type OpeningMode,
+  type OpeningMoveStep,
+  type OpeningProgressEntry,
+} from '../chess/openings';
+import {
   createProfileInStore,
   deleteProfileInStore,
   exportProfileStoreJson,
@@ -25,6 +38,7 @@ import {
   getLeaderboard,
   importProfileStoreJson,
   loadProfileStore,
+  recordOpeningResultInStore,
   renameProfileInStore,
   saveActiveMatchInStore,
   saveProfileStore,
@@ -44,6 +58,7 @@ import type {
   GameStatus,
   LegalMove,
   MoveRecord,
+  MoveResult,
   PieceKind,
   PromotionPiece,
   SquareName,
@@ -128,6 +143,27 @@ export interface EnterArenaConfig {
   startFresh?: boolean;
 }
 
+export interface TrainerFeedback {
+  tone: 'neutral' | 'good' | 'warn';
+  text: string;
+}
+
+export interface TrainerUIState {
+  opening: OpeningDefinition;
+  mode: OpeningMode;
+  stepIndex: number;
+  playerMovesDone: number;
+  playerMovesTotal: number;
+  thinkTimeSec: number;
+  hintsUsed: number;
+  stepHintLevel: 0 | 1 | 2;
+  mistakes: number;
+  completed: boolean;
+  evaluation: DrillEvaluation | null;
+  feedback: TrainerFeedback | null;
+  waitingForOpponent: boolean;
+}
+
 export interface GameUIState {
   status: GameStatus;
   playerColor: ChessColor;
@@ -173,6 +209,11 @@ export interface GameUIState {
   leaderboard: LeaderboardRow[];
   hasSavedMatch: boolean;
   savedMatchFullMoves: number;
+  inOpeningTrainer: boolean;
+  isPracticeMatch: boolean;
+  openingProgress: Record<string, OpeningProgressEntry>;
+  openingMastery: OpeningMasterySummary;
+  trainerState: TrainerUIState;
 }
 
 export interface ChessGameAppCallbacks {
@@ -296,6 +337,24 @@ export class ChessGameApp {
   private undosUsed = 0;
   private matchScoreRecorded = false;
   private lastMatchElo: MatchEloBreakdown | null = null;
+
+  // Opening Trainer & Unrated Practice Match state
+  private inOpeningTrainer = false;
+  private isPracticeMatch = false;
+  private preTrainerPlayerColor: ChessColor | null = null;
+  private trainerOpeningId: string = OPENINGS_CATALOG[0].id;
+  private trainerMode: OpeningMode = 'guided';
+  private trainerStepIndex = 0;
+  private trainerThinkSec = 0;
+  private trainerLastEmittedFifths = -1;
+  private trainerHintsUsed = 0;
+  private trainerStepHintLevel: 0 | 1 | 2 = 0;
+  private trainerMistakes = 0;
+  private trainerCompleted = false;
+  private trainerEvaluation: DrillEvaluation | null = null;
+  private trainerFeedback: TrainerFeedback | null = null;
+  private trainerReplyTimer: number | null = null;
+  private trainerOpponentPending = false;
 
   constructor(
     container: HTMLElement,
@@ -459,6 +518,7 @@ export class ChessGameApp {
       const status = this.game.getStatus();
       if (
         !this.inLobby &&
+        !this.inOpeningTrainer &&
         !status.isGameOver &&
         status.turn !== this.playerColor
       ) {
@@ -498,8 +558,23 @@ export class ChessGameApp {
       : rawPreview;
     const musicState = this.musicPlayer.getState();
     const activeProfile = getActiveProfile(this.profileStore);
-    const hasSavedMatch = !status.isGameOver && status.moveCount > 0;
-    const savedMatchFullMoves = hasSavedMatch ? Math.ceil(status.moveCount / 2) : 0;
+    const hasSavedMatch =
+      this.inOpeningTrainer || this.isPracticeMatch
+        ? activeProfile.activeMatch !== null
+        : !status.isGameOver && status.moveCount > 0;
+    const savedMatchFullMoves =
+      this.inOpeningTrainer || this.isPracticeMatch
+        ? activeProfile.activeMatch
+          ? Math.ceil(activeProfile.activeMatch.movesSan.length / 2)
+          : 0
+        : hasSavedMatch
+          ? Math.ceil(status.moveCount / 2)
+          : 0;
+    const openingProgress: Record<string, OpeningProgressEntry> = {
+      ...activeProfile.openingProgress,
+    };
+    const openingMastery = summarizeOpeningMastery(openingProgress);
+    const trainerOpening = this.getActiveTrainerOpening();
 
     return {
       status,
@@ -518,6 +593,7 @@ export class ChessGameApp {
       isBusy,
       canUndo:
         this.templatesReady &&
+        !this.inOpeningTrainer &&
         status.moveCount > 0 &&
         !this.isAnimating &&
         !status.isResigned &&
@@ -564,6 +640,25 @@ export class ChessGameApp {
       leaderboard: getLeaderboard(this.profileStore),
       hasSavedMatch,
       savedMatchFullMoves,
+      inOpeningTrainer: this.inOpeningTrainer,
+      isPracticeMatch: this.isPracticeMatch,
+      openingProgress,
+      openingMastery,
+      trainerState: {
+        opening: trainerOpening,
+        mode: this.trainerMode,
+        stepIndex: this.trainerStepIndex,
+        playerMovesDone: this.countTrainerPlayerMovesDone(),
+        playerMovesTotal: countPlayerMoves(trainerOpening),
+        thinkTimeSec: Math.round(this.trainerThinkSec * 10) / 10,
+        hintsUsed: this.trainerHintsUsed,
+        stepHintLevel: this.trainerStepHintLevel,
+        mistakes: this.trainerMistakes,
+        completed: this.trainerCompleted,
+        evaluation: this.trainerEvaluation ? { ...this.trainerEvaluation } : null,
+        feedback: this.trainerFeedback ? { ...this.trainerFeedback } : null,
+        waitingForOpponent: this.trainerOpponentPending,
+      },
     };
   }
 
@@ -606,8 +701,16 @@ export class ChessGameApp {
 
   public openLobby(): void {
     if (this.disposed) return;
+    const leavingTrainerOrPractice =
+      this.inOpeningTrainer || this.isPracticeMatch;
+    const savedPreTrainerColor = this.preTrainerPlayerColor;
+    this.preTrainerPlayerColor = null;
     this.musicPlayer.setMode('menu');
     this.unlockAudio();
+    this.cancelTrainerReplyTimer();
+    this.inOpeningTrainer = false;
+    this.isPracticeMatch = false;
+    this.board.clearTrainerHint();
     this.inLobby = true;
     this.showEndgameOverlay = false;
     this.cancelEndgameTimer();
@@ -623,14 +726,220 @@ export class ChessGameApp {
       this.camera.position.x,
       this.camera.position.z,
     );
-    this.persistActiveMatchSnapshot();
+    if (leavingTrainerOrPractice) {
+      this.restoreActiveProfileMatch();
+      if (
+        savedPreTrainerColor !== null &&
+        getActiveProfile(this.profileStore).activeMatch === null
+      ) {
+        this.playerColor = savedPreTrainerColor;
+      }
+    } else {
+      this.persistActiveMatchSnapshot();
+    }
     this.emitState();
+  }
+
+  public exitOpeningTrainerToLobby(): void {
+    this.openLobby();
+  }
+
+  public exitOpeningTrainerToArena(): void {
+    if (this.disposed) return;
+    const savedPreTrainerColor = this.preTrainerPlayerColor;
+    this.preTrainerPlayerColor = null;
+    this.musicPlayer.setMode('game');
+    this.unlockAudio();
+    this.cancelTrainerReplyTimer();
+    this.inOpeningTrainer = false;
+    this.isPracticeMatch = false;
+    this.board.clearTrainerHint();
+    this.inLobby = false;
+    this.hasEnteredArenaOnce = true;
+    this.showEndgameOverlay = false;
+    this.restoreActiveProfileMatch();
+    if (
+      savedPreTrainerColor !== null &&
+      getActiveProfile(this.profileStore).activeMatch === null
+    ) {
+      this.playerColor = savedPreTrainerColor;
+    }
+
+    const preset: CameraPreset = this.playerColor === 'w' ? 'white' : 'black';
+    this.cameraPreset = preset;
+    this.startCameraTransition(preset, CAMERA_TRANSITION_SECONDS);
+    this.emitState();
+
+    const status = this.game.getStatus();
+    if (
+      this.templatesReady &&
+      !this.isAnimating &&
+      !status.isGameOver &&
+      status.turn !== this.playerColor
+    ) {
+      this.scheduleAIMove(320);
+    }
+  }
+
+  public openOpeningTrainer(openingId?: string, mode?: OpeningMode): void {
+    if (this.disposed || !this.templatesReady) return;
+    if (!this.inOpeningTrainer && !this.isPracticeMatch) {
+      this.preTrainerPlayerColor = this.playerColor;
+      this.persistActiveMatchSnapshot();
+    }
+    this.unlockAudio();
+    this.inLobby = false;
+    this.hasEnteredArenaOnce = true;
+    this.inOpeningTrainer = true;
+    this.isPracticeMatch = false;
+    this.showEndgameOverlay = false;
+    this.cancelEndgameTimer();
+    this.cancelPendingAI();
+    this.cancelPendingPromotion();
+
+    const targetId = openingId ?? this.trainerOpeningId;
+    const targetMode = mode ?? this.trainerMode;
+    this.startOpeningLine(targetId, targetMode);
+  }
+
+  public selectTrainerOpening(openingId: string): void {
+    if (this.disposed || !this.inOpeningTrainer) return;
+    this.unlockAudio();
+    this.startOpeningLine(openingId, this.trainerMode);
+  }
+
+  public setTrainerMode(mode: OpeningMode): void {
+    if (this.disposed || !this.inOpeningTrainer) return;
+    this.unlockAudio();
+    this.startOpeningLine(this.trainerOpeningId, mode);
+  }
+
+  public restartTrainerLine(): void {
+    if (this.disposed || !this.inOpeningTrainer) return;
+    this.unlockAudio();
+    this.startOpeningLine(this.trainerOpeningId, this.trainerMode);
+  }
+
+  public requestTrainerHint(): void {
+    if (this.disposed || !this.inOpeningTrainer) return;
+    if (
+      this.trainerMode !== 'drill' ||
+      this.trainerCompleted ||
+      this.isAnimating ||
+      this.trainerOpponentPending ||
+      !this.isTrainerPlayersTurn()
+    ) {
+      return;
+    }
+    const opening = this.getActiveTrainerOpening();
+    const expected = opening.moves[this.trainerStepIndex];
+    if (!expected) return;
+
+    this.unlockAudio();
+    if (this.trainerStepHintLevel === 0) {
+      this.trainerStepHintLevel = 1;
+      this.trainerHintsUsed += 1;
+      this.board.setTrainerHint(expected.from, null);
+      this.trainerFeedback = {
+        tone: 'neutral',
+        text: 'Hint: move the highlighted piece.',
+      };
+      this.soundEngine.playSelect();
+    } else if (this.trainerStepHintLevel === 1) {
+      this.trainerStepHintLevel = 2;
+      this.trainerHintsUsed += 1;
+      this.board.setTrainerHint(expected.from, expected.to);
+      this.trainerFeedback = {
+        tone: 'neutral',
+        text: `Hint: play ${expected.san}.`,
+      };
+      this.soundEngine.playSelect();
+    } else {
+      // Already at full hint (level 2): keep showing without double-charging
+      this.board.setTrainerHint(expected.from, expected.to);
+    }
+    this.emitState();
+  }
+
+  public nextTrainerOpening(): void {
+    if (this.disposed || !this.inOpeningTrainer) return;
+    const idx = OPENINGS_CATALOG.findIndex((o) => o.id === this.trainerOpeningId);
+    const nextIdx = idx >= 0 ? (idx + 1) % OPENINGS_CATALOG.length : 0;
+    this.unlockAudio();
+    this.startOpeningLine(OPENINGS_CATALOG[nextIdx].id, this.trainerMode);
+  }
+
+  public playMiddlegameFromTrainer(): void {
+    if (this.disposed || !this.inOpeningTrainer) return;
+    this.unlockAudio();
+    this.actionSeq += 1;
+    this.cancelTrainerReplyTimer();
+    this.cancelPendingAI();
+    this.cancelPendingPromotion();
+    this.cancelEndgameTimer();
+
+    this.inOpeningTrainer = false;
+    this.isPracticeMatch = true;
+    this.isAnimating = false;
+    this.trainerOpponentPending = false;
+    this.shakeRemaining = 0;
+    this.shatterSystem.reset();
+    this.showEndgameOverlay = false;
+    this.board.clearTrainerHint();
+    this.clearSelection();
+    this.board.setHoverSquare(null);
+    this.pieceManager.setHoveredPiece(null);
+    this.hoveredPiece = null;
+
+    this.matchMinDifficulty = this.difficulty;
+    this.matchSideSwitched = false;
+    this.matchElapsedSeconds = 0;
+    this.lastEmittedMatchSecond = 0;
+    this.aiHintsUsed = 0;
+    this.undosUsed = 0;
+    this.matchScoreRecorded = false;
+    this.lastMatchElo = null;
+
+    if (this.templatesReady) {
+      this.pieceManager.syncBoard(this.game.getPieces());
+    }
+    this.syncBoardStatusAndAtmosphere();
+    this.emitState();
+
+    const status = this.game.getStatus();
+    if (
+      this.templatesReady &&
+      !this.isAnimating &&
+      !status.isGameOver &&
+      status.turn !== this.playerColor
+    ) {
+      this.scheduleAIMove(320);
+    }
   }
 
   public enterArena(config?: EnterArenaConfig): void {
     if (this.disposed) return;
     this.musicPlayer.setMode('game');
     this.unlockAudio();
+
+    const wasTrainerOrPractice = this.inOpeningTrainer || this.isPracticeMatch;
+    const savedPreTrainerColor = this.preTrainerPlayerColor;
+    this.preTrainerPlayerColor = null;
+    if (wasTrainerOrPractice) {
+      this.cancelTrainerReplyTimer();
+      this.inOpeningTrainer = false;
+      this.isPracticeMatch = false;
+      this.board.clearTrainerHint();
+      if (!config?.startFresh) {
+        this.restoreActiveProfileMatch();
+        if (
+          savedPreTrainerColor !== null &&
+          getActiveProfile(this.profileStore).activeMatch === null
+        ) {
+          this.playerColor = savedPreTrainerColor;
+        }
+      }
+    }
 
     if (config?.difficulty) {
       this.difficulty = config.difficulty;
@@ -693,6 +1002,15 @@ export class ChessGameApp {
     this.musicPlayer.setMode('game');
     this.unlockAudio();
 
+    const stayingInPractice = this.isPracticeMatch;
+    this.cancelTrainerReplyTimer();
+    this.inOpeningTrainer = false;
+    this.isPracticeMatch = stayingInPractice;
+    if (!stayingInPractice) {
+      this.preTrainerPlayerColor = null;
+    }
+    this.board.clearTrainerHint();
+
     const nextColor: ChessColor = this.playerColor === 'w' ? 'b' : 'w';
     this.playerColor = nextColor;
     this.inLobby = false;
@@ -720,7 +1038,9 @@ export class ChessGameApp {
   }
 
   public setPlayerColor(color: ChessColor): void {
-    if (this.disposed || this.playerColor === color) return;
+    if (this.disposed || this.playerColor === color || this.inOpeningTrainer) {
+      return;
+    }
     this.unlockAudio();
 
     if (this.inLobby) {
@@ -764,7 +1084,9 @@ export class ChessGameApp {
   }
 
   public setDifficulty(diff: AIDifficulty): void {
-    if (this.disposed || this.difficulty === diff) return;
+    if (this.disposed || this.difficulty === diff || this.inOpeningTrainer) {
+      return;
+    }
     if (this.inLobby) {
       // Never mutate matchMinDifficulty or overwrite a paused match while browsing Lobby
       if (this.game.getStatus().moveCount === 0) {
@@ -824,7 +1146,9 @@ export class ChessGameApp {
   }
 
   public triggerAIMoveNow(): void {
-    if (this.disposed || !this.templatesReady || this.inLobby) return;
+    if (this.disposed || !this.templatesReady || this.inLobby || this.inOpeningTrainer) {
+      return;
+    }
     if (this.isAnimating || this.isAIThinking || this.pendingPromotion) return;
     const status = this.game.getStatus();
     if (status.isGameOver) return;
@@ -843,7 +1167,14 @@ export class ChessGameApp {
   }
 
   public undoMove(): void {
-    if (this.disposed || !this.templatesReady || this.isAnimating) return;
+    if (
+      this.disposed ||
+      !this.templatesReady ||
+      this.isAnimating ||
+      this.inOpeningTrainer
+    ) {
+      return;
+    }
     const statusBefore = this.game.getStatus();
     if (statusBefore.isResigned || this.matchScoreRecorded) return;
     this.unlockAudio();
@@ -855,6 +1186,8 @@ export class ChessGameApp {
     this.cancelPendingAI();
     this.cancelPendingPromotion();
     this.cancelEndgameTimer();
+    this.cancelTrainerReplyTimer();
+    this.board.clearTrainerHint();
     this.showEndgameOverlay = false;
     this.isAnimating = false;
     this.shakeRemaining = 0;
@@ -896,7 +1229,9 @@ export class ChessGameApp {
   }
 
   public resignMatch(): void {
-    if (this.disposed || !this.templatesReady || this.inLobby) return;
+    if (this.disposed || !this.templatesReady || this.inLobby || this.inOpeningTrainer) {
+      return;
+    }
     const currentStatus = this.game.getStatus();
     if (currentStatus.isGameOver || currentStatus.moveCount === 0) return;
 
@@ -905,6 +1240,8 @@ export class ChessGameApp {
     this.cancelPendingAI();
     this.cancelPendingPromotion();
     this.cancelEndgameTimer();
+    this.cancelTrainerReplyTimer();
+    this.board.clearTrainerHint();
     this.isAnimating = false;
     this.shakeRemaining = 0;
     this.clearSelection();
@@ -1042,7 +1379,9 @@ export class ChessGameApp {
   }
 
   private persistActiveMatchSnapshot(): void {
-    if (!this.profileHydrated) return;
+    if (!this.profileHydrated || this.inOpeningTrainer || this.isPracticeMatch) {
+      return;
+    }
     const status = this.game.getStatus();
     if (status.isGameOver || status.moveCount === 0) {
       this.profileStore = saveActiveMatchInStore(this.profileStore, null);
@@ -1072,6 +1411,8 @@ export class ChessGameApp {
     this.cancelPendingAI();
     this.cancelPendingPromotion();
     this.cancelEndgameTimer();
+    this.cancelTrainerReplyTimer();
+    this.board.clearTrainerHint();
     this.isAnimating = false;
     this.shakeRemaining = 0;
     this.shatterSystem.reset();
@@ -1128,7 +1469,14 @@ export class ChessGameApp {
   }
 
   private recordMatchOutcomeIfNeeded(status: GameStatus): void {
-    if (this.matchScoreRecorded || !status.isGameOver) return;
+    if (
+      this.matchScoreRecorded ||
+      !status.isGameOver ||
+      this.inOpeningTrainer ||
+      this.isPracticeMatch
+    ) {
+      return;
+    }
 
     const outcome: 'win' | 'draw' | 'loss' =
       status.winner === this.playerColor
@@ -1181,6 +1529,15 @@ export class ChessGameApp {
     if (this.disposed) return;
     this.unlockAudio();
 
+    const stayingInPractice = this.isPracticeMatch;
+    this.cancelTrainerReplyTimer();
+    this.inOpeningTrainer = false;
+    this.isPracticeMatch = stayingInPractice;
+    if (!stayingInPractice) {
+      this.preTrainerPlayerColor = null;
+    }
+    this.board.clearTrainerHint();
+
     this.cancelEndgameTimer();
     this.showEndgameOverlay = false;
     this.resetMatchState();
@@ -1213,9 +1570,11 @@ export class ChessGameApp {
     this.game.reset();
     this.board.clearHighlights();
 
-    this.profileStore = saveActiveMatchInStore(this.profileStore, null);
-    saveProfileStore(this.profileStore);
-    this.eloLedger = getActiveProfile(this.profileStore).ledger;
+    if (!this.isPracticeMatch && !this.inOpeningTrainer) {
+      this.profileStore = saveActiveMatchInStore(this.profileStore, null);
+      saveProfileStore(this.profileStore);
+      this.eloLedger = getActiveProfile(this.profileStore).ledger;
+    }
 
     if (this.templatesReady) {
       this.pieceManager.syncBoard(this.game.getPieces());
@@ -1245,6 +1604,8 @@ export class ChessGameApp {
     this.cancelPendingAI();
     this.cancelPendingPromotion();
     this.cancelEndgameTimer();
+    this.cancelTrainerReplyTimer();
+    this.board.clearTrainerHint();
 
     if (this.aiWorker) {
       this.aiWorker.onmessage = null;
@@ -1412,6 +1773,299 @@ export class ChessGameApp {
     }
   }
 
+  private getActiveTrainerOpening(): OpeningDefinition {
+    return getOpeningById(this.trainerOpeningId) ?? OPENINGS_CATALOG[0];
+  }
+
+  private isTrainerPlayersTurn(): boolean {
+    const opening = this.getActiveTrainerOpening();
+    if (this.trainerStepIndex >= opening.moves.length) return false;
+    const stepColor: ChessColor = this.trainerStepIndex % 2 === 0 ? 'w' : 'b';
+    return stepColor === opening.side;
+  }
+
+  private countTrainerPlayerMovesDone(): number {
+    const opening = this.getActiveTrainerOpening();
+    let done = 0;
+    const limit = Math.min(this.trainerStepIndex, opening.moves.length);
+    for (let i = 0; i < limit; i++) {
+      const stepColor: ChessColor = i % 2 === 0 ? 'w' : 'b';
+      if (stepColor === opening.side) {
+        done += 1;
+      }
+    }
+    return done;
+  }
+
+  private cancelTrainerReplyTimer(): void {
+    if (this.trainerReplyTimer !== null) {
+      window.clearTimeout(this.trainerReplyTimer);
+      this.trainerReplyTimer = null;
+    }
+    this.trainerOpponentPending = false;
+  }
+
+  private startOpeningLine(openingId: string, mode: OpeningMode): void {
+    const opening = getOpeningById(openingId) ?? OPENINGS_CATALOG[0];
+    this.trainerOpeningId = opening.id;
+    this.trainerMode = mode;
+
+    this.cancelTrainerReplyTimer();
+    this.actionSeq += 1;
+    this.cancelPendingAI();
+    this.cancelPendingPromotion();
+    this.cancelEndgameTimer();
+    this.showEndgameOverlay = false;
+    this.isAnimating = false;
+    this.shakeRemaining = 0;
+    this.shatterSystem.reset();
+    this.clearSelection();
+    this.board.setHoverSquare(null);
+    this.pieceManager.setHoveredPiece(null);
+    this.hoveredPiece = null;
+    this.renderer.domElement.style.cursor = 'default';
+
+    this.game.reset();
+    this.board.clearHighlights();
+    this.board.clearTrainerHint();
+
+    if (this.templatesReady) {
+      this.pieceManager.syncBoard(this.game.getPieces());
+    }
+    this.syncBoardStatusAndAtmosphere();
+
+    this.playerColor = opening.side;
+    const preset: CameraPreset = opening.side === 'w' ? 'white' : 'black';
+    this.cameraPreset = preset;
+    this.startCameraTransition(preset, CAMERA_TRANSITION_SECONDS);
+    this.musicPlayer.setMode('game');
+
+    this.trainerStepIndex = 0;
+    this.trainerThinkSec = 0;
+    this.trainerLastEmittedFifths = 0;
+    this.trainerHintsUsed = 0;
+    this.trainerStepHintLevel = 0;
+    this.trainerMistakes = 0;
+    this.trainerCompleted = false;
+    this.trainerEvaluation = null;
+    this.trainerFeedback = null;
+
+    if (!this.isTrainerPlayersTurn()) {
+      this.trainerFeedback = {
+        tone: 'neutral',
+        text: 'Opponent opening...',
+      };
+      this.scheduleTrainerOpponentReply(500);
+    } else {
+      this.applyTrainerTurnPrompt();
+    }
+
+    this.emitState();
+  }
+
+  private applyTrainerTurnPrompt(): void {
+    const opening = this.getActiveTrainerOpening();
+    if (this.trainerCompleted || this.trainerStepIndex >= opening.moves.length) {
+      this.board.clearTrainerHint();
+      return;
+    }
+
+    const expected = opening.moves[this.trainerStepIndex];
+    if (this.trainerMode === 'guided') {
+      this.board.setTrainerHint(expected.from, expected.to);
+      this.trainerFeedback = {
+        tone: 'neutral',
+        text: expected.note,
+      };
+    } else {
+      this.board.clearTrainerHint();
+      this.trainerFeedback = {
+        tone: 'neutral',
+        text: 'Play the next book move from memory.',
+      };
+    }
+  }
+
+  private scheduleTrainerOpponentReply(delayMs: number): void {
+    this.cancelTrainerReplyTimer();
+    this.trainerOpponentPending = true;
+    const seq = this.actionSeq;
+    this.trainerReplyTimer = window.setTimeout(() => {
+      this.trainerReplyTimer = null;
+      if (this.disposed || seq !== this.actionSeq || !this.inOpeningTrainer) {
+        return;
+      }
+      void this.executeTrainerOpponentReply(seq);
+    }, delayMs);
+  }
+
+  private async animateMoveWithEffects(moveResult: MoveResult): Promise<void> {
+    const isCastle =
+      moveResult.record.isCastleKingside || moveResult.record.isCastleQueenside;
+    const isKnight = moveResult.record.piece === 'n';
+    let captureImpactFired = false;
+
+    await this.pieceManager.animateMove(moveResult, {
+      onLanding: (sq, color) => {
+        this.board.triggerRipple(sq, color);
+        if (isCastle) {
+          this.soundEngine.playCastle();
+        } else if (!captureImpactFired) {
+          this.soundEngine.playMove(isKnight);
+        }
+      },
+      onCaptureImpact: (evt) => {
+        captureImpactFired = true;
+        this.board.triggerRipple(evt.square, evt.attackerColor);
+        this.shatterSystem.triggerShatter(evt);
+        this.soundEngine.playCapture(evt.attackerColor);
+        this.triggerCameraShake(SHAKE_DURATION_SECONDS, SHAKE_AMPLITUDE);
+      },
+    });
+  }
+
+  private async executeTrainerOpponentReply(expectedSeq: number): Promise<void> {
+    if (this.disposed || expectedSeq !== this.actionSeq || !this.inOpeningTrainer) {
+      return;
+    }
+
+    const opening = this.getActiveTrainerOpening();
+    const step = opening.moves[this.trainerStepIndex];
+    if (!step) {
+      this.trainerOpponentPending = false;
+      this.emitState();
+      return;
+    }
+
+    const moveResult = this.game.makeMove(step.from, step.to);
+    if (!moveResult) {
+      this.trainerOpponentPending = false;
+      this.emitState();
+      return;
+    }
+
+    this.clearSelection();
+    this.board.setLastMove(moveResult.record.from, moveResult.record.to);
+    this.isAnimating = true;
+    this.emitState();
+
+    try {
+      await this.animateMoveWithEffects(moveResult);
+    } catch {
+      if (!this.disposed && expectedSeq === this.actionSeq) {
+        this.isAnimating = false;
+        this.trainerOpponentPending = false;
+        this.emitState();
+      }
+      return;
+    }
+
+    if (this.disposed || expectedSeq !== this.actionSeq || !this.inOpeningTrainer) {
+      return;
+    }
+
+    this.isAnimating = false;
+    this.trainerOpponentPending = false;
+    this.trainerStepIndex += 1;
+    this.trainerStepHintLevel = 0;
+    this.syncBoardStatusAndAtmosphere();
+
+    const status = this.game.getStatus();
+    if (status.inCheck) {
+      this.soundEngine.playCheck();
+    }
+
+    if (this.trainerStepIndex >= opening.moves.length) {
+      this.finishTrainerLine(opening);
+    } else {
+      this.applyTrainerTurnPrompt();
+    }
+    this.emitState();
+  }
+
+  private async executeTrainerPlayerMove(
+    expected: OpeningMoveStep,
+    expectedSeq: number,
+  ): Promise<void> {
+    if (this.disposed || expectedSeq !== this.actionSeq || !this.inOpeningTrainer) {
+      return;
+    }
+
+    const moveResult = this.game.makeMove(expected.from, expected.to);
+    if (!moveResult) return;
+
+    this.clearSelection();
+    this.board.clearTrainerHint();
+    this.board.setHoverSquare(null);
+    this.pieceManager.setHoveredPiece(null);
+    this.hoveredPiece = null;
+    this.renderer.domElement.style.cursor = 'default';
+    this.board.setLastMove(moveResult.record.from, moveResult.record.to);
+
+    this.trainerStepIndex += 1;
+    this.trainerStepHintLevel = 0;
+    this.trainerFeedback = {
+      tone: 'good',
+      text: `${expected.san}: ${expected.note}`,
+    };
+
+    this.isAnimating = true;
+    this.emitState();
+
+    try {
+      await this.animateMoveWithEffects(moveResult);
+    } catch {
+      if (!this.disposed && expectedSeq === this.actionSeq) {
+        this.isAnimating = false;
+        this.emitState();
+      }
+      return;
+    }
+
+    if (this.disposed || expectedSeq !== this.actionSeq || !this.inOpeningTrainer) {
+      return;
+    }
+
+    this.isAnimating = false;
+    this.syncBoardStatusAndAtmosphere();
+
+    const status = this.game.getStatus();
+    if (status.inCheck) {
+      this.soundEngine.playCheck();
+    }
+
+    const opening = this.getActiveTrainerOpening();
+    if (this.trainerStepIndex >= opening.moves.length) {
+      this.finishTrainerLine(opening);
+    } else {
+      this.scheduleTrainerOpponentReply(420);
+    }
+    this.emitState();
+  }
+
+  private finishTrainerLine(opening: OpeningDefinition): void {
+    this.trainerCompleted = true;
+    this.board.clearTrainerHint();
+    this.soundEngine.playPromotion();
+
+    if (this.trainerMode === 'drill') {
+      const thinkTimeSec = Math.round(this.trainerThinkSec * 10) / 10;
+      const evalResult = evaluateDrillStars({
+        thinkTimeSec,
+        parSeconds: opening.parSeconds,
+        hintsUsed: this.trainerHintsUsed,
+        mistakes: this.trainerMistakes,
+      });
+      this.trainerEvaluation = evalResult;
+      this.profileStore = recordOpeningResultInStore(
+        this.profileStore,
+        opening.id,
+        evalResult,
+      );
+      saveProfileStore(this.profileStore);
+    }
+  }
+
   private scheduleEndgameOverlay(expectedSeq: number): void {
     this.cancelEndgameTimer();
     this.endgameTimer = window.setTimeout(() => {
@@ -1504,31 +2158,19 @@ export class ChessGameApp {
     this.isAnimating = true;
     this.emitState();
 
-    const isCastle =
-      moveResult.record.isCastleKingside || moveResult.record.isCastleQueenside;
-    const isKnight = moveResult.record.piece === 'n';
     const isPromotion = Boolean(
       moveResult.promotedTo || moveResult.record.promotion,
     );
-    let captureImpactFired = false;
 
-    await this.pieceManager.animateMove(moveResult, {
-      onLanding: (sq, color) => {
-        this.board.triggerRipple(sq, color);
-        if (isCastle) {
-          this.soundEngine.playCastle();
-        } else if (!captureImpactFired) {
-          this.soundEngine.playMove(isKnight);
-        }
-      },
-      onCaptureImpact: (evt) => {
-        captureImpactFired = true;
-        this.board.triggerRipple(evt.square, evt.attackerColor);
-        this.shatterSystem.triggerShatter(evt);
-        this.soundEngine.playCapture(evt.attackerColor);
-        this.triggerCameraShake(SHAKE_DURATION_SECONDS, SHAKE_AMPLITUDE);
-      },
-    });
+    try {
+      await this.animateMoveWithEffects(moveResult);
+    } catch {
+      if (!this.disposed && expectedSeq === this.actionSeq) {
+        this.isAnimating = false;
+        this.emitState();
+      }
+      return;
+    }
 
     if (this.disposed || expectedSeq !== this.actionSeq) return;
 
@@ -1704,8 +2346,12 @@ export class ChessGameApp {
     );
 
     const status = this.game.getStatus();
-    const canInteract =
-      !this.isBusy() && !status.isGameOver && status.turn === this.playerColor;
+    const canInteract = this.inOpeningTrainer
+      ? !this.isBusy() &&
+        !this.trainerCompleted &&
+        !this.trainerOpponentPending &&
+        this.isTrainerPlayersTurn()
+      : !this.isBusy() && !status.isGameOver && status.turn === this.playerColor;
 
     if (!canInteract) {
       this.board.setHoverSquare(null);
@@ -1755,6 +2401,66 @@ export class ChessGameApp {
 
   private handleBoardClick(event: PointerEvent): void {
     if (this.inLobby || this.showEndgameOverlay || this.isBusy()) return;
+
+    if (this.inOpeningTrainer) {
+      if (
+        this.trainerCompleted ||
+        this.trainerOpponentPending ||
+        !this.isTrainerPlayersTurn()
+      ) {
+        return;
+      }
+
+      const clickedSq = this.pickSquareFromEvent(event);
+      if (!clickedSq) {
+        this.clearSelection();
+        return;
+      }
+
+      if (this.selectedSquare) {
+        if (clickedSq === this.selectedSquare) {
+          this.clearSelection();
+          return;
+        }
+
+        if (this.selectedLegalTargets.has(clickedSq)) {
+          const from = this.selectedSquare;
+          const opening = this.getActiveTrainerOpening();
+          const expected = opening.moves[this.trainerStepIndex];
+          if (!expected) {
+            this.clearSelection();
+            return;
+          }
+
+          if (from === expected.from && clickedSq === expected.to) {
+            void this.executeTrainerPlayerMove(expected, this.actionSeq);
+          } else {
+            this.clearSelection();
+            if (this.trainerMode === 'drill') {
+              this.trainerMistakes += 1;
+            }
+            this.soundEngine.playSelect();
+            this.trainerFeedback = {
+              tone: 'warn',
+              text:
+                this.trainerMode === 'guided'
+                  ? `Follow the highlighted book move: ${expected.san}`
+                  : 'Not the book move. Try again or press Hint.',
+            };
+            this.emitState();
+          }
+          return;
+        }
+      }
+
+      const clickedPiece = this.game.getPieceAt(clickedSq);
+      if (clickedPiece && clickedPiece.color === this.playerColor) {
+        this.selectSquare(clickedSq, clickedPiece.color, clickedPiece.id);
+      } else {
+        this.clearSelection();
+      }
+      return;
+    }
 
     const status = this.game.getStatus();
     if (status.isGameOver || status.turn !== this.playerColor) return;
@@ -1920,6 +2626,7 @@ export class ChessGameApp {
     // Live match timer (1 Hz UI updates without 60 Hz DOM churn)
     if (
       !this.inLobby &&
+      !this.inOpeningTrainer &&
       !this.isLoading &&
       this.templatesReady &&
       !this.pendingPromotion &&
@@ -1929,6 +2636,26 @@ export class ChessGameApp {
       const wholeSeconds = Math.floor(this.matchElapsedSeconds);
       if (wholeSeconds !== this.lastEmittedMatchSecond) {
         this.lastEmittedMatchSecond = wholeSeconds;
+        shouldEmit = true;
+      }
+    }
+
+    // Opening Trainer Drill think timer (~5 Hz UI updates, paused during animations & opponent replies)
+    if (
+      !this.inLobby &&
+      this.inOpeningTrainer &&
+      this.trainerMode === 'drill' &&
+      !this.trainerCompleted &&
+      !this.isLoading &&
+      this.templatesReady &&
+      !this.isAnimating &&
+      !this.trainerOpponentPending &&
+      this.isTrainerPlayersTurn()
+    ) {
+      this.trainerThinkSec += delta;
+      const fifths = Math.floor(this.trainerThinkSec * 5);
+      if (fifths !== this.trainerLastEmittedFifths) {
+        this.trainerLastEmittedFifths = fifths;
         shouldEmit = true;
       }
     }

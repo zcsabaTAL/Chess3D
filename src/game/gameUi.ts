@@ -9,6 +9,12 @@ import {
   type MatchEloBreakdown,
 } from '../chess/scoring';
 import {
+  OPENINGS_CATALOG,
+  type OpeningMode,
+  type OpeningProgressEntry,
+  type OpeningStarCount,
+} from '../chess/openings';
+import {
   MAX_PROFILE_NAME_LEN,
   type LeaderboardRow,
 } from '../chess/profileStore';
@@ -56,6 +62,14 @@ export interface GameUIHandlers {
   onImportBackup: (
     rawJson: string,
   ) => { ok: true; count: number } | { ok: false; error: string };
+  onOpenOpeningTrainer: (openingId?: string, mode?: OpeningMode) => void;
+  onExitTrainerToArena: () => void;
+  onSelectTrainerOpening: (openingId: string) => void;
+  onSetTrainerMode: (mode: OpeningMode) => void;
+  onRestartTrainerLine: () => void;
+  onRequestTrainerHint: () => void;
+  onNextTrainerOpening: () => void;
+  onPlayMiddlegameFromTrainer: () => void;
 }
 
 const CAMERA_PRESET_ITEMS: ReadonlyArray<{ preset: CameraPreset; label: string }> = [
@@ -122,6 +136,21 @@ function formatSignedElo(delta: number): string {
   return '±0 Elo';
 }
 
+function appendStarsDom(host: HTMLElement, stars: OpeningStarCount): void {
+  host.replaceChildren();
+  host.setAttribute('aria-label', `${stars} of 3 stars`);
+  for (let i = 1; i <= 3; i++) {
+    const isFilled = i <= stars;
+    const span = el(
+      'span',
+      isFilled ? 'trainer-star is-filled' : 'trainer-star is-empty',
+      isFilled ? '★' : '☆',
+    );
+    span.setAttribute('aria-hidden', 'true');
+    host.append(span);
+  }
+}
+
 function formatAssistSummary(aiHintsUsed: number, undosUsed: number): string {
   const parts: string[] = [];
   if (aiHintsUsed > 0) {
@@ -140,6 +169,8 @@ export class GameUI {
   private readonly hudRoot: HTMLElement;
   private readonly topbar: HTMLElement;
   private readonly lobbyBtn: HTMLButtonElement;
+  private readonly openingsModeBtn: HTMLButtonElement;
+  private readonly trainerToArenaBtn: HTMLButtonElement;
   private readonly playSideBtn: HTMLButtonElement;
   private readonly playSideDot: HTMLElement;
   private readonly playSideText: HTMLElement;
@@ -165,6 +196,7 @@ export class GameUI {
   private readonly hudEloBadge: HTMLElement;
   private readonly hudTimerBadge: HTMLElement;
   private readonly hudMaxGainBadge: HTMLElement;
+  private readonly hudPracticeBadge: HTMLElement;
 
   // Compact Captured Pieces & Material Tray
   private readonly capturedTray: HTMLElement;
@@ -225,6 +257,7 @@ export class GameUI {
   private readonly lobbyQualityBtn: HTMLButtonElement;
   private readonly lobbyEnterBtn: HTMLButtonElement;
   private readonly lobbyNewMatchBtn: HTMLButtonElement;
+  private readonly lobbyOpeningsBtn: HTMLButtonElement;
   private readonly lobbyInspectorBtn: HTMLButtonElement;
   private readonly lobbyTrackLabel: HTMLElement;
   private readonly lobbyExportBtn: HTMLButtonElement;
@@ -238,6 +271,7 @@ export class GameUI {
   private readonly endgameTitle: HTMLElement;
   private readonly endgameSubtitle: HTMLElement;
   private readonly endgameEloBreakdown: HTMLElement;
+  private readonly endgamePracticeBadge: HTMLElement;
   private readonly endgameEloTransition: HTMLElement;
   private readonly endgameEloDeltaBadge: HTMLElement;
   private readonly endgameNewPeakBadge: HTMLElement;
@@ -253,10 +287,41 @@ export class GameUI {
   private readonly endgameStatDiff: HTMLElement;
   private readonly endgameNewBtn: HTMLButtonElement;
 
+  // Opening Trainer Overlay HUD (Left Picker + Right Coach Card)
+  private readonly trainerHud: HTMLElement;
+  private readonly trainerMasterySummary: HTMLElement;
+  private readonly trainerMasteryFill: HTMLElement;
+  private readonly trainerFilterAllBtn: HTMLButtonElement;
+  private readonly trainerFilterWhiteBtn: HTMLButtonElement;
+  private readonly trainerFilterBlackBtn: HTMLButtonElement;
+  private readonly trainerOpeningList: HTMLElement;
+  private readonly trainerModeGuidedBtn: HTMLButtonElement;
+  private readonly trainerModeDrillBtn: HTMLButtonElement;
+  private readonly trainerEcoBadge: HTMLElement;
+  private readonly trainerSideBadge: HTMLElement;
+  private readonly trainerOpeningName: HTMLElement;
+  private readonly trainerOpeningTagline: HTMLElement;
+  private readonly trainerProgressEl: HTMLElement;
+  private readonly trainerDrillMetrics: HTMLElement;
+  private readonly trainerTimerEl: HTMLElement;
+  private readonly trainerStatsEl: HTMLElement;
+  private readonly trainerFeedbackBox: HTMLElement;
+  private readonly trainerHintBtn: HTMLButtonElement;
+  private readonly trainerRestartBtn: HTMLButtonElement;
+  private readonly trainerCompleteCard: HTMLElement;
+  private readonly trainerCompleteStars: HTMLElement;
+  private readonly trainerCompleteHeading: HTMLElement;
+  private readonly trainerCompleteSummary: HTMLElement;
+  private readonly trainerCompleteMeta: HTMLElement;
+  private readonly trainerPracticeAiBtn: HTMLButtonElement;
+  private readonly trainerRetryDrillBtn: HTMLButtonElement;
+  private readonly trainerNextBtn: HTMLButtonElement;
+
   private currentPlayerColor: ChessColor = 'w';
   private currentDifficulty: AIDifficulty = 'tactical';
   private currentQuality: VisualQuality = 'high';
   private currentInLobby = true;
+  private currentInOpeningTrainer = false;
   private currentShowEndgameOverlay = false;
   private currentActiveProfileId = 'profile_default';
   private currentActiveProfileName = 'Player 1';
@@ -267,6 +332,10 @@ export class GameUI {
   private destroyed = false;
   private lastProfilesKey = '';
   private lastLeaderboardKey = '';
+  private trainerSideFilter: 'all' | ChessColor = 'all';
+  private lastTrainerListKey = '';
+  private lastOpeningProgress: Record<string, OpeningProgressEntry> = {};
+  private lastTrainerOpeningId: string = OPENINGS_CATALOG[0].id;
 
   // Two-step confirmation & feedback timers
   private resignArmed = false;
@@ -307,6 +376,15 @@ export class GameUI {
       this.handlers.onOpenLobby();
     });
 
+    this.openingsModeBtn = el('button', 'game-btn game-btn-openings', 'Openings');
+    this.openingsModeBtn.type = 'button';
+    this.openingsModeBtn.dataset.testid = 'mode-openings';
+    this.openingsModeBtn.addEventListener('click', () => {
+      if (this.currentInOpeningTrainer) return;
+      this.disarmResign();
+      this.handlers.onOpenOpeningTrainer();
+    });
+
     const inspectorModeBtn = el('button', 'game-btn game-btn-inspector', 'Rig Inspector');
     inspectorModeBtn.type = 'button';
     inspectorModeBtn.dataset.testid = 'mode-inspector';
@@ -315,9 +393,17 @@ export class GameUI {
       this.handlers.onSwitchToInspector();
     });
 
-    leftCluster.append(brand, this.lobbyBtn, inspectorModeBtn);
+    leftCluster.append(brand, this.lobbyBtn, this.openingsModeBtn, inspectorModeBtn);
 
     const actionsCluster = el('div', 'topbar-cluster topbar-actions');
+
+    this.trainerToArenaBtn = el('button', 'game-btn game-btn-primary', 'Play Arena');
+    this.trainerToArenaBtn.type = 'button';
+    this.trainerToArenaBtn.dataset.testid = 'btn-trainer-to-arena';
+    this.trainerToArenaBtn.hidden = true;
+    this.trainerToArenaBtn.addEventListener('click', () => {
+      this.handlers.onExitTrainerToArena();
+    });
 
     // Play as White / Black toggle
     this.playSideBtn = el('button', 'game-btn game-btn-side');
@@ -421,6 +507,7 @@ export class GameUI {
     this.nextTrackBtn.addEventListener('click', () => this.handlers.onNextTrack());
 
     actionsCluster.append(
+      this.trainerToArenaBtn,
       this.playSideBtn,
       this.difficultySelect,
       this.aiMoveBtn,
@@ -526,10 +613,19 @@ export class GameUI {
     );
     this.hudMaxGainBadge.dataset.testid = 'hud-max-gain';
 
+    this.hudPracticeBadge = el(
+      'span',
+      'hud-telemetry-pill hud-practice-badge',
+      'PRACTICE · Unrated',
+    );
+    this.hudPracticeBadge.dataset.testid = 'hud-practice-badge';
+    this.hudPracticeBadge.hidden = true;
+
     this.telemetryStrip.append(
       this.hudEloBadge,
       this.hudTimerBadge,
       this.hudMaxGainBadge,
+      this.hudPracticeBadge,
     );
 
     centerStack.append(this.statusPill, this.telemetryStrip);
@@ -649,6 +745,14 @@ export class GameUI {
     this.endgameEloBreakdown.dataset.testid = 'endgame-elo-breakdown';
     this.endgameEloBreakdown.hidden = true;
 
+    this.endgamePracticeBadge = el(
+      'div',
+      'endgame-practice-badge',
+      'PRACTICE · Unrated (Elo unchanged)',
+    );
+    this.endgamePracticeBadge.dataset.testid = 'endgame-practice-badge';
+    this.endgamePracticeBadge.hidden = true;
+
     const eloBanner = el('div', 'endgame-elo-banner');
     this.endgameEloTransition = el('span', 'endgame-elo-transition', '1000 → 1000');
     this.endgameEloDeltaBadge = el('span', 'endgame-elo-delta is-neutral', '±0 Elo');
@@ -750,6 +854,7 @@ export class GameUI {
       endgameEyebrow,
       this.endgameTitle,
       this.endgameSubtitle,
+      this.endgamePracticeBadge,
       this.endgameEloBreakdown,
       statsRow,
       endgameActions,
@@ -1148,6 +1253,19 @@ export class GameUI {
       });
     });
 
+    this.lobbyOpeningsBtn = el(
+      'button',
+      'lobby-cta lobby-cta-openings',
+      'Opening Trainer (0/36 ★)',
+    );
+    this.lobbyOpeningsBtn.type = 'button';
+    this.lobbyOpeningsBtn.dataset.testid = 'lobby-openings';
+    this.lobbyOpeningsBtn.disabled = true;
+    this.lobbyOpeningsBtn.addEventListener('click', () => {
+      this.disarmResetElo();
+      this.handlers.onOpenOpeningTrainer();
+    });
+
     this.lobbyInspectorBtn = el('button', 'lobby-cta lobby-cta-ghost', 'Rig Inspector');
     this.lobbyInspectorBtn.type = 'button';
     this.lobbyInspectorBtn.dataset.testid = 'lobby-inspector';
@@ -1159,6 +1277,7 @@ export class GameUI {
     lobbyActions.append(
       this.lobbyEnterBtn,
       this.lobbyNewMatchBtn,
+      this.lobbyOpeningsBtn,
       this.lobbyInspectorBtn,
     );
 
@@ -1225,6 +1344,245 @@ export class GameUI {
     this.lobbyOverlay.append(lobbyCard);
     rootOverlayHost.append(this.lobbyOverlay);
 
+    // 10. Opening Trainer Overlay HUD (Left Picker + Right Coach Card)
+    this.trainerHud = el('div', 'trainer-hud');
+    this.trainerHud.dataset.testid = 'trainer-hud';
+    this.trainerHud.hidden = true;
+
+    // Left Scrollable Opening Picker
+    const trainerPicker = el('aside', 'trainer-picker');
+    trainerPicker.dataset.testid = 'trainer-picker';
+    trainerPicker.setAttribute('aria-label', 'Opening Repertoire Picker');
+
+    const pickerHeader = el('div', 'trainer-picker-header');
+    const pickerTitle = el('div', 'trainer-picker-title', 'OPENING REPERTOIRE');
+    this.trainerMasterySummary = el(
+      'div',
+      'trainer-mastery-summary',
+      '0 / 36 ★ · 0 / 12 Mastered',
+    );
+    this.trainerMasterySummary.dataset.testid = 'trainer-mastery-summary';
+
+    const masteryTrack = el('div', 'trainer-mastery-track');
+    this.trainerMasteryFill = el('div', 'trainer-mastery-fill');
+    masteryTrack.append(this.trainerMasteryFill);
+
+    const filterRow = el('div', 'trainer-filter-row');
+    filterRow.setAttribute('role', 'group');
+    filterRow.setAttribute('aria-label', 'Filter openings by side');
+
+    this.trainerFilterAllBtn = el('button', 'trainer-filter-btn is-active', 'All');
+    this.trainerFilterAllBtn.type = 'button';
+    this.trainerFilterAllBtn.dataset.testid = 'trainer-filter-all';
+    this.trainerFilterAllBtn.setAttribute('aria-pressed', 'true');
+    this.trainerFilterAllBtn.addEventListener('click', () => {
+      this.setTrainerSideFilter('all');
+    });
+
+    this.trainerFilterWhiteBtn = el('button', 'trainer-filter-btn', 'White');
+    this.trainerFilterWhiteBtn.type = 'button';
+    this.trainerFilterWhiteBtn.dataset.testid = 'trainer-filter-w';
+    this.trainerFilterWhiteBtn.setAttribute('aria-pressed', 'false');
+    this.trainerFilterWhiteBtn.addEventListener('click', () => {
+      this.setTrainerSideFilter('w');
+    });
+
+    this.trainerFilterBlackBtn = el('button', 'trainer-filter-btn', 'Black');
+    this.trainerFilterBlackBtn.type = 'button';
+    this.trainerFilterBlackBtn.dataset.testid = 'trainer-filter-b';
+    this.trainerFilterBlackBtn.setAttribute('aria-pressed', 'false');
+    this.trainerFilterBlackBtn.addEventListener('click', () => {
+      this.setTrainerSideFilter('b');
+    });
+
+    filterRow.append(
+      this.trainerFilterAllBtn,
+      this.trainerFilterWhiteBtn,
+      this.trainerFilterBlackBtn,
+    );
+    pickerHeader.append(
+      pickerTitle,
+      this.trainerMasterySummary,
+      masteryTrack,
+      filterRow,
+    );
+
+    this.trainerOpeningList = el('div', 'trainer-opening-list');
+    trainerPicker.append(pickerHeader, this.trainerOpeningList);
+
+    // Right Coach Card
+    const trainerCoachCard = el('aside', 'trainer-coach-card');
+    trainerCoachCard.dataset.testid = 'trainer-coach-card';
+    trainerCoachCard.setAttribute('aria-label', 'Opening Coach');
+
+    const modeSwitchRow = el('div', 'trainer-mode-switch');
+    this.trainerModeGuidedBtn = el(
+      'button',
+      'trainer-mode-btn is-active',
+      'Guided',
+    );
+    this.trainerModeGuidedBtn.type = 'button';
+    this.trainerModeGuidedBtn.dataset.testid = 'trainer-mode-guided';
+    this.trainerModeGuidedBtn.setAttribute('aria-pressed', 'true');
+    this.trainerModeGuidedBtn.addEventListener('click', () => {
+      this.handlers.onSetTrainerMode('guided');
+    });
+
+    this.trainerModeDrillBtn = el('button', 'trainer-mode-btn', 'Drill');
+    this.trainerModeDrillBtn.type = 'button';
+    this.trainerModeDrillBtn.dataset.testid = 'trainer-mode-drill';
+    this.trainerModeDrillBtn.setAttribute('aria-pressed', 'false');
+    this.trainerModeDrillBtn.addEventListener('click', () => {
+      this.handlers.onSetTrainerMode('drill');
+    });
+    modeSwitchRow.append(this.trainerModeGuidedBtn, this.trainerModeDrillBtn);
+
+    const coachIdentity = el('div', 'trainer-coach-identity');
+    const coachBadges = el('div', 'trainer-coach-badges');
+    this.trainerEcoBadge = el('span', 'trainer-eco-pill', 'C50');
+    this.trainerSideBadge = el('span', 'trainer-side-pill is-white', 'White');
+    coachBadges.append(this.trainerEcoBadge, this.trainerSideBadge);
+
+    this.trainerOpeningName = el(
+      'h2',
+      'trainer-opening-name',
+      OPENINGS_CATALOG[0].name,
+    );
+    this.trainerOpeningTagline = el(
+      'p',
+      'trainer-opening-tagline',
+      OPENINGS_CATALOG[0].tagline,
+    );
+    coachIdentity.append(
+      coachBadges,
+      this.trainerOpeningName,
+      this.trainerOpeningTagline,
+    );
+
+    const metricsSection = el('div', 'trainer-metrics-row');
+    this.trainerProgressEl = el('div', 'trainer-progress-pill', 'Move 0 / 5');
+    this.trainerProgressEl.dataset.testid = 'trainer-progress';
+
+    this.trainerDrillMetrics = el('div', 'trainer-drill-metrics');
+    this.trainerDrillMetrics.hidden = true;
+    this.trainerTimerEl = el(
+      'div',
+      'trainer-timer-pill',
+      'Think: 0.0s / 30s par',
+    );
+    this.trainerTimerEl.dataset.testid = 'trainer-timer';
+    this.trainerStatsEl = el(
+      'div',
+      'trainer-stats-pill',
+      'Hints: 0 · Mistakes: 0',
+    );
+    this.trainerStatsEl.dataset.testid = 'trainer-stats';
+    this.trainerDrillMetrics.append(this.trainerTimerEl, this.trainerStatsEl);
+    metricsSection.append(this.trainerProgressEl, this.trainerDrillMetrics);
+
+    this.trainerFeedbackBox = el('div', 'trainer-feedback-box', '');
+    this.trainerFeedbackBox.dataset.testid = 'trainer-feedback';
+    this.trainerFeedbackBox.dataset.tone = 'neutral';
+    this.trainerFeedbackBox.setAttribute('role', 'status');
+    this.trainerFeedbackBox.setAttribute('aria-live', 'polite');
+
+    const coachActions = el('div', 'trainer-coach-actions');
+    this.trainerHintBtn = el('button', 'trainer-action-btn is-hint', 'Hint');
+    this.trainerHintBtn.type = 'button';
+    this.trainerHintBtn.dataset.testid = 'trainer-btn-hint';
+    this.trainerHintBtn.hidden = true;
+    this.trainerHintBtn.addEventListener('click', () => {
+      this.handlers.onRequestTrainerHint();
+    });
+
+    this.trainerRestartBtn = el(
+      'button',
+      'trainer-action-btn',
+      'Restart Line',
+    );
+    this.trainerRestartBtn.type = 'button';
+    this.trainerRestartBtn.dataset.testid = 'trainer-btn-restart';
+    this.trainerRestartBtn.addEventListener('click', () => {
+      this.handlers.onRestartTrainerLine();
+    });
+    coachActions.append(this.trainerHintBtn, this.trainerRestartBtn);
+
+    // Completion Card inside Coach Card
+    this.trainerCompleteCard = el('div', 'trainer-complete-card');
+    this.trainerCompleteCard.dataset.testid = 'trainer-complete';
+    this.trainerCompleteCard.hidden = true;
+
+    this.trainerCompleteStars = el('div', 'trainer-complete-stars');
+    this.trainerCompleteStars.dataset.testid = 'trainer-complete-stars';
+
+    this.trainerCompleteHeading = el(
+      'div',
+      'trainer-complete-heading',
+      'Guided Line Complete',
+    );
+    this.trainerCompleteSummary = el('p', 'trainer-complete-summary', '');
+    this.trainerCompleteMeta = el('div', 'trainer-complete-meta', '');
+
+    const completeActions = el('div', 'trainer-complete-actions');
+    this.trainerPracticeAiBtn = el(
+      'button',
+      'trainer-complete-btn is-primary',
+      'Play Middlegame vs AI',
+    );
+    this.trainerPracticeAiBtn.type = 'button';
+    this.trainerPracticeAiBtn.dataset.testid = 'trainer-btn-practice-ai';
+    this.trainerPracticeAiBtn.addEventListener('click', () => {
+      this.handlers.onPlayMiddlegameFromTrainer();
+    });
+
+    this.trainerRetryDrillBtn = el(
+      'button',
+      'trainer-complete-btn is-accent',
+      'Try Drill',
+    );
+    this.trainerRetryDrillBtn.type = 'button';
+    this.trainerRetryDrillBtn.dataset.testid = 'trainer-btn-retry-drill';
+    this.trainerRetryDrillBtn.addEventListener('click', () => {
+      this.handlers.onSetTrainerMode('drill');
+    });
+
+    this.trainerNextBtn = el(
+      'button',
+      'trainer-complete-btn',
+      'Next Opening',
+    );
+    this.trainerNextBtn.type = 'button';
+    this.trainerNextBtn.dataset.testid = 'trainer-btn-next-opening';
+    this.trainerNextBtn.addEventListener('click', () => {
+      this.handlers.onNextTrainerOpening();
+    });
+
+    completeActions.append(
+      this.trainerPracticeAiBtn,
+      this.trainerRetryDrillBtn,
+      this.trainerNextBtn,
+    );
+
+    this.trainerCompleteCard.append(
+      this.trainerCompleteStars,
+      this.trainerCompleteHeading,
+      this.trainerCompleteSummary,
+      this.trainerCompleteMeta,
+      completeActions,
+    );
+
+    trainerCoachCard.append(
+      modeSwitchRow,
+      coachIdentity,
+      metricsSection,
+      this.trainerFeedbackBox,
+      coachActions,
+      this.trainerCompleteCard,
+    );
+
+    this.trainerHud.append(trainerPicker, trainerCoachCard);
+    rootOverlayHost.append(this.trainerHud);
+
     window.addEventListener('keydown', this.handleKeyDown);
   }
 
@@ -1260,6 +1618,7 @@ export class GameUI {
     this.currentDifficulty = state.difficulty;
     this.currentQuality = state.quality;
     this.currentInLobby = state.inLobby;
+    this.currentInOpeningTrainer = state.inOpeningTrainer;
     this.currentShowEndgameOverlay = state.showEndgameOverlay;
 
     const shouldSyncLobbyDraft =
@@ -1282,16 +1641,29 @@ export class GameUI {
     }
 
     const hideArenaHud = state.inLobby;
+    const hideMatchHud = state.inLobby || state.inOpeningTrainer;
     this.hudRoot.classList.toggle('is-hud-hidden', hideArenaHud);
     this.hudRoot.setAttribute('aria-hidden', String(hideArenaHud));
     this.topbar.classList.toggle('is-hud-hidden', hideArenaHud);
     this.topbar.setAttribute('aria-hidden', String(hideArenaHud));
-    this.statusPill.classList.toggle('is-hud-hidden', hideArenaHud);
-    this.telemetryStrip.classList.toggle('is-hud-hidden', hideArenaHud);
-    this.capturedTray.classList.toggle('is-hud-hidden', hideArenaHud);
+    this.statusPill.classList.toggle('is-hud-hidden', hideMatchHud);
+    this.telemetryStrip.classList.toggle('is-hud-hidden', hideMatchHud);
+    this.capturedTray.classList.toggle('is-hud-hidden', hideMatchHud);
     this.cameraBar.classList.toggle('is-hud-hidden', hideArenaHud);
 
-    // 1. Topbar controls
+    // 1. Topbar controls (Opening Trainer vs Live Match)
+    this.openingsModeBtn.classList.toggle('is-active', state.inOpeningTrainer);
+    this.openingsModeBtn.setAttribute('aria-pressed', String(state.inOpeningTrainer));
+    this.openingsModeBtn.disabled = state.isLoading;
+
+    this.trainerToArenaBtn.hidden = !state.inOpeningTrainer;
+    this.playSideBtn.hidden = state.inOpeningTrainer;
+    this.difficultySelect.hidden = state.inOpeningTrainer;
+    this.aiMoveBtn.hidden = state.inOpeningTrainer;
+    this.undoBtn.hidden = state.inOpeningTrainer;
+    this.resignBtn.hidden = state.inOpeningTrainer;
+    this.newGameBtn.hidden = state.inOpeningTrainer;
+
     const isWhite = state.playerColor === 'w';
     this.playSideText.textContent = isWhite ? 'Play as White' : 'Play as Black';
     this.playSideDot.className = isWhite
@@ -1304,7 +1676,13 @@ export class GameUI {
     }
 
     this.aiMoveBtn.disabled = state.isBusy || state.status.isGameOver;
+    this.aiMoveBtn.title = state.isPracticeMatch
+      ? 'Play an AI-assisted move (Practice · Unrated)'
+      : 'Ask AI to play a move for you (-20% max Elo gain this match)';
     this.undoBtn.disabled = !state.canUndo;
+    this.undoBtn.title = state.isPracticeMatch
+      ? 'Undo last move (Practice · Unrated)'
+      : 'Undo last move (-10% max Elo gain this match)';
 
     const resignDisabled =
       state.status.isGameOver ||
@@ -1423,6 +1801,8 @@ export class GameUI {
     this.hudMaxGainBadge.textContent = `Win: +${cappedMaxWinElo} Elo (${capParts.join(' · ')})`;
     this.hudMaxGainBadge.classList.toggle('is-warn', gainCapPct > 0 && gainCapPct < 100);
     this.hudMaxGainBadge.classList.toggle('is-zero', gainCapPct === 0);
+    this.hudMaxGainBadge.hidden = state.isPracticeMatch;
+    this.hudPracticeBadge.hidden = !state.isPracticeMatch;
 
     // 3. Captured Pieces & Material Tray + Recent Moves
     this.syncCapturedTray(state.capturedSummary, state.recentMoves);
@@ -1476,6 +1856,9 @@ export class GameUI {
 
     // 8. Dramatic "Sanctum Judgment" End-Game Overlay
     this.syncEndgameOverlay(state);
+
+    // 9. Opening Trainer Overlay HUD
+    this.syncTrainerHud(state);
   }
 
   public destroy(): void {
@@ -1901,6 +2284,9 @@ export class GameUI {
     this.lobbyNewMatchBtn.hidden = !canResume;
     this.lobbyNewMatchBtn.disabled = state.isLoading || Boolean(state.loadError);
 
+    this.lobbyOpeningsBtn.textContent = `Opening Trainer (${state.openingMastery.totalStars}/${state.openingMastery.maxStars} ★)`;
+    this.lobbyOpeningsBtn.disabled = state.isLoading || Boolean(state.loadError);
+
     // Lobby Audio Bar
     const lobbyMusicAudible = state.musicEnabled && !state.isMuted;
     const trackTitle = state.currentTrackTitle || 'Sanctum Dichotomy';
@@ -1949,7 +2335,11 @@ export class GameUI {
       this.endgameSubtitle.textContent = 'Balance Restored · Draw';
     }
 
-    this.syncEndgameEloBreakdown(lastMatchElo, state.matchSideSwitched);
+    this.endgamePracticeBadge.hidden = !state.isPracticeMatch;
+    this.syncEndgameEloBreakdown(
+      state.isPracticeMatch ? null : lastMatchElo,
+      state.matchSideSwitched,
+    );
 
     const fullMoves = Math.ceil(status.moveCount / 2);
     const displaySeconds = lastMatchElo
@@ -2016,6 +2406,212 @@ export class GameUI {
       this.endgameEloPenaltyVal.textContent = `-${breakdown.assistPenaltyElo} Elo (Max ${breakdown.gainCapPct}%${detailSuffix})`;
     } else {
       this.endgameEloPenaltyRow.hidden = true;
+    }
+  }
+
+  private setTrainerSideFilter(filter: 'all' | ChessColor): void {
+    if (this.trainerSideFilter === filter) return;
+    this.trainerSideFilter = filter;
+    this.trainerFilterAllBtn.classList.toggle('is-active', filter === 'all');
+    this.trainerFilterAllBtn.setAttribute('aria-pressed', String(filter === 'all'));
+    this.trainerFilterWhiteBtn.classList.toggle('is-active', filter === 'w');
+    this.trainerFilterWhiteBtn.setAttribute('aria-pressed', String(filter === 'w'));
+    this.trainerFilterBlackBtn.classList.toggle('is-active', filter === 'b');
+    this.trainerFilterBlackBtn.setAttribute('aria-pressed', String(filter === 'b'));
+    this.lastTrainerListKey = '';
+    this.renderTrainerOpeningList(
+      this.lastOpeningProgress,
+      this.lastTrainerOpeningId,
+    );
+  }
+
+  private renderTrainerOpeningList(
+    progress: Readonly<Record<string, OpeningProgressEntry>>,
+    activeOpeningId: string,
+  ): void {
+    const filtered = OPENINGS_CATALOG.filter(
+      (opening) =>
+        this.trainerSideFilter === 'all' ||
+        opening.side === this.trainerSideFilter,
+    );
+
+    const key =
+      this.trainerSideFilter +
+      '\x1f' +
+      activeOpeningId +
+      '\x1f' +
+      filtered
+        .map((opening) => {
+          const entry = Object.prototype.hasOwnProperty.call(
+            progress,
+            opening.id,
+          )
+            ? progress[opening.id]
+            : undefined;
+          return [
+            opening.id,
+            String(entry?.stars ?? 0),
+            entry?.bestTimeSec !== null && entry?.bestTimeSec !== undefined
+              ? entry.bestTimeSec.toFixed(1)
+              : '',
+          ].join(':');
+        })
+        .join('\x1e');
+
+    if (key === this.lastTrainerListKey) return;
+    this.lastTrainerListKey = key;
+
+    this.trainerOpeningList.replaceChildren();
+    for (const opening of filtered) {
+      const entry = Object.prototype.hasOwnProperty.call(progress, opening.id)
+        ? progress[opening.id]
+        : undefined;
+      const stars: OpeningStarCount = entry ? entry.stars : 0;
+      const isActive = opening.id === activeOpeningId;
+
+      const btn = el('button', 'trainer-opening-item');
+      btn.type = 'button';
+      btn.dataset.testid = `trainer-opening-${opening.id}`;
+      btn.classList.toggle('is-active', isActive);
+      btn.classList.toggle('is-mastered', stars === 3);
+      btn.setAttribute('aria-pressed', String(isActive));
+
+      const topRow = el('div', 'trainer-item-top');
+      const leftMeta = el('div', 'trainer-item-meta');
+      const sideDot = el(
+        'span',
+        opening.side === 'w'
+          ? 'side-dot side-dot-white'
+          : 'side-dot side-dot-black',
+      );
+      sideDot.setAttribute('aria-hidden', 'true');
+      const ecoSpan = el('span', 'trainer-item-eco', opening.eco);
+      leftMeta.append(sideDot, ecoSpan);
+
+      const rightMeta = el('div', 'trainer-item-right');
+      const starsWrap = el('span', 'trainer-item-stars');
+      appendStarsDom(starsWrap, stars);
+      rightMeta.append(starsWrap);
+
+      if (entry && entry.bestTimeSec !== null) {
+        const timeSpan = el(
+          'span',
+          'trainer-item-time',
+          `${entry.bestTimeSec.toFixed(1)}s`,
+        );
+        rightMeta.append(timeSpan);
+      }
+
+      topRow.append(leftMeta, rightMeta);
+      const nameDiv = el('div', 'trainer-item-name', opening.name);
+      btn.append(topRow, nameDiv);
+
+      btn.addEventListener('click', () => {
+        this.handlers.onSelectTrainerOpening(opening.id);
+      });
+
+      this.trainerOpeningList.append(btn);
+    }
+  }
+
+  private syncTrainerHud(state: GameUIState): void {
+    const visible = state.inOpeningTrainer && !state.inLobby;
+    this.trainerHud.hidden = !visible;
+    if (!visible) return;
+
+    const { openingMastery, openingProgress, trainerState } = state;
+    this.lastOpeningProgress = openingProgress;
+    this.lastTrainerOpeningId = trainerState.opening.id;
+
+    // 1. Left Picker: mastery summary & memoized opening list
+    this.trainerMasterySummary.textContent = `${openingMastery.totalStars} / ${openingMastery.maxStars} ★ · ${openingMastery.masteredCount} / ${openingMastery.totalOpenings} Mastered`;
+    const pct =
+      openingMastery.maxStars > 0
+        ? Math.round((openingMastery.totalStars / openingMastery.maxStars) * 100)
+        : 0;
+    this.trainerMasteryFill.style.width = `${pct}%`;
+
+    this.renderTrainerOpeningList(openingProgress, trainerState.opening.id);
+
+    // 2. Right Coach Card: mode switcher, opening info, metrics, feedback, completion
+    const isGuided = trainerState.mode === 'guided';
+    const isDrill = trainerState.mode === 'drill';
+
+    this.trainerModeGuidedBtn.classList.toggle('is-active', isGuided);
+    this.trainerModeGuidedBtn.setAttribute('aria-pressed', String(isGuided));
+    this.trainerModeDrillBtn.classList.toggle('is-active', isDrill);
+    this.trainerModeDrillBtn.setAttribute('aria-pressed', String(isDrill));
+
+    this.trainerEcoBadge.textContent = trainerState.opening.eco;
+    const isWhiteOpening = trainerState.opening.side === 'w';
+    this.trainerSideBadge.textContent = isWhiteOpening ? 'White' : 'Black';
+    this.trainerSideBadge.className = isWhiteOpening
+      ? 'trainer-side-pill is-white'
+      : 'trainer-side-pill is-black';
+
+    this.trainerOpeningName.textContent = trainerState.opening.name;
+    this.trainerOpeningTagline.textContent = trainerState.opening.tagline;
+
+    this.trainerProgressEl.textContent = `Move ${trainerState.playerMovesDone} / ${trainerState.playerMovesTotal}`;
+
+    this.trainerDrillMetrics.hidden = !isDrill;
+    if (isDrill) {
+      const thinkStr = trainerState.thinkTimeSec.toFixed(1);
+      const par = trainerState.opening.parSeconds;
+      this.trainerTimerEl.textContent = `Think: ${thinkStr}s / ${par}s par`;
+      this.trainerTimerEl.classList.toggle(
+        'is-over-par',
+        trainerState.thinkTimeSec > par,
+      );
+      this.trainerStatsEl.textContent = `Hints: ${trainerState.hintsUsed} · Mistakes: ${trainerState.mistakes}`;
+    }
+
+    if (trainerState.feedback) {
+      this.trainerFeedbackBox.hidden = false;
+      this.trainerFeedbackBox.dataset.tone = trainerState.feedback.tone;
+      this.trainerFeedbackBox.textContent = trainerState.feedback.text;
+    } else {
+      this.trainerFeedbackBox.hidden = true;
+      this.trainerFeedbackBox.textContent = '';
+    }
+
+    this.trainerHintBtn.hidden = !isDrill;
+    if (trainerState.stepHintLevel >= 2) {
+      this.trainerHintBtn.textContent = 'Revealed';
+    } else if (trainerState.stepHintLevel === 1) {
+      this.trainerHintBtn.textContent = 'Reveal Move';
+    } else {
+      this.trainerHintBtn.textContent = 'Hint';
+    }
+    this.trainerHintBtn.disabled =
+      !isDrill ||
+      trainerState.completed ||
+      trainerState.waitingForOpponent ||
+      state.isAnimating ||
+      trainerState.stepHintLevel >= 2;
+    this.trainerRestartBtn.disabled = state.isLoading;
+
+    this.trainerCompleteCard.hidden = !trainerState.completed;
+    if (trainerState.completed) {
+      if (isDrill && trainerState.evaluation) {
+        this.trainerCompleteStars.hidden = false;
+        appendStarsDom(this.trainerCompleteStars, trainerState.evaluation.stars);
+        this.trainerCompleteHeading.textContent = trainerState.evaluation.isMastered
+          ? 'Opening Mastered!'
+          : 'Drill Complete';
+        this.trainerCompleteSummary.textContent = trainerState.evaluation.summary;
+        this.trainerCompleteMeta.hidden = false;
+        this.trainerCompleteMeta.textContent = `Think: ${trainerState.evaluation.thinkTimeSec.toFixed(1)}s / ${trainerState.evaluation.parSeconds}s par · Hints: ${trainerState.evaluation.hintsUsed} · Mistakes: ${trainerState.evaluation.mistakes}`;
+        this.trainerRetryDrillBtn.textContent = 'Retry Drill';
+      } else {
+        this.trainerCompleteStars.hidden = true;
+        this.trainerCompleteHeading.textContent = 'Guided Line Complete';
+        this.trainerCompleteSummary.textContent =
+          'Nice work! Switch to Drill mode to play from memory and earn ★★★.';
+        this.trainerCompleteMeta.hidden = true;
+        this.trainerCompleteMeta.textContent = '';
+        this.trainerRetryDrillBtn.textContent = 'Try Drill';
+      }
     }
   }
 

@@ -738,7 +738,13 @@ body,
   .profile-chip,
   .btn-danger-armed,
   .endgame-btn,
-  .game-loading-fill {
+  .game-loading-fill,
+  .trainer-filter-btn,
+  .trainer-opening-item,
+  .trainer-mode-btn,
+  .trainer-action-btn,
+  .trainer-complete-btn,
+  .trainer-mastery-fill {
     transition: none;
     animation: none;
   }
@@ -980,6 +986,12 @@ body,
   cursor: not-allowed;
 }
 
+.game-btn[hidden],
+.game-select[hidden],
+.hud-telemetry-pill[hidden] {
+  display: none;
+}
+
 .game-btn:focus-visible,
 .game-select:focus-visible,
 .mode-pill:focus-visible,
@@ -992,7 +1004,12 @@ body,
 .lobby-mini-btn:focus-visible,
 .lobby-profile-input:focus-visible,
 .profile-chip:focus-visible,
-.endgame-btn:focus-visible {
+.endgame-btn:focus-visible,
+.trainer-filter-btn:focus-visible,
+.trainer-opening-item:focus-visible,
+.trainer-mode-btn:focus-visible,
+.trainer-action-btn:focus-visible,
+.trainer-complete-btn:focus-visible {
   outline: 2px solid var(--amber);
   outline-offset: 2px;
 }
@@ -1000,6 +1017,20 @@ body,
 .game-btn-lobby {
   border-color: rgba(232, 223, 206, 0.2);
   background: rgba(24, 31, 46, 0.86);
+}
+
+.game-btn-openings {
+  border-color: rgba(52, 211, 153, 0.32);
+  color: #a7f3d0;
+  background: rgba(16, 44, 36, 0.68);
+}
+
+.game-btn-openings:hover:not(:disabled),
+.game-btn-openings.is-active {
+  color: #ecfdf5;
+  border-color: rgba(52, 211, 153, 0.72);
+  background: rgba(16, 185, 129, 0.24);
+  box-shadow: 0 0 14px rgba(16, 185, 129, 0.22);
 }
 
 .game-btn-inspector {
@@ -1257,6 +1288,13 @@ body,
   color: var(--bad);
   background: rgba(58, 16, 24, 0.82);
   border-color: rgba(255, 107, 120, 0.56);
+}
+
+.hud-practice-badge {
+  color: #6ee7b7;
+  background: rgba(12, 46, 36, 0.84);
+  border-color: rgba(52, 211, 153, 0.55);
+  box-shadow: 0 0 14px rgba(16, 185, 129, 0.2), 0 6px 18px rgba(0, 0, 0, 0.34);
 }
 
 .game-status-pill.is-check {
@@ -2398,6 +2436,20 @@ body,
   border-color: var(--amber-border);
 }
 
+.lobby-cta-openings {
+  flex: 1 1 180px;
+  color: #d1fae5;
+  background: rgba(16, 62, 48, 0.72);
+  border-color: rgba(52, 211, 153, 0.45);
+}
+
+.lobby-cta-openings:hover:not(:disabled) {
+  color: #ffffff;
+  background: rgba(16, 185, 129, 0.26);
+  border-color: rgba(110, 231, 183, 0.78);
+  box-shadow: 0 6px 20px rgba(16, 185, 129, 0.18);
+}
+
 .lobby-cta-ghost {
   flex: 0 1 auto;
   color: var(--text-secondary);
@@ -2576,6 +2628,23 @@ body,
 }
 
 .endgame-elo-breakdown[hidden] {
+  display: none;
+}
+
+.endgame-practice-badge {
+  width: 100%;
+  padding: 9px 14px;
+  border-radius: var(--radius-md);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #6ee7b7;
+  background: rgba(12, 46, 36, 0.82);
+  border: 1px solid rgba(52, 211, 153, 0.48);
+}
+
+.endgame-practice-badge[hidden] {
   display: none;
 }
 
@@ -2845,5 +2914,600 @@ body,
 
   .endgame-actions {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ==========================================================================
+   Phase 6: 3D Opening Trainer Overlay HUD
+   ========================================================================== */
+
+.trainer-hud {
+  position: absolute;
+  top: 72px;
+  bottom: 72px;
+  left: 16px;
+  right: 16px;
+  z-index: 11;
+  pointer-events: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.trainer-hud[hidden] {
+  display: none;
+}
+
+.trainer-picker,
+.trainer-coach-card {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  background: rgba(9, 13, 21, 0.84);
+  border: 1px solid rgba(232, 223, 206, 0.14);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.52);
+  max-height: 100%;
+}
+
+.trainer-picker {
+  width: 286px;
+  flex: 0 0 286px;
+  overflow: hidden;
+}
+
+.trainer-picker-header {
+  padding: 13px 14px 11px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: linear-gradient(
+    180deg,
+    rgba(16, 185, 129, 0.08) 0%,
+    rgba(255, 184, 77, 0.03) 100%
+  );
+}
+
+.trainer-picker-title {
+  font-family: var(--font-display);
+  font-size: 0.86rem;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+  color: var(--text-primary);
+}
+
+.trainer-mastery-summary {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #6ee7b7;
+  letter-spacing: 0.03em;
+}
+
+.trainer-mastery-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.trainer-mastery-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #10b981 0%, #ffb84d 100%);
+  transition: width 260ms ease;
+}
+
+.trainer-filter-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.trainer-filter-btn {
+  appearance: none;
+  border: 1px solid var(--border-subtle);
+  background: rgba(18, 25, 37, 0.76);
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+  padding: 5px 8px;
+  font-family: var(--font-sans);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.trainer-filter-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.trainer-filter-btn.is-active {
+  color: #ecfdf5;
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(52, 211, 153, 0.62);
+}
+
+.trainer-opening-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(232, 223, 206, 0.2) transparent;
+}
+
+.trainer-opening-item {
+  appearance: none;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: rgba(17, 23, 35, 0.72);
+  color: var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 100ms ease;
+}
+
+.trainer-opening-item:hover {
+  background: rgba(26, 35, 52, 0.9);
+  border-color: var(--border-strong);
+}
+
+.trainer-opening-item.is-active {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.68);
+  box-shadow: inset 0 0 0 1px rgba(110, 231, 183, 0.14);
+}
+
+.trainer-opening-item.is-mastered:not(.is-active) {
+  border-color: rgba(255, 184, 77, 0.32);
+}
+
+.trainer-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.trainer-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.trainer-item-eco {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.trainer-item-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.trainer-item-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  font-size: 0.78rem;
+  line-height: 1;
+}
+
+.trainer-star.is-filled {
+  color: var(--amber);
+  text-shadow: 0 0 8px rgba(255, 184, 77, 0.55);
+}
+
+.trainer-star.is-empty {
+  color: rgba(168, 178, 195, 0.34);
+}
+
+.trainer-item-time {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: #6ee7b7;
+}
+
+.trainer-item-name {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+/* Right Coach Card */
+.trainer-coach-card {
+  width: 316px;
+  flex: 0 0 316px;
+  padding: 14px;
+  gap: 12px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(232, 223, 206, 0.2) transparent;
+}
+
+.trainer-mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: rgba(15, 21, 32, 0.85);
+  border: 1px solid var(--border-subtle);
+}
+
+.trainer-mode-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: 7px;
+  padding: 6px 10px;
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.trainer-mode-btn:hover {
+  color: var(--text-primary);
+}
+
+.trainer-mode-btn.is-active {
+  color: #ecfdf5;
+  background: rgba(16, 185, 129, 0.24);
+  border-color: rgba(52, 211, 153, 0.65);
+}
+
+.trainer-coach-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.trainer-coach-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.trainer-eco-pill,
+.trainer-side-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.trainer-eco-pill {
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-subtle);
+}
+
+.trainer-side-pill.is-white {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+}
+
+.trainer-side-pill.is-black {
+  color: var(--cyan);
+  background: var(--cyan-soft);
+  border: 1px solid var(--cyan-border);
+}
+
+.trainer-opening-name {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.06rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.trainer-opening-tagline {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.trainer-metrics-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.trainer-progress-pill {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.4);
+}
+
+.trainer-drill-metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.trainer-drill-metrics[hidden] {
+  display: none;
+}
+
+.trainer-timer-pill,
+.trainer-stats-pill {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 5px 9px;
+  border-radius: var(--radius-sm);
+  background: rgba(17, 23, 35, 0.8);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.trainer-timer-pill.is-over-par {
+  color: var(--warn);
+  border-color: rgba(255, 184, 77, 0.5);
+  background: rgba(46, 31, 10, 0.65);
+}
+
+.trainer-stats-pill {
+  color: var(--text-secondary);
+}
+
+.trainer-feedback-box {
+  padding: 10px 11px;
+  border-radius: var(--radius-md);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--text-primary);
+  background: rgba(18, 25, 38, 0.86);
+  border: 1px solid var(--border-subtle);
+}
+
+.trainer-feedback-box[hidden] {
+  display: none;
+}
+
+.trainer-feedback-box[data-tone='good'] {
+  color: #d1fae5;
+  background: rgba(12, 46, 36, 0.78);
+  border-color: rgba(52, 211, 153, 0.55);
+}
+
+.trainer-feedback-box[data-tone='warn'] {
+  color: #fde68a;
+  background: rgba(58, 36, 12, 0.78);
+  border-color: rgba(255, 184, 77, 0.6);
+}
+
+.trainer-coach-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.trainer-action-btn {
+  appearance: none;
+  flex: 1 1 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(22, 30, 44, 0.85);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+.trainer-action-btn[hidden] {
+  display: none;
+}
+
+.trainer-action-btn:hover:not(:disabled) {
+  background: rgba(34, 46, 66, 0.94);
+  border-color: var(--border-strong);
+}
+
+.trainer-action-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.trainer-action-btn.is-hint {
+  color: #a7f3d0;
+  background: rgba(16, 62, 48, 0.65);
+  border-color: rgba(52, 211, 153, 0.45);
+}
+
+.trainer-action-btn.is-hint:hover:not(:disabled) {
+  color: #ffffff;
+  background: rgba(16, 185, 129, 0.25);
+  border-color: rgba(110, 231, 183, 0.72);
+}
+
+/* Trainer Completion Card */
+.trainer-complete-card {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background:
+    radial-gradient(circle at 50% 0%, rgba(16, 185, 129, 0.2) 0%, transparent 65%),
+    rgba(14, 21, 32, 0.92);
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trainer-complete-card[hidden] {
+  display: none;
+}
+
+.trainer-complete-stars {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 1.45rem;
+  line-height: 1;
+}
+
+.trainer-complete-stars[hidden] {
+  display: none;
+}
+
+.trainer-complete-heading {
+  font-family: var(--font-display);
+  font-size: 0.96rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-align: center;
+  color: var(--text-primary);
+}
+
+.trainer-complete-summary {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.42;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+.trainer-complete-meta {
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  text-align: center;
+  color: #6ee7b7;
+}
+
+.trainer-complete-meta[hidden] {
+  display: none;
+}
+
+.trainer-complete-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.trainer-complete-btn {
+  appearance: none;
+  width: 100%;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(22, 30, 44, 0.88);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.77rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 100ms ease;
+}
+
+.trainer-complete-btn:hover {
+  background: rgba(34, 46, 66, 0.96);
+  border-color: var(--border-strong);
+}
+
+.trainer-complete-btn:active {
+  transform: translateY(1px);
+}
+
+.trainer-complete-btn.is-primary {
+  background: linear-gradient(
+    90deg,
+    rgba(16, 185, 129, 0.28) 0%,
+    rgba(255, 184, 77, 0.24) 100%
+  );
+  border-color: rgba(110, 231, 183, 0.68);
+}
+
+.trainer-complete-btn.is-primary:hover {
+  background: linear-gradient(
+    90deg,
+    rgba(16, 185, 129, 0.4) 0%,
+    rgba(255, 184, 77, 0.34) 100%
+  );
+}
+
+.trainer-complete-btn.is-accent {
+  background: rgba(255, 184, 77, 0.16);
+  border-color: var(--amber-border);
+}
+
+.trainer-complete-btn.is-accent:hover {
+  background: rgba(255, 184, 77, 0.26);
+}
+
+@media (max-width: 900px) {
+  .trainer-hud {
+    top: 96px;
+    bottom: 58px;
+    left: 10px;
+    right: 10px;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 8px;
+    pointer-events: none;
+  }
+
+  .trainer-picker {
+    width: 100%;
+    max-height: min(172px, 24vh);
+    flex: 0 1 auto;
+    pointer-events: auto;
+  }
+
+  .trainer-coach-card {
+    width: 100%;
+    max-height: min(224px, 30vh);
+    flex: 0 1 auto;
+    padding: 10px 12px;
+    gap: 8px;
+    overflow-y: auto;
+    pointer-events: auto;
   }
 }
