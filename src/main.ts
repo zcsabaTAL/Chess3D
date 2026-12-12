@@ -150,6 +150,12 @@ function mountArena(
     onNextTrack: () => app.nextMusicTrack(),
     onDismissEndgame: () => app.dismissEndgameOverlay(),
     onSwitchSidesRematch: () => app.switchSidesAndRematch(),
+    onSelectProfile: (profileId) => app.selectProfile(profileId),
+    onCreateProfile: (name) => app.createProfile(name),
+    onRenameProfile: (profileId, name) => app.renameProfile(profileId, name),
+    onDeleteProfile: (profileId) => app.deleteProfile(profileId),
+    onExportBackup: () => app.exportProfilesBackup(),
+    onImportBackup: (rawJson) => app.importProfilesBackup(rawJson),
   });
 
   ui.syncState(app.getState());

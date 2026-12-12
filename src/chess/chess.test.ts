@@ -25,6 +25,26 @@ import {
   resetEloLedger,
   saveEloLedger,
 } from './scoring.ts';
+import {
+  DEFAULT_PROFILE_NAME,
+  MAX_PROFILES,
+  MAX_PROFILE_NAME_LEN,
+  createDefaultProfileStore,
+  createProfileInStore,
+  deleteProfileInStore,
+  exportProfileStoreJson,
+  getActiveProfile,
+  getLeaderboard,
+  importProfileStoreJson,
+  loadProfileStore,
+  renameProfileInStore,
+  sanitizeProfileName,
+  saveActiveMatchInStore,
+  saveProfileStore,
+  selectProfileInStore,
+  updateActiveProfileLedger,
+  type SavedMatchSnapshot,
+} from './profileStore.ts';
 import type { AIDifficulty } from './types.ts';
 
 test('initializes 32 pieces with stable IDs across moves and undo', () => {
@@ -779,4 +799,444 @@ test('applyMatchToLedger tracks Elo, peak, streaks, resignations, recent history
   saveEloLedger(afterResign);
   const safeReset = resetEloLedger();
   assert.equal(safeReset.currentElo, STARTING_ELO);
+});
+
+test('ChessGame.replaySanMoves restores pieces, castling, en passant, promotion, captures, undo, and resets on corrupt SAN', () => {
+  const live = new ChessGame();
+  // Legal 16-ply game exercising en passant (exf6), normal capture (fxg7),
+  // capture+promotion (gxh8=Q), White kingside castling (O-O), Black queenside castling (O-O-O)
+  assert.ok(live.makeMove('e2', 'e4'));
+  assert.ok(live.makeMove('d7', 'd5'));
+  assert.ok(live.makeMove('e4', 'e5'));
+  assert.ok(live.makeMove('f7', 'f5'));
+  const ep = live.makeMove('e5', 'f6'); // en passant
+  assert.ok(ep && ep.record.isEnPassant);
+  assert.ok(live.makeMove('e7', 'e6'));
+  assert.ok(live.makeMove('f6', 'g7'));
+  assert.ok(live.makeMove('g8', 'f6'));
+  const promo = live.makeMove('g7', 'h8', 'q'); // capture rook + promote to Queen
+  assert.ok(promo && promo.promotedTo === 'q');
+  assert.ok(live.makeMove('b8', 'c6'));
+  assert.ok(live.makeMove('g1', 'f3'));
+  assert.ok(live.makeMove('c8', 'd7'));
+  assert.ok(live.makeMove('f1', 'e2'));
+  assert.ok(live.makeMove('d8', 'e7'));
+  const wCastle = live.makeMove('e1', 'g1'); // White O-O
+  assert.ok(wCastle && wCastle.record.isCastleKingside);
+  const bCastle = live.makeMove('e8', 'c8'); // Black O-O-O
+  assert.ok(bCastle && bCastle.record.isCastleQueenside);
+
+  const sanList = live.getMoveSanList();
+  assert.equal(sanList.length, 16);
+  assert.equal(sanList[4], 'exf6');
+  assert.equal(sanList[8], 'gxh8=Q');
+  assert.equal(sanList[14], 'O-O');
+  assert.equal(sanList[15], 'O-O-O');
+
+  const sortPieces = (game: ChessGame) =>
+    game.getPieces().sort((a, b) => a.square.localeCompare(b.square));
+
+  const replayed = new ChessGame();
+  assert.equal(replayed.replaySanMoves(sanList), true);
+  assert.equal(replayed.getFen(), live.getFen());
+  assert.deepEqual(replayed.getMoveSanList(), sanList);
+  assert.deepEqual(replayed.getHistory(), live.getHistory());
+  assert.deepEqual(sortPieces(replayed), sortPieces(live));
+  assert.deepEqual(
+    computeCapturedSummary(replayed.getHistory(), replayed.getPieces()),
+    computeCapturedSummary(live.getHistory(), live.getPieces()),
+  );
+
+  // Undo step-by-step across castling, promotion, and en passant must match live game identically
+  for (let step = 0; step < sanList.length; step++) {
+    assert.equal(replayed.undo(), true);
+    assert.equal(live.undo(), true);
+    assert.equal(replayed.getFen(), live.getFen());
+    assert.deepEqual(sortPieces(replayed), sortPieces(live));
+  }
+  assert.equal(replayed.undo(), false);
+  assert.equal(replayed.getPieces().length, 32);
+
+  // Replay valid moves again, then feed corrupted SAN -> must reset cleanly and return false
+  assert.equal(replayed.replaySanMoves(['e4', 'e5']), true);
+  assert.equal(replayed.getMoveSanList().length, 2);
+  assert.equal(replayed.replaySanMoves(['e4', 'e5', 'Qh9#']), false);
+  assert.equal(replayed.getMoveSanList().length, 0);
+  assert.equal(replayed.getPieces().length, 32);
+  assert.equal(replayed.getStatus().moveCount, 0);
+});
+
+test('multi-profile store handles creation, selection, duplicate rejection, rename, max cap, and last-profile deletion guard', () => {
+  assert.equal(sanitizeProfileName('  \u0007Alice   Smith \n '), 'Alice Smith');
+  assert.equal(sanitizeProfileName('   \t\r\n  '), DEFAULT_PROFILE_NAME);
+  assert.equal(
+    sanitizeProfileName('ABCDEFGHIJKLMNOPQRSTUVWXYZ999999').length,
+    MAX_PROFILE_NAME_LEN,
+  );
+
+  let store = createDefaultProfileStore();
+  assert.equal(store.profiles.length, 1);
+  assert.equal(getActiveProfile(store).name, DEFAULT_PROFILE_NAME);
+
+  // Create Alice
+  const createdAlice = createProfileInStore(store, '  Alice  ');
+  assert.ok('state' in createdAlice);
+  store = createdAlice.state;
+  const aliceId = createdAlice.profile.id;
+  assert.equal(store.profiles.length, 2);
+  assert.equal(createdAlice.profile.name, 'Alice');
+
+  // Duplicate name (case-insensitive) rejected
+  const dup = createProfileInStore(store, '  aLiCe ');
+  assert.ok('error' in dup);
+
+  // Blank name rejected
+  const blank = createProfileInStore(store, '   ');
+  assert.ok('error' in blank);
+
+  // Select Alice
+  store = selectProfileInStore(store, aliceId);
+  assert.equal(getActiveProfile(store).id, aliceId);
+
+  // Rename Alice to duplicate of Player 1 rejected
+  const dupRename = renameProfileInStore(store, aliceId, 'player 1');
+  assert.ok('error' in dupRename);
+
+  // Rename Alice cleanly (and casing change on own name allowed)
+  const renamed = renameProfileInStore(store, aliceId, 'Grandmaster Alice');
+  assert.ok('state' in renamed);
+  store = renamed.state;
+  assert.equal(getActiveProfile(store).name, 'Grandmaster Alice');
+
+  const casingRename = renameProfileInStore(store, aliceId, 'grandmaster alice');
+  assert.ok('state' in casingRename);
+  store = casingRename.state;
+  assert.equal(getActiveProfile(store).name, 'grandmaster alice');
+
+  // Deleting active profile reassigns activeProfileId to remaining profile
+  const afterDeleteActive = deleteProfileInStore(store, aliceId);
+  assert.ok('state' in afterDeleteActive);
+  store = afterDeleteActive.state;
+  assert.equal(store.profiles.length, 1);
+  assert.equal(getActiveProfile(store).name, DEFAULT_PROFILE_NAME);
+
+  // Last remaining profile cannot be deleted
+  const deleteLast = deleteProfileInStore(store, getActiveProfile(store).id);
+  assert.ok('error' in deleteLast);
+
+  // Enforces MAX_PROFILES = 12 limit
+  for (let i = 2; i <= MAX_PROFILES; i++) {
+    const res = createProfileInStore(store, `Player ${i}`);
+    assert.ok('state' in res, `Expected Player ${i} creation to succeed`);
+    store = res.state;
+  }
+  assert.equal(store.profiles.length, MAX_PROFILES);
+  const overflow = createProfileInStore(store, 'Player 13');
+  assert.ok('error' in overflow);
+});
+
+test('auto-save SavedMatchSnapshot is strictly isolated per profile', () => {
+  let store = createDefaultProfileStore();
+  const profileAId = getActiveProfile(store).id;
+
+  const createdB = createProfileInStore(store, 'Bob');
+  assert.ok('state' in createdB);
+  store = createdB.state;
+  const profileBId = createdB.profile.id;
+
+  const snapshotA: SavedMatchSnapshot = {
+    movesSan: ['e4', 'e5', 'Nf3', 'Nc6'],
+    playerColor: 'w',
+    difficulty: 'tactical',
+    ratedDifficulty: 'tactical',
+    matchSideSwitched: false,
+    elapsedSeconds: 145,
+    aiHintsUsed: 1,
+    undosUsed: 0,
+    savedAt: '2026-12-12T10:00:00.000Z',
+  };
+
+  const snapshotB: SavedMatchSnapshot = {
+    movesSan: ['d4', 'Nf6'],
+    playerColor: 'b',
+    difficulty: 'master',
+    ratedDifficulty: 'casual',
+    matchSideSwitched: true,
+    elapsedSeconds: 42,
+    aiHintsUsed: 0,
+    undosUsed: 2,
+    savedAt: '2026-12-12T11:00:00.000Z',
+  };
+
+  // Save on Profile A
+  store = saveActiveMatchInStore(store, snapshotA);
+  assert.deepEqual(getActiveProfile(store).activeMatch, snapshotA);
+
+  // Switch to Profile B -> must have null activeMatch while A stays intact
+  store = selectProfileInStore(store, profileBId);
+  assert.equal(getActiveProfile(store).activeMatch, null);
+
+  // Save on Profile B
+  store = saveActiveMatchInStore(store, snapshotB);
+  assert.deepEqual(getActiveProfile(store).activeMatch, snapshotB);
+  assert.deepEqual(
+    store.profiles.find((p) => p.id === profileAId)?.activeMatch,
+    snapshotA,
+  );
+
+  // Clear Profile A's snapshot -> Profile B's snapshot remains untouched
+  store = selectProfileInStore(store, profileAId);
+  store = saveActiveMatchInStore(store, null);
+  assert.equal(getActiveProfile(store).activeMatch, null);
+  assert.deepEqual(
+    store.profiles.find((p) => p.id === profileBId)?.activeMatch,
+    snapshotB,
+  );
+});
+
+test('getLeaderboard sorts profiles by currentElo, peakElo, wins, and name with accurate ranks and isActive', () => {
+  let store = createDefaultProfileStore();
+  const renamedA = renameProfileInStore(store, store.activeProfileId, 'Alice');
+  assert.ok('state' in renamedA);
+  store = renamedA.state;
+  store = updateActiveProfileLedger(store, {
+    ...createDefaultLedger(),
+    currentElo: 1200,
+    peakElo: 1250,
+    gamesPlayed: 6,
+    wins: 5,
+    losses: 1,
+    winStreak: 3,
+    bestStreak: 3,
+  });
+
+  const addProfileWithStats = (
+    name: string,
+    stats: Partial<ReturnType<typeof createDefaultLedger>>,
+    withMatch = false,
+  ): string => {
+    const res = createProfileInStore(store, name);
+    assert.ok('state' in res);
+    store = selectProfileInStore(res.state, res.profile.id);
+    store = updateActiveProfileLedger(store, {
+      ...createDefaultLedger(),
+      ...stats,
+    });
+    if (withMatch) {
+      store = saveActiveMatchInStore(store, {
+        movesSan: ['e4'],
+        playerColor: 'w',
+        difficulty: 'casual',
+        ratedDifficulty: 'casual',
+        matchSideSwitched: false,
+        elapsedSeconds: 12,
+        aiHintsUsed: 0,
+        undosUsed: 0,
+        savedAt: '2026-12-12T12:00:00.000Z',
+      });
+    }
+    return res.profile.id;
+  };
+
+  addProfileWithStats('Bob', {
+    currentElo: 1100,
+    peakElo: 1300,
+    gamesPlayed: 5,
+    wins: 4,
+    losses: 1,
+  });
+  const charlieId = addProfileWithStats('Charlie', {
+    currentElo: 1100,
+    peakElo: 1200,
+    gamesPlayed: 10,
+    wins: 8,
+    losses: 2,
+  });
+  addProfileWithStats(
+    'Diana',
+    {
+      currentElo: 1100,
+      peakElo: 1200,
+      gamesPlayed: 12,
+      wins: 10,
+      losses: 2,
+    },
+    true,
+  );
+
+  // Set Charlie active and inspect leaderboard
+  store = selectProfileInStore(store, charlieId);
+  const board = getLeaderboard(store);
+  assert.deepEqual(
+    board.map((r) => [r.rank, r.name, r.isActive, r.hasSavedMatch]),
+    [
+      [1, 'Alice', false, false],
+      [2, 'Bob', false, false],
+      [3, 'Diana', false, true],
+      [4, 'Charlie', true, false],
+    ],
+  );
+  assert.equal(board[0].currentElo, 1200);
+  assert.equal(board[0].winStreak, 3);
+  assert.equal(board[3].profileId, charlieId);
+});
+
+test('exportProfileStoreJson and importProfileStoreJson round-trip intact and reject corrupted JSON cleanly', () => {
+  let store = createDefaultProfileStore();
+  const win = calculateMatchElo({
+    playerElo: STARTING_ELO,
+    gamesPlayed: 0,
+    difficulty: 'tactical',
+    outcome: 'win',
+    isResigned: false,
+    fullMoves: 20,
+    elapsedSeconds: 180,
+    aiHintsUsed: 0,
+    undosUsed: 0,
+  });
+  store = updateActiveProfileLedger(
+    store,
+    applyMatchToLedger(getActiveProfile(store).ledger, win),
+  );
+  store = saveActiveMatchInStore(store, {
+    movesSan: ['e4', 'c5', 'Nf3'],
+    playerColor: 'w',
+    difficulty: 'tactical',
+    ratedDifficulty: 'tactical',
+    matchSideSwitched: false,
+    elapsedSeconds: 75,
+    aiHintsUsed: 0,
+    undosUsed: 1,
+    savedAt: '2026-12-12T15:00:00.000Z',
+  });
+
+  const createdSecond = createProfileInStore(store, 'Kasparov');
+  assert.ok('state' in createdSecond);
+  store = selectProfileInStore(createdSecond.state, createdSecond.profile.id);
+
+  const exported = exportProfileStoreJson(store);
+  const imported = importProfileStoreJson(exported);
+  assert.ok('state' in imported);
+  assert.deepEqual(imported.state, store);
+
+  // Corrupted / invalid payloads return { error } without throwing
+  assert.ok('error' in importProfileStoreJson(''));
+  assert.ok('error' in importProfileStoreJson('{bad json'));
+  assert.ok('error' in importProfileStoreJson('{}'));
+  assert.ok(
+    'error' in
+      importProfileStoreJson(
+        JSON.stringify({ version: 2, activeProfileId: 'a', profiles: [] }),
+      ),
+  );
+  assert.ok(
+    'error' in
+      importProfileStoreJson(
+        JSON.stringify({ version: 1, activeProfileId: 'a', profiles: [] }),
+      ),
+  );
+  assert.ok(
+    'error' in
+      importProfileStoreJson(
+        JSON.stringify({ version: 1, activeProfileId: 'a', profiles: [{}] }),
+      ),
+  );
+
+  // W2 regression: empty movesSan snapshot sanitizes cleanly to null (no phantom paused-match dot)
+  const emptyMovesPayload = JSON.stringify({
+    version: 1,
+    activeProfileId: 'p_empty',
+    profiles: [
+      {
+        id: 'p_empty',
+        name: 'EmptyMatch',
+        createdAt: '2026-12-12T15:00:00.000Z',
+        updatedAt: '2026-12-12T15:00:00.000Z',
+        ledger: createDefaultLedger(),
+        activeMatch: {
+          movesSan: [],
+          playerColor: 'w',
+          difficulty: 'tactical',
+          ratedDifficulty: 'tactical',
+          matchSideSwitched: false,
+          elapsedSeconds: 10,
+          aiHintsUsed: 0,
+          undosUsed: 0,
+          savedAt: '2026-12-12T15:00:00.000Z',
+        },
+      },
+    ],
+  });
+  const importedEmptyMoves = importProfileStoreJson(emptyMovesPayload);
+  assert.ok('state' in importedEmptyMoves);
+  assert.equal(importedEmptyMoves.state.profiles[0].activeMatch, null);
+
+  // S1.5 regression: invalid ledger objects (missing / non-numeric currentElo) are rejected cleanly
+  assert.ok(
+    'error' in
+      importProfileStoreJson(
+        JSON.stringify({
+          version: 1,
+          activeProfileId: 'a',
+          profiles: [{ id: 'a', name: 'BadLedger', ledger: {} }],
+        }),
+      ),
+  );
+  assert.ok(
+    'error' in
+      importProfileStoreJson(
+        JSON.stringify({
+          version: 1,
+          activeProfileId: 'a',
+          profiles: [
+            { id: 'a', name: 'BadLedgerStr', ledger: { currentElo: '1000' } },
+          ],
+        }),
+      ),
+  );
+  assert.ok(
+    'error' in
+      importProfileStoreJson(
+        JSON.stringify({
+          version: 1,
+          activeProfileId: 'a',
+          profiles: [{ id: 'a', name: 'NullLedger', ledger: null }],
+        }),
+      ),
+  );
+});
+
+test('createDefaultProfileStore migrates legacy EloLedger cleanly and Node storage calls are safe', () => {
+  const base = createDefaultLedger();
+  const win = calculateMatchElo({
+    playerElo: base.currentElo,
+    gamesPlayed: base.gamesPlayed,
+    difficulty: 'master',
+    outcome: 'win',
+    isResigned: false,
+    fullMoves: 25,
+    elapsedSeconds: 210,
+    aiHintsUsed: 0,
+    undosUsed: 0,
+  });
+  const legacyLedger = applyMatchToLedger(base, win);
+
+  const migrated = createDefaultProfileStore(legacyLedger);
+  assert.equal(migrated.version, 1);
+  assert.equal(migrated.profiles.length, 1);
+  const active = getActiveProfile(migrated);
+  assert.equal(active.name, DEFAULT_PROFILE_NAME);
+  assert.equal(active.ledger.currentElo, legacyLedger.currentElo);
+  assert.equal(active.ledger.peakElo, legacyLedger.peakElo);
+  assert.equal(active.ledger.wins, 1);
+  assert.equal(active.ledger.winStreak, 1);
+  assert.equal(active.ledger.recentMatches.length, 1);
+  assert.deepEqual(active.ledger, legacyLedger);
+
+  // Node environment without window/localStorage stays safe with zero warnings
+  const safeLoaded = loadProfileStore();
+  assert.equal(safeLoaded.version, 1);
+  assert.equal(safeLoaded.profiles.length, 1);
+  assert.equal(getActiveProfile(safeLoaded).ledger.currentElo, STARTING_ELO);
+  saveProfileStore(migrated);
 });

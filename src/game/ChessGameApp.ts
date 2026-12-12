@@ -11,14 +11,29 @@ import {
   AI_DIFFICULTY_INFO,
   applyMatchToLedger,
   calculateMatchElo,
-  loadEloLedger,
+  createDefaultLedger,
   previewMaxWinGain,
-  resetEloLedger,
-  saveEloLedger,
   type EloLedger,
   type MatchEloBreakdown,
   type MaxWinGainPreview,
 } from '../chess/scoring';
+import {
+  createProfileInStore,
+  deleteProfileInStore,
+  exportProfileStoreJson,
+  getActiveProfile,
+  getLeaderboard,
+  importProfileStoreJson,
+  loadProfileStore,
+  renameProfileInStore,
+  saveActiveMatchInStore,
+  saveProfileStore,
+  selectProfileInStore,
+  updateActiveProfileLedger,
+  type LeaderboardRow,
+  type ProfileStoreState,
+  type SavedMatchSnapshot,
+} from '../chess/profileStore';
 import { SoundEngine } from '../audio/SoundEngine';
 import { MusicPlayer } from '../audio/MusicPlayer';
 import type {
@@ -148,6 +163,16 @@ export interface GameUIState {
   eloLedger: EloLedger;
   maxWinPreview: MaxWinGainPreview;
   lastMatchElo: MatchEloBreakdown | null;
+  activeProfile: { id: string; name: string };
+  profiles: Array<{
+    id: string;
+    name: string;
+    currentElo: number;
+    hasSavedMatch: boolean;
+  }>;
+  leaderboard: LeaderboardRow[];
+  hasSavedMatch: boolean;
+  savedMatchFullMoves: number;
 }
 
 export interface ChessGameAppCallbacks {
@@ -237,6 +262,7 @@ export class ChessGameApp {
 
   // Runtime state
   private templatesReady = false;
+  private profileHydrated = false;
   private isLoading = true;
   private loadProgress: PieceLoadProgress | null = null;
   private loadError: string | null = null;
@@ -259,8 +285,9 @@ export class ChessGameApp {
   private fpsFrameCount = 0;
   private fpsAccumSeconds = 0;
 
-  // Elo ledger & live match stats
-  private eloLedger: EloLedger = loadEloLedger();
+  // Multi-profile store, Elo ledger & live match stats
+  private profileStore: ProfileStoreState = loadProfileStore();
+  private eloLedger: EloLedger = getActiveProfile(this.profileStore).ledger;
   private matchMinDifficulty: AIDifficulty = this.difficulty;
   private matchSideSwitched = false;
   private matchElapsedSeconds = 0;
@@ -373,6 +400,9 @@ export class ChessGameApp {
     this.scene.add(this.pieceManager.group);
     this.scene.add(this.shatterSystem.group);
 
+    // 6b. Synchronously hydrate active profile's saved match before attaching beforeunload
+    this.restoreActiveProfileMatch();
+
     // 7. Web Worker for Minimax AI
     this.initAIWorker();
 
@@ -389,6 +419,7 @@ export class ChessGameApp {
     window.addEventListener('keydown', this.handleWindowGestureUnlock, {
       passive: true,
     });
+    window.addEventListener('beforeunload', this.handleBeforeUnload);
     this.windowUnlockAttached = true;
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
@@ -425,10 +456,11 @@ export class ChessGameApp {
       this.syncBoardStatusAndAtmosphere();
       this.emitState();
 
+      const status = this.game.getStatus();
       if (
         !this.inLobby &&
-        this.playerColor === 'b' &&
-        !this.game.getStatus().isGameOver
+        !status.isGameOver &&
+        status.turn !== this.playerColor
       ) {
         this.scheduleAIMove(300);
       }
@@ -465,6 +497,9 @@ export class ChessGameApp {
       ? { ...rawPreview, cappedMaxWinElo: 0, gainCapPct: 0 }
       : rawPreview;
     const musicState = this.musicPlayer.getState();
+    const activeProfile = getActiveProfile(this.profileStore);
+    const hasSavedMatch = !status.isGameOver && status.moveCount > 0;
+    const savedMatchFullMoves = hasSavedMatch ? Math.ceil(status.moveCount / 2) : 0;
 
     return {
       status,
@@ -513,6 +548,22 @@ export class ChessGameApp {
       },
       maxWinPreview,
       lastMatchElo: this.lastMatchElo ? { ...this.lastMatchElo } : null,
+      activeProfile: {
+        id: activeProfile.id,
+        name: activeProfile.name,
+      },
+      profiles: this.profileStore.profiles.map((profile) => ({
+        id: profile.id,
+        name: profile.name,
+        currentElo: profile.ledger.currentElo,
+        hasSavedMatch:
+          profile.id === activeProfile.id
+            ? hasSavedMatch
+            : profile.activeMatch !== null,
+      })),
+      leaderboard: getLeaderboard(this.profileStore),
+      hasSavedMatch,
+      savedMatchFullMoves,
     };
   }
 
@@ -572,6 +623,7 @@ export class ChessGameApp {
       this.camera.position.x,
       this.camera.position.z,
     );
+    this.persistActiveMatchSnapshot();
     this.emitState();
   }
 
@@ -602,6 +654,11 @@ export class ChessGameApp {
 
     if (config?.startFresh) {
       this.resetMatchState();
+    } else {
+      const currentStatus = this.game.getStatus();
+      if (currentStatus.moveCount > 0 && !currentStatus.isGameOver) {
+        this.persistActiveMatchSnapshot();
+      }
     }
 
     this.inLobby = false;
@@ -666,6 +723,15 @@ export class ChessGameApp {
     if (this.disposed || this.playerColor === color) return;
     this.unlockAudio();
 
+    if (this.inLobby) {
+      // Never mutate matchSideSwitched or overwrite a paused match while browsing Lobby
+      if (this.game.getStatus().moveCount === 0) {
+        this.playerColor = color;
+        this.emitState();
+      }
+      return;
+    }
+
     const statusBefore = this.game.getStatus();
     if (statusBefore.moveCount > 0 && !statusBefore.isGameOver) {
       this.matchSideSwitched = true;
@@ -677,9 +743,8 @@ export class ChessGameApp {
     this.clearSelection();
     this.hoveredPiece = null;
 
-    if (this.inLobby) {
-      this.emitState();
-      return;
+    if (statusBefore.moveCount > 0 && !statusBefore.isGameOver) {
+      this.persistActiveMatchSnapshot();
     }
 
     const preset: CameraPreset = color === 'w' ? 'white' : 'black';
@@ -700,8 +765,21 @@ export class ChessGameApp {
 
   public setDifficulty(diff: AIDifficulty): void {
     if (this.disposed || this.difficulty === diff) return;
+    if (this.inLobby) {
+      // Never mutate matchMinDifficulty or overwrite a paused match while browsing Lobby
+      if (this.game.getStatus().moveCount === 0) {
+        this.difficulty = diff;
+        this.matchMinDifficulty = diff;
+        this.emitState();
+      }
+      return;
+    }
     this.difficulty = diff;
     this.updateRatedDifficultyLock(diff);
+    const status = this.game.getStatus();
+    if (status.moveCount > 0 && !status.isGameOver) {
+      this.persistActiveMatchSnapshot();
+    }
     this.emitState();
   }
 
@@ -754,6 +832,9 @@ export class ChessGameApp {
 
     if (status.turn === this.playerColor) {
       this.aiHintsUsed += 1;
+      if (status.moveCount > 0) {
+        this.persistActiveMatchSnapshot();
+      }
     }
 
     this.cancelPendingAI();
@@ -801,6 +882,7 @@ export class ChessGameApp {
 
     this.pieceManager.syncBoard(this.game.getPieces());
     this.syncBoardStatusAndAtmosphere();
+    this.persistActiveMatchSnapshot();
     this.emitState();
 
     const statusAfter = this.game.getStatus();
@@ -850,11 +932,199 @@ export class ChessGameApp {
     this.emitState();
   }
 
+  public selectProfile(profileId: string): void {
+    if (this.disposed) return;
+    const currentActive = getActiveProfile(this.profileStore);
+    if (currentActive.id === profileId) return;
+    if (!this.profileStore.profiles.some((p) => p.id === profileId)) return;
+
+    this.persistActiveMatchSnapshot();
+    this.profileStore = selectProfileInStore(this.profileStore, profileId);
+    saveProfileStore(this.profileStore);
+    this.restoreActiveProfileMatch();
+    this.emitState();
+  }
+
+  public createProfile(name: string): { ok: true } | { ok: false; error: string } {
+    if (this.disposed) {
+      return { ok: false, error: 'Application is closed.' };
+    }
+    this.persistActiveMatchSnapshot();
+    const created = createProfileInStore(this.profileStore, name);
+    if ('error' in created) {
+      return { ok: false, error: created.error };
+    }
+    this.profileStore = selectProfileInStore(created.state, created.profile.id);
+    saveProfileStore(this.profileStore);
+    this.restoreActiveProfileMatch();
+    this.emitState();
+    return { ok: true };
+  }
+
+  public renameProfile(
+    profileId: string,
+    name: string,
+  ): { ok: true } | { ok: false; error: string } {
+    if (this.disposed) {
+      return { ok: false, error: 'Application is closed.' };
+    }
+    const renamed = renameProfileInStore(this.profileStore, profileId, name);
+    if ('error' in renamed) {
+      return { ok: false, error: renamed.error };
+    }
+    this.profileStore = renamed.state;
+    saveProfileStore(this.profileStore);
+    this.eloLedger = getActiveProfile(this.profileStore).ledger;
+    this.emitState();
+    return { ok: true };
+  }
+
+  public deleteProfile(
+    profileId: string,
+  ): { ok: true } | { ok: false; error: string } {
+    if (this.disposed) {
+      return { ok: false, error: 'Application is closed.' };
+    }
+    const activeBefore = getActiveProfile(this.profileStore).id;
+    if (activeBefore !== profileId) {
+      this.persistActiveMatchSnapshot();
+    }
+    const deleted = deleteProfileInStore(this.profileStore, profileId);
+    if ('error' in deleted) {
+      return { ok: false, error: deleted.error };
+    }
+    this.profileStore = deleted.state;
+    saveProfileStore(this.profileStore);
+    const activeAfter = getActiveProfile(this.profileStore).id;
+    if (activeAfter !== activeBefore) {
+      this.restoreActiveProfileMatch();
+    } else {
+      this.eloLedger = getActiveProfile(this.profileStore).ledger;
+    }
+    this.emitState();
+    return { ok: true };
+  }
+
   public resetEloStats(): void {
     if (this.disposed) return;
-    this.eloLedger = resetEloLedger();
+    this.profileStore = updateActiveProfileLedger(
+      this.profileStore,
+      createDefaultLedger(),
+    );
+    saveProfileStore(this.profileStore);
+    this.eloLedger = getActiveProfile(this.profileStore).ledger;
     this.lastMatchElo = null;
     this.emitState();
+  }
+
+  public exportProfilesBackup(): string {
+    if (!this.disposed) {
+      this.persistActiveMatchSnapshot();
+    }
+    return exportProfileStoreJson(this.profileStore);
+  }
+
+  public importProfilesBackup(
+    rawJson: string,
+  ): { ok: true; count: number } | { ok: false; error: string } {
+    if (this.disposed) {
+      return { ok: false, error: 'Application is closed.' };
+    }
+    const imported = importProfileStoreJson(rawJson);
+    if ('error' in imported) {
+      return { ok: false, error: imported.error };
+    }
+    this.profileStore = imported.state;
+    saveProfileStore(this.profileStore);
+    this.restoreActiveProfileMatch();
+    this.emitState();
+    return { ok: true, count: this.profileStore.profiles.length };
+  }
+
+  private persistActiveMatchSnapshot(): void {
+    if (!this.profileHydrated) return;
+    const status = this.game.getStatus();
+    if (status.isGameOver || status.moveCount === 0) {
+      this.profileStore = saveActiveMatchInStore(this.profileStore, null);
+      saveProfileStore(this.profileStore);
+      this.eloLedger = getActiveProfile(this.profileStore).ledger;
+      return;
+    }
+
+    const snapshot: SavedMatchSnapshot = {
+      movesSan: this.game.getMoveSanList(),
+      playerColor: this.playerColor,
+      difficulty: this.difficulty,
+      ratedDifficulty: this.matchMinDifficulty,
+      matchSideSwitched: this.matchSideSwitched,
+      elapsedSeconds: Math.round(this.matchElapsedSeconds),
+      aiHintsUsed: this.aiHintsUsed,
+      undosUsed: this.undosUsed,
+      savedAt: new Date().toISOString(),
+    };
+    this.profileStore = saveActiveMatchInStore(this.profileStore, snapshot);
+    saveProfileStore(this.profileStore);
+    this.eloLedger = getActiveProfile(this.profileStore).ledger;
+  }
+
+  private restoreActiveProfileMatch(): void {
+    this.actionSeq += 1;
+    this.cancelPendingAI();
+    this.cancelPendingPromotion();
+    this.cancelEndgameTimer();
+    this.isAnimating = false;
+    this.shakeRemaining = 0;
+    this.shatterSystem.reset();
+    this.clearSelection();
+    this.board.setHoverSquare(null);
+    this.pieceManager.setHoveredPiece(null);
+    this.hoveredPiece = null;
+    this.showEndgameOverlay = false;
+
+    const activeProfile = getActiveProfile(this.profileStore);
+    this.eloLedger = activeProfile.ledger;
+    const saved = activeProfile.activeMatch;
+
+    if (
+      saved &&
+      saved.movesSan.length > 0 &&
+      this.game.replaySanMoves(saved.movesSan) &&
+      !this.game.getStatus().isGameOver
+    ) {
+      this.playerColor = saved.playerColor;
+      this.difficulty = saved.difficulty;
+      this.matchMinDifficulty = saved.ratedDifficulty;
+      this.matchSideSwitched = saved.matchSideSwitched;
+      this.matchElapsedSeconds = saved.elapsedSeconds;
+      this.lastEmittedMatchSecond = Math.floor(saved.elapsedSeconds);
+      this.aiHintsUsed = saved.aiHintsUsed;
+      this.undosUsed = saved.undosUsed;
+      this.matchScoreRecorded = false;
+      this.lastMatchElo = null;
+    } else {
+      this.game.reset();
+      this.matchMinDifficulty = this.difficulty;
+      this.matchSideSwitched = false;
+      this.matchElapsedSeconds = 0;
+      this.lastEmittedMatchSecond = 0;
+      this.aiHintsUsed = 0;
+      this.undosUsed = 0;
+      this.matchScoreRecorded = false;
+      this.lastMatchElo = null;
+
+      if (saved !== null) {
+        this.profileStore = saveActiveMatchInStore(this.profileStore, null);
+        saveProfileStore(this.profileStore);
+        this.eloLedger = getActiveProfile(this.profileStore).ledger;
+      }
+    }
+
+    this.board.clearHighlights();
+    if (this.templatesReady) {
+      this.pieceManager.syncBoard(this.game.getPieces());
+    }
+    this.syncBoardStatusAndAtmosphere();
+    this.profileHydrated = true;
   }
 
   private recordMatchOutcomeIfNeeded(status: GameStatus): void {
@@ -898,8 +1168,11 @@ export class ChessGameApp {
           }
         : rawBreakdown;
 
-    this.eloLedger = applyMatchToLedger(this.eloLedger, breakdown);
-    saveEloLedger(this.eloLedger);
+    const nextLedger = applyMatchToLedger(this.eloLedger, breakdown);
+    this.profileStore = updateActiveProfileLedger(this.profileStore, nextLedger);
+    this.profileStore = saveActiveMatchInStore(this.profileStore, null);
+    saveProfileStore(this.profileStore);
+    this.eloLedger = getActiveProfile(this.profileStore).ledger;
     this.lastMatchElo = breakdown;
     this.matchScoreRecorded = true;
   }
@@ -940,6 +1213,10 @@ export class ChessGameApp {
     this.game.reset();
     this.board.clearHighlights();
 
+    this.profileStore = saveActiveMatchInStore(this.profileStore, null);
+    saveProfileStore(this.profileStore);
+    this.eloLedger = getActiveProfile(this.profileStore).ledger;
+
     if (this.templatesReady) {
       this.pieceManager.syncBoard(this.game.getPieces());
     }
@@ -956,6 +1233,7 @@ export class ChessGameApp {
 
   public destroy(): void {
     if (this.disposed) return;
+    this.persistActiveMatchSnapshot();
     this.disposed = true;
     this.actionSeq += 1;
 
@@ -980,6 +1258,7 @@ export class ChessGameApp {
     dom.removeEventListener('pointermove', this.handlePointerMove);
     dom.removeEventListener('pointerup', this.handlePointerUp);
     dom.removeEventListener('pointerleave', this.handlePointerLeave);
+    window.removeEventListener('beforeunload', this.handleBeforeUnload);
     this.detachWindowUnlock();
 
     this.controls.removeEventListener('start', this.handleControlsStart);
@@ -1213,6 +1492,8 @@ export class ChessGameApp {
     const moveResult = this.game.makeMove(from, to, promotion);
     if (!moveResult) return;
 
+    this.persistActiveMatchSnapshot();
+
     this.clearSelection();
     this.board.setHoverSquare(null);
     this.pieceManager.setHoveredPiece(null);
@@ -1334,6 +1615,11 @@ export class ChessGameApp {
     }
     return null;
   }
+
+  private handleBeforeUnload = (): void => {
+    if (this.disposed) return;
+    this.persistActiveMatchSnapshot();
+  };
 
   private handleWindowGestureUnlock = (): void => {
     this.detachWindowUnlock();

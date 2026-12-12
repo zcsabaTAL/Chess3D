@@ -156,6 +156,44 @@ export class ChessGame {
       return null;
     }
 
+    return this.applyVerboseMove(applied);
+  }
+
+  public replaySanMoves(movesSan: readonly string[]): boolean {
+    this.reset();
+    for (const san of movesSan) {
+      if (typeof san !== 'string') {
+        this.reset();
+        return false;
+      }
+      const trimmed = san.trim();
+      if (!trimmed) {
+        this.reset();
+        return false;
+      }
+
+      let applied: Move;
+      try {
+        applied = this.chess.move(trimmed);
+      } catch {
+        this.reset();
+        return false;
+      }
+
+      const result = this.applyVerboseMove(applied);
+      if (!result) {
+        this.reset();
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private applyVerboseMove(applied: Move): MoveResult | null {
+    const from = applied.from as SquareName;
+    const to = applied.to as SquareName;
+    const effectivePromotion = applied.promotion as PromotionPiece | undefined;
+
     const movingPiece = this.piecesBySquare.get(from);
     if (!movingPiece) {
       // Defensive rollback if internal map ever diverged
@@ -349,6 +387,10 @@ export class ChessGame {
 
   public getHistory(): MoveRecord[] {
     return this.history.map((m) => ({ ...m }));
+  }
+
+  public getMoveSanList(): string[] {
+    return this.history.map((m) => m.san);
   }
 
   public getKingSquare(color: ChessColor): SquareName | null {

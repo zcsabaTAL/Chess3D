@@ -401,6 +401,53 @@ function getSafeLocalStorage(): StorageLike | null {
   return null;
 }
 
+export function sanitizeEloLedger(raw: unknown): EloLedger {
+  if (!raw || typeof raw !== 'object') {
+    return createDefaultLedger();
+  }
+
+  const obj = raw as Record<string, unknown>;
+  if (
+    !isFiniteNumber(obj.currentElo) ||
+    !isFiniteNumber(obj.peakElo) ||
+    !isFiniteNonNegInt(obj.gamesPlayed) ||
+    !isFiniteNonNegInt(obj.wins) ||
+    !isFiniteNonNegInt(obj.draws) ||
+    !isFiniteNonNegInt(obj.losses) ||
+    !isFiniteNonNegInt(obj.resignations) ||
+    !isFiniteNonNegInt(obj.winStreak) ||
+    !isFiniteNonNegInt(obj.bestStreak)
+  ) {
+    return createDefaultLedger();
+  }
+
+  const currentElo = Math.max(MIN_ELO, Math.round(obj.currentElo));
+  const peakElo = Math.max(currentElo, Math.round(obj.peakElo));
+  const recentMatches: MatchSummaryEntry[] = [];
+  if (Array.isArray(obj.recentMatches)) {
+    for (const item of obj.recentMatches) {
+      const clean = sanitizeMatchEntry(item);
+      if (clean) {
+        recentMatches.push(clean);
+        if (recentMatches.length >= MAX_RECENT_MATCHES) break;
+      }
+    }
+  }
+
+  return {
+    currentElo,
+    peakElo,
+    gamesPlayed: Math.floor(obj.gamesPlayed),
+    wins: Math.floor(obj.wins),
+    draws: Math.floor(obj.draws),
+    losses: Math.floor(obj.losses),
+    resignations: Math.floor(obj.resignations),
+    winStreak: Math.floor(obj.winStreak),
+    bestStreak: Math.max(Math.floor(obj.winStreak), Math.floor(obj.bestStreak)),
+    recentMatches,
+  };
+}
+
 export function loadEloLedger(): EloLedger {
   const storage = getSafeLocalStorage();
   if (!storage) {
@@ -413,50 +460,7 @@ export function loadEloLedger(): EloLedger {
       return createDefaultLedger();
     }
     const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') {
-      return createDefaultLedger();
-    }
-
-    const obj = parsed as Record<string, unknown>;
-    if (
-      !isFiniteNumber(obj.currentElo) ||
-      !isFiniteNumber(obj.peakElo) ||
-      !isFiniteNonNegInt(obj.gamesPlayed) ||
-      !isFiniteNonNegInt(obj.wins) ||
-      !isFiniteNonNegInt(obj.draws) ||
-      !isFiniteNonNegInt(obj.losses) ||
-      !isFiniteNonNegInt(obj.resignations) ||
-      !isFiniteNonNegInt(obj.winStreak) ||
-      !isFiniteNonNegInt(obj.bestStreak)
-    ) {
-      return createDefaultLedger();
-    }
-
-    const currentElo = Math.max(MIN_ELO, Math.round(obj.currentElo));
-    const peakElo = Math.max(currentElo, Math.round(obj.peakElo));
-    const recentMatches: MatchSummaryEntry[] = [];
-    if (Array.isArray(obj.recentMatches)) {
-      for (const item of obj.recentMatches) {
-        const clean = sanitizeMatchEntry(item);
-        if (clean) {
-          recentMatches.push(clean);
-          if (recentMatches.length >= MAX_RECENT_MATCHES) break;
-        }
-      }
-    }
-
-    return {
-      currentElo,
-      peakElo,
-      gamesPlayed: Math.floor(obj.gamesPlayed),
-      wins: Math.floor(obj.wins),
-      draws: Math.floor(obj.draws),
-      losses: Math.floor(obj.losses),
-      resignations: Math.floor(obj.resignations),
-      winStreak: Math.floor(obj.winStreak),
-      bestStreak: Math.max(Math.floor(obj.winStreak), Math.floor(obj.bestStreak)),
-      recentMatches,
-    };
+    return sanitizeEloLedger(parsed);
   } catch {
     return createDefaultLedger();
   }

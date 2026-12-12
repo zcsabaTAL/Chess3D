@@ -1,0 +1,578 @@
+import type { AIDifficulty, ChessColor } from './types.ts';
+import {
+  AI_DIFFICULTY_LIST,
+  createDefaultLedger,
+  loadEloLedger,
+  sanitizeEloLedger,
+  type EloLedger,
+} from './scoring.ts';
+
+export const PROFILES_STORAGE_KEY = 'chess3d.profiles.v1';
+export const MAX_PROFILES = 12;
+export const MAX_PROFILE_NAME_LEN = 24;
+export const DEFAULT_PROFILE_NAME = 'Player 1';
+
+const MAX_SAVED_MOVES = 2000;
+const MAX_PROFILE_ID_LEN = 64;
+
+export interface SavedMatchSnapshot {
+  movesSan: string[];
+  playerColor: ChessColor;
+  difficulty: AIDifficulty;
+  ratedDifficulty: AIDifficulty;
+  matchSideSwitched: boolean;
+  elapsedSeconds: number;
+  aiHintsUsed: number;
+  undosUsed: number;
+  savedAt: string;
+}
+
+export interface PlayerProfile {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  ledger: EloLedger;
+  activeMatch: SavedMatchSnapshot | null;
+}
+
+export interface ProfileStoreState {
+  version: 1;
+  activeProfileId: string;
+  profiles: PlayerProfile[];
+}
+
+export interface LeaderboardRow {
+  rank: number;
+  profileId: string;
+  name: string;
+  isActive: boolean;
+  currentElo: number;
+  peakElo: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  winStreak: number;
+  hasSavedMatch: boolean;
+}
+
+export { sanitizeEloLedger as sanitizeLedger } from './scoring.ts';
+
+const VALID_DIFFICULTIES = new Set<string>(
+  AI_DIFFICULTY_LIST.map((info) => info.id),
+);
+const VALID_COLORS = new Set<string>(['w', 'b']);
+
+let idSequence = 0;
+
+function generateProfileId(existingIds: ReadonlySet<string>): string {
+  for (let attempt = 0; attempt < 32; attempt++) {
+    idSequence += 1;
+    const rand = Math.random().toString(36).slice(2, 8);
+    const candidate = `profile_${Date.now().toString(36)}_${idSequence.toString(36)}_${rand}`;
+    if (!existingIds.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `profile_${Date.now().toString(36)}_${++idSequence}`;
+}
+
+function normalizeProfileName(raw: string): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  // Strip ASCII & C1 control characters, collapse whitespace, trim, cap length
+  const stripped = raw
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return stripped.slice(0, MAX_PROFILE_NAME_LEN).trim();
+}
+
+export function sanitizeProfileName(raw: string): string {
+  const cleaned = normalizeProfileName(raw);
+  return cleaned.length > 0 ? cleaned : DEFAULT_PROFILE_NAME;
+}
+
+function isFiniteNonNegNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function sanitizeSavedMatchSnapshot(raw: unknown): SavedMatchSnapshot | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const r = raw as Record<string, unknown>;
+
+  if (
+    !Array.isArray(r.movesSan) ||
+    r.movesSan.length === 0 ||
+    r.movesSan.length > MAX_SAVED_MOVES ||
+    typeof r.playerColor !== 'string' ||
+    !VALID_COLORS.has(r.playerColor) ||
+    typeof r.difficulty !== 'string' ||
+    !VALID_DIFFICULTIES.has(r.difficulty) ||
+    typeof r.ratedDifficulty !== 'string' ||
+    !VALID_DIFFICULTIES.has(r.ratedDifficulty) ||
+    typeof r.matchSideSwitched !== 'boolean' ||
+    !isFiniteNonNegNumber(r.elapsedSeconds) ||
+    !isFiniteNonNegNumber(r.aiHintsUsed) ||
+    !isFiniteNonNegNumber(r.undosUsed) ||
+    typeof r.savedAt !== 'string' ||
+    r.savedAt.trim().length === 0
+  ) {
+    return null;
+  }
+
+  const movesSan: string[] = [];
+  for (const item of r.movesSan) {
+    if (typeof item !== 'string') {
+      return null;
+    }
+    const trimmed = item.trim();
+    if (!trimmed) {
+      return null;
+    }
+    movesSan.push(trimmed);
+  }
+
+  return {
+    movesSan,
+    playerColor: r.playerColor as ChessColor,
+    difficulty: r.difficulty as AIDifficulty,
+    ratedDifficulty: r.ratedDifficulty as AIDifficulty,
+    matchSideSwitched: r.matchSideSwitched,
+    elapsedSeconds: Math.floor(r.elapsedSeconds),
+    aiHintsUsed: Math.floor(r.aiHintsUsed),
+    undosUsed: Math.floor(r.undosUsed),
+    savedAt: r.savedAt.trim(),
+  };
+}
+
+function makeUniqueName(baseName: string, seenNamesLower: Set<string>): string {
+  const lower = baseName.toLowerCase();
+  if (!seenNamesLower.has(lower)) {
+    seenNamesLower.add(lower);
+    return baseName;
+  }
+  for (let suffix = 2; suffix <= MAX_PROFILES + 20; suffix++) {
+    const suffixText = ` ${suffix}`;
+    const trimmedBase = baseName
+      .slice(0, Math.max(1, MAX_PROFILE_NAME_LEN - suffixText.length))
+      .trim();
+    const candidate = `${trimmedBase}${suffixText}`;
+    const candidateLower = candidate.toLowerCase();
+    if (!seenNamesLower.has(candidateLower)) {
+      seenNamesLower.add(candidateLower);
+      return candidate;
+    }
+  }
+  return baseName;
+}
+
+export function createDefaultProfileStore(
+  migratedLedger?: EloLedger,
+): ProfileStoreState {
+  const now = new Date().toISOString();
+  const ledger = migratedLedger
+    ? sanitizeEloLedger(migratedLedger)
+    : createDefaultLedger();
+  const profile: PlayerProfile = {
+    id: 'profile_default',
+    name: DEFAULT_PROFILE_NAME,
+    createdAt: now,
+    updatedAt: now,
+    ledger,
+    activeMatch: null,
+  };
+  return {
+    version: 1,
+    activeProfileId: profile.id,
+    profiles: [profile],
+  };
+}
+
+export function getActiveProfile(state: ProfileStoreState): PlayerProfile {
+  const found = state.profiles.find((p) => p.id === state.activeProfileId);
+  return found ?? state.profiles[0];
+}
+
+export function createProfileInStore(
+  state: ProfileStoreState,
+  rawName: string,
+): { state: ProfileStoreState; profile: PlayerProfile } | { error: string } {
+  if (state.profiles.length >= MAX_PROFILES) {
+    return {
+      error: `Maximum of ${MAX_PROFILES} profiles reached.`,
+    };
+  }
+
+  const cleaned = normalizeProfileName(rawName);
+  if (cleaned.length === 0) {
+    return { error: 'Profile name cannot be empty.' };
+  }
+
+  const cleanedLower = cleaned.toLowerCase();
+  if (state.profiles.some((p) => p.name.toLowerCase() === cleanedLower)) {
+    return { error: `A profile named "${cleaned}" already exists.` };
+  }
+
+  const existingIds = new Set(state.profiles.map((p) => p.id));
+  const now = new Date().toISOString();
+  const profile: PlayerProfile = {
+    id: generateProfileId(existingIds),
+    name: cleaned,
+    createdAt: now,
+    updatedAt: now,
+    ledger: createDefaultLedger(),
+    activeMatch: null,
+  };
+
+  return {
+    state: {
+      ...state,
+      profiles: [...state.profiles, profile],
+    },
+    profile,
+  };
+}
+
+export function selectProfileInStore(
+  state: ProfileStoreState,
+  profileId: string,
+): ProfileStoreState {
+  if (state.activeProfileId === profileId) {
+    return state;
+  }
+  if (!state.profiles.some((p) => p.id === profileId)) {
+    return state;
+  }
+  return {
+    ...state,
+    activeProfileId: profileId,
+  };
+}
+
+export function renameProfileInStore(
+  state: ProfileStoreState,
+  profileId: string,
+  rawName: string,
+): { state: ProfileStoreState } | { error: string } {
+  const target = state.profiles.find((p) => p.id === profileId);
+  if (!target) {
+    return { error: 'Profile not found.' };
+  }
+
+  const cleaned = normalizeProfileName(rawName);
+  if (cleaned.length === 0) {
+    return { error: 'Profile name cannot be empty.' };
+  }
+
+  const cleanedLower = cleaned.toLowerCase();
+  if (
+    state.profiles.some(
+      (p) => p.id !== profileId && p.name.toLowerCase() === cleanedLower,
+    )
+  ) {
+    return { error: `A profile named "${cleaned}" already exists.` };
+  }
+
+  const now = new Date().toISOString();
+  return {
+    state: {
+      ...state,
+      profiles: state.profiles.map((p) =>
+        p.id === profileId ? { ...p, name: cleaned, updatedAt: now } : p,
+      ),
+    },
+  };
+}
+
+export function deleteProfileInStore(
+  state: ProfileStoreState,
+  profileId: string,
+): { state: ProfileStoreState } | { error: string } {
+  if (state.profiles.length <= 1) {
+    return { error: 'Cannot delete the last remaining profile.' };
+  }
+
+  if (!state.profiles.some((p) => p.id === profileId)) {
+    return { error: 'Profile not found.' };
+  }
+
+  const remaining = state.profiles.filter((p) => p.id !== profileId);
+  const nextActiveId =
+    state.activeProfileId === profileId
+      ? remaining[0].id
+      : state.activeProfileId;
+
+  return {
+    state: {
+      ...state,
+      activeProfileId: nextActiveId,
+      profiles: remaining,
+    },
+  };
+}
+
+export function updateActiveProfileLedger(
+  state: ProfileStoreState,
+  ledger: EloLedger,
+): ProfileStoreState {
+  const active = getActiveProfile(state);
+  const cleanLedger = sanitizeEloLedger(ledger);
+  const now = new Date().toISOString();
+  return {
+    ...state,
+    activeProfileId: active.id,
+    profiles: state.profiles.map((p) =>
+      p.id === active.id
+        ? { ...p, ledger: cleanLedger, updatedAt: now }
+        : p,
+    ),
+  };
+}
+
+export function saveActiveMatchInStore(
+  state: ProfileStoreState,
+  snapshot: SavedMatchSnapshot | null,
+): ProfileStoreState {
+  const active = getActiveProfile(state);
+  const cleanSnapshot =
+    snapshot === null ? null : sanitizeSavedMatchSnapshot(snapshot);
+  const now = new Date().toISOString();
+  return {
+    ...state,
+    activeProfileId: active.id,
+    profiles: state.profiles.map((p) =>
+      p.id === active.id
+        ? { ...p, activeMatch: cleanSnapshot, updatedAt: now }
+        : p,
+    ),
+  };
+}
+
+export function getLeaderboard(state: ProfileStoreState): LeaderboardRow[] {
+  const sorted = [...state.profiles].sort((a, b) => {
+    if (b.ledger.currentElo !== a.ledger.currentElo) {
+      return b.ledger.currentElo - a.ledger.currentElo;
+    }
+    if (b.ledger.peakElo !== a.ledger.peakElo) {
+      return b.ledger.peakElo - a.ledger.peakElo;
+    }
+    if (b.ledger.wins !== a.ledger.wins) {
+      return b.ledger.wins - a.ledger.wins;
+    }
+    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  });
+
+  return sorted.map((profile, idx) => ({
+    rank: idx + 1,
+    profileId: profile.id,
+    name: profile.name,
+    isActive: profile.id === state.activeProfileId,
+    currentElo: profile.ledger.currentElo,
+    peakElo: profile.ledger.peakElo,
+    wins: profile.ledger.wins,
+    draws: profile.ledger.draws,
+    losses: profile.ledger.losses,
+    winStreak: profile.ledger.winStreak,
+    hasSavedMatch: profile.activeMatch !== null,
+  }));
+}
+
+function sanitizeProfileStoreState(
+  raw: unknown,
+  strict = false,
+): { state: ProfileStoreState } | { error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { error: 'Backup root must be a JSON object.' };
+  }
+
+  const obj = raw as Record<string, unknown>;
+  if (obj.version !== 1) {
+    return { error: 'Unsupported profile backup version (expected version 1).' };
+  }
+
+  if (!Array.isArray(obj.profiles) || obj.profiles.length === 0) {
+    return { error: 'Backup must contain at least one profile.' };
+  }
+
+  const now = new Date().toISOString();
+  const seenIds = new Set<string>();
+  const seenNamesLower = new Set<string>();
+  const profiles: PlayerProfile[] = [];
+
+  for (const item of obj.profiles) {
+    if (profiles.length >= MAX_PROFILES) {
+      break;
+    }
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      if (strict) {
+        return { error: 'Backup contains an invalid profile entry.' };
+      }
+      continue;
+    }
+    const p = item as Record<string, unknown>;
+    if (typeof p.name !== 'string') {
+      if (strict) {
+        return { error: 'Backup contains a profile with an invalid name.' };
+      }
+      continue;
+    }
+    if (!p.ledger || typeof p.ledger !== 'object' || Array.isArray(p.ledger)) {
+      if (strict) {
+        return { error: 'Backup contains a profile with an invalid Elo ledger.' };
+      }
+      continue;
+    }
+    const rawLedger = p.ledger as Record<string, unknown>;
+    if (
+      typeof rawLedger.currentElo !== 'number' ||
+      !Number.isFinite(rawLedger.currentElo)
+    ) {
+      if (strict) {
+        return { error: 'Backup contains a profile with an invalid Elo rating.' };
+      }
+      continue;
+    }
+
+    let id =
+      typeof p.id === 'string'
+        ? p.id
+            .replace(/[\u0000-\u001F\u007F-\u009F]/g, '')
+            .trim()
+            .slice(0, MAX_PROFILE_ID_LEN)
+        : '';
+    if (!id || seenIds.has(id)) {
+      id = generateProfileId(seenIds);
+    }
+    seenIds.add(id);
+
+    const baseName = sanitizeProfileName(p.name);
+    const name = makeUniqueName(baseName, seenNamesLower);
+
+    const createdAt =
+      typeof p.createdAt === 'string' && p.createdAt.trim().length > 0
+        ? p.createdAt.trim()
+        : now;
+    const updatedAt =
+      typeof p.updatedAt === 'string' && p.updatedAt.trim().length > 0
+        ? p.updatedAt.trim()
+        : createdAt;
+
+    const ledger = sanitizeEloLedger(p.ledger);
+    const activeMatch =
+      p.activeMatch === null || p.activeMatch === undefined
+        ? null
+        : sanitizeSavedMatchSnapshot(p.activeMatch);
+
+    profiles.push({
+      id,
+      name,
+      createdAt,
+      updatedAt,
+      ledger,
+      activeMatch,
+    });
+  }
+
+  if (profiles.length === 0) {
+    return { error: 'Backup contains no valid profiles.' };
+  }
+
+  const requestedActiveId =
+    typeof obj.activeProfileId === 'string' ? obj.activeProfileId.trim() : '';
+  const activeProfileId = profiles.some((p) => p.id === requestedActiveId)
+    ? requestedActiveId
+    : profiles[0].id;
+
+  return {
+    state: {
+      version: 1,
+      activeProfileId,
+      profiles,
+    },
+  };
+}
+
+interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+function getSafeLocalStorage(): StorageLike | null {
+  try {
+    if (typeof window === 'undefined') {
+      return null;
+    }
+    const storage = window.localStorage;
+    if (
+      storage &&
+      typeof storage.getItem === 'function' &&
+      typeof storage.setItem === 'function' &&
+      typeof storage.removeItem === 'function'
+    ) {
+      return storage;
+    }
+  } catch {
+    // Blocked or unavailable storage (e.g. restricted iframe/private mode)
+  }
+  return null;
+}
+
+export function loadProfileStore(): ProfileStoreState {
+  const storage = getSafeLocalStorage();
+  if (!storage) {
+    return createDefaultProfileStore();
+  }
+
+  try {
+    const raw = storage.getItem(PROFILES_STORAGE_KEY);
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      const sanitized = sanitizeProfileStoreState(parsed);
+      if ('state' in sanitized) {
+        return sanitized.state;
+      }
+    }
+  } catch {
+    // Fall through to legacy Elo migration or fresh default store
+  }
+
+  // Seamless migration from legacy chess3d.eloLedger.v1 if present
+  const legacyLedger = loadEloLedger();
+  return createDefaultProfileStore(legacyLedger);
+}
+
+export function saveProfileStore(state: ProfileStoreState): void {
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore quota / security errors gracefully
+  }
+}
+
+export function exportProfileStoreJson(state: ProfileStoreState): string {
+  return JSON.stringify(state, null, 2);
+}
+
+export function importProfileStoreJson(
+  rawJson: string,
+): { state: ProfileStoreState } | { error: string } {
+  if (typeof rawJson !== 'string' || rawJson.trim().length === 0) {
+    return { error: 'Backup JSON is empty.' };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { error: 'Invalid JSON format.' };
+  }
+
+  return sanitizeProfileStoreState(parsed, true);
+}

@@ -8,6 +8,10 @@ import {
   AI_DIFFICULTY_LIST,
   type MatchEloBreakdown,
 } from '../chess/scoring';
+import {
+  MAX_PROFILE_NAME_LEN,
+  type LeaderboardRow,
+} from '../chess/profileStore';
 import type {
   AIDifficulty,
   ChessColor,
@@ -39,6 +43,19 @@ export interface GameUIHandlers {
   onNextTrack: () => void;
   onDismissEndgame: () => void;
   onSwitchSidesRematch: () => void;
+  onSelectProfile: (profileId: string) => void;
+  onCreateProfile: (name: string) => { ok: true } | { ok: false; error: string };
+  onRenameProfile: (
+    profileId: string,
+    name: string,
+  ) => { ok: true } | { ok: false; error: string };
+  onDeleteProfile: (
+    profileId: string,
+  ) => { ok: true } | { ok: false; error: string };
+  onExportBackup: () => string;
+  onImportBackup: (
+    rawJson: string,
+  ) => { ok: true; count: number } | { ok: false; error: string };
 }
 
 const CAMERA_PRESET_ITEMS: ReadonlyArray<{ preset: CameraPreset; label: string }> = [
@@ -49,6 +66,7 @@ const CAMERA_PRESET_ITEMS: ReadonlyArray<{ preset: CameraPreset; label: string }
 ];
 
 const CONFIRM_DISARM_MS = 4000;
+const MAX_BACKUP_FILE_BYTES = 2 * 1024 * 1024;
 
 const PIECE_KIND_LABELS: Record<PieceKind, string> = {
   p: 'Pawn',
@@ -182,11 +200,25 @@ export class GameUI {
   private readonly loadingLabel: HTMLElement;
   private readonly loadingBarFill: HTMLElement;
   private readonly loadingError: HTMLElement;
+  private readonly lobbyProfilesSection: HTMLElement;
+  private readonly lobbyProfileChips: HTMLElement;
+  private readonly addProfileBtn: HTMLButtonElement;
+  private readonly renameProfileBtn: HTMLButtonElement;
+  private readonly deleteProfileBtn: HTMLButtonElement;
+  private readonly newProfileForm: HTMLFormElement;
+  private readonly newProfileInput: HTMLInputElement;
+  private readonly confirmAddProfileBtn: HTMLButtonElement;
+  private readonly renameProfileForm: HTMLFormElement;
+  private readonly renameProfileInput: HTMLInputElement;
+  private readonly confirmRenameProfileBtn: HTMLButtonElement;
+  private readonly profileFeedbackEl: HTMLElement;
   private readonly lobbyEloValue: HTMLElement;
   private readonly lobbyPeakValue: HTMLElement;
   private readonly lobbyRecordValue: HTMLElement;
   private readonly lobbyStreakValue: HTMLElement;
   private readonly lobbyResetEloBtn: HTMLButtonElement;
+  private readonly lobbyLeaderboardSection: HTMLElement;
+  private readonly lobbyLeaderboardBody: HTMLTableSectionElement;
   private readonly lobbySideWhiteBtn: HTMLButtonElement;
   private readonly lobbySideBlackBtn: HTMLButtonElement;
   private readonly lobbyDiffButtons = new Map<AIDifficulty, HTMLButtonElement>();
@@ -195,6 +227,9 @@ export class GameUI {
   private readonly lobbyNewMatchBtn: HTMLButtonElement;
   private readonly lobbyInspectorBtn: HTMLButtonElement;
   private readonly lobbyTrackLabel: HTMLElement;
+  private readonly lobbyExportBtn: HTMLButtonElement;
+  private readonly lobbyImportBtn: HTMLButtonElement;
+  private readonly lobbyImportInput: HTMLInputElement;
   private readonly lobbyMusicBtn: HTMLButtonElement;
 
   // Dramatic "Sanctum Judgment" End-Game overlay
@@ -223,12 +258,24 @@ export class GameUI {
   private currentQuality: VisualQuality = 'high';
   private currentInLobby = true;
   private currentShowEndgameOverlay = false;
+  private currentActiveProfileId = 'profile_default';
+  private currentActiveProfileName = 'Player 1';
+  private lobbySelectedColor: ChessColor = 'w';
+  private lobbySelectedDifficulty: AIDifficulty = 'tactical';
+  private lobbyDraftSyncedProfileId = '';
+  private lobbyDraftInitialized = false;
+  private destroyed = false;
+  private lastProfilesKey = '';
+  private lastLeaderboardKey = '';
 
-  // Two-step confirmation timers
+  // Two-step confirmation & feedback timers
   private resignArmed = false;
   private resignArmTimer: number | null = null;
   private resetEloArmed = false;
   private resetEloArmTimer: number | null = null;
+  private deleteProfileArmed = false;
+  private deleteProfileArmTimer: number | null = null;
+  private profileFeedbackTimer: number | null = null;
 
   constructor(rootOverlayHost: HTMLElement, handlers: GameUIHandlers) {
     this.handlers = handlers;
@@ -466,7 +513,7 @@ export class GameUI {
     this.telemetryStrip = el('div', 'hud-telemetry-strip is-hud-hidden');
     this.telemetryStrip.dataset.testid = 'hud-telemetry-strip';
 
-    this.hudEloBadge = el('span', 'hud-telemetry-pill hud-elo-badge', '1000 Elo');
+    this.hudEloBadge = el('span', 'hud-telemetry-pill hud-elo-badge', 'Player 1 · 1000 Elo');
     this.hudEloBadge.dataset.testid = 'hud-elo';
 
     this.hudTimerBadge = el('span', 'hud-telemetry-pill hud-timer-badge', '00:00');
@@ -745,6 +792,189 @@ export class GameUI {
       this.loadingError,
     );
 
+    // Lobby Player Profile Switcher & Management
+    this.lobbyProfilesSection = el('div', 'lobby-profiles');
+    this.lobbyProfilesSection.dataset.testid = 'lobby-profiles';
+
+    const profilesHead = el('div', 'lobby-profiles-head');
+    const profilesLabel = el('div', 'lobby-section-label', 'Player Profile');
+    const profilesActions = el('div', 'lobby-profiles-actions');
+
+    this.addProfileBtn = el('button', 'lobby-mini-btn is-accent', '+ New Player');
+    this.addProfileBtn.type = 'button';
+    this.addProfileBtn.dataset.testid = 'btn-add-profile';
+    this.addProfileBtn.setAttribute('aria-expanded', 'false');
+    this.addProfileBtn.addEventListener('click', () => {
+      this.disarmDeleteProfile();
+      this.closeRenameProfileForm();
+      const willOpen = this.newProfileForm.hidden;
+      this.newProfileForm.hidden = !willOpen;
+      this.addProfileBtn.setAttribute('aria-expanded', String(willOpen));
+      if (willOpen) {
+        this.newProfileInput.value = '';
+        this.newProfileInput.focus();
+      }
+    });
+
+    this.renameProfileBtn = el('button', 'lobby-mini-btn', 'Rename');
+    this.renameProfileBtn.type = 'button';
+    this.renameProfileBtn.dataset.testid = 'btn-rename-profile';
+    this.renameProfileBtn.setAttribute('aria-expanded', 'false');
+    this.renameProfileBtn.addEventListener('click', () => {
+      this.disarmDeleteProfile();
+      this.closeNewProfileForm();
+      const willOpen = this.renameProfileForm.hidden;
+      this.renameProfileForm.hidden = !willOpen;
+      this.renameProfileBtn.setAttribute('aria-expanded', String(willOpen));
+      if (willOpen) {
+        this.renameProfileInput.value = this.currentActiveProfileName;
+        this.renameProfileInput.focus();
+        this.renameProfileInput.select();
+      }
+    });
+
+    this.deleteProfileBtn = el('button', 'lobby-mini-btn is-danger', 'Delete');
+    this.deleteProfileBtn.type = 'button';
+    this.deleteProfileBtn.dataset.testid = 'btn-delete-profile';
+    this.deleteProfileBtn.setAttribute('aria-pressed', 'false');
+    this.deleteProfileBtn.title = 'Click twice to delete the active profile';
+    this.deleteProfileBtn.disabled = true;
+    this.deleteProfileBtn.addEventListener('click', () => {
+      if (this.deleteProfileBtn.disabled) return;
+      if (!this.deleteProfileArmed) {
+        this.armDeleteProfile();
+      } else {
+        this.disarmDeleteProfile();
+        this.closeProfileForms();
+        const res = this.handlers.onDeleteProfile(this.currentActiveProfileId);
+        if (res.ok) {
+          this.showProfileFeedback('Profile deleted.', 'success');
+        } else {
+          this.showProfileFeedback(res.error, 'error');
+        }
+      }
+    });
+
+    profilesActions.append(
+      this.addProfileBtn,
+      this.renameProfileBtn,
+      this.deleteProfileBtn,
+    );
+    profilesHead.append(profilesLabel, profilesActions);
+
+    this.lobbyProfileChips = el('div', 'lobby-profile-chips');
+
+    // Inline "+ New Player" form
+    this.newProfileForm = el('form', 'lobby-profile-form');
+    this.newProfileForm.hidden = true;
+    this.newProfileInput = el('input', 'lobby-profile-input');
+    this.newProfileInput.type = 'text';
+    this.newProfileInput.maxLength = MAX_PROFILE_NAME_LEN;
+    this.newProfileInput.placeholder = 'Enter player name...';
+    this.newProfileInput.autocomplete = 'off';
+    this.newProfileInput.dataset.testid = 'input-new-profile';
+    this.newProfileInput.setAttribute('aria-label', 'New player name');
+    this.newProfileInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeNewProfileForm();
+        this.addProfileBtn.focus();
+      }
+    });
+
+    this.confirmAddProfileBtn = el('button', 'lobby-mini-btn is-accent', 'Add');
+    this.confirmAddProfileBtn.type = 'submit';
+    this.confirmAddProfileBtn.dataset.testid = 'btn-confirm-add-profile';
+
+    const cancelAddBtn = el('button', 'lobby-mini-btn', 'Cancel');
+    cancelAddBtn.type = 'button';
+    cancelAddBtn.addEventListener('click', () => {
+      this.closeNewProfileForm();
+      this.addProfileBtn.focus();
+    });
+
+    this.newProfileForm.append(
+      this.newProfileInput,
+      this.confirmAddProfileBtn,
+      cancelAddBtn,
+    );
+    this.newProfileForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const res = this.handlers.onCreateProfile(this.newProfileInput.value);
+      if (res.ok) {
+        this.closeNewProfileForm();
+        this.showProfileFeedback('Player profile created!', 'success');
+      } else {
+        this.showProfileFeedback(res.error, 'error');
+        this.newProfileInput.focus();
+      }
+    });
+
+    // Inline "Rename" form
+    this.renameProfileForm = el('form', 'lobby-profile-form');
+    this.renameProfileForm.hidden = true;
+    this.renameProfileInput = el('input', 'lobby-profile-input');
+    this.renameProfileInput.type = 'text';
+    this.renameProfileInput.maxLength = MAX_PROFILE_NAME_LEN;
+    this.renameProfileInput.placeholder = 'Rename active player...';
+    this.renameProfileInput.autocomplete = 'off';
+    this.renameProfileInput.dataset.testid = 'input-rename-profile';
+    this.renameProfileInput.setAttribute('aria-label', 'Rename active player');
+    this.renameProfileInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeRenameProfileForm();
+        this.renameProfileBtn.focus();
+      }
+    });
+
+    this.confirmRenameProfileBtn = el('button', 'lobby-mini-btn is-accent', 'Save');
+    this.confirmRenameProfileBtn.type = 'submit';
+    this.confirmRenameProfileBtn.dataset.testid = 'btn-confirm-rename-profile';
+
+    const cancelRenameBtn = el('button', 'lobby-mini-btn', 'Cancel');
+    cancelRenameBtn.type = 'button';
+    cancelRenameBtn.addEventListener('click', () => {
+      this.closeRenameProfileForm();
+      this.renameProfileBtn.focus();
+    });
+
+    this.renameProfileForm.append(
+      this.renameProfileInput,
+      this.confirmRenameProfileBtn,
+      cancelRenameBtn,
+    );
+    this.renameProfileForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const res = this.handlers.onRenameProfile(
+        this.currentActiveProfileId,
+        this.renameProfileInput.value,
+      );
+      if (res.ok) {
+        this.closeRenameProfileForm();
+        this.showProfileFeedback('Player name updated!', 'success');
+      } else {
+        this.showProfileFeedback(res.error, 'error');
+        this.renameProfileInput.focus();
+      }
+    });
+
+    this.profileFeedbackEl = el('div', 'lobby-profile-feedback', '');
+    this.profileFeedbackEl.dataset.testid = 'lobby-profile-feedback';
+    this.profileFeedbackEl.setAttribute('role', 'status');
+    this.profileFeedbackEl.setAttribute('aria-live', 'polite');
+    this.profileFeedbackEl.hidden = true;
+
+    this.lobbyProfilesSection.append(
+      profilesHead,
+      this.lobbyProfileChips,
+      this.newProfileForm,
+      this.renameProfileForm,
+      this.profileFeedbackEl,
+    );
+
     // Lobby Career Elo Strip
     const lobbyEloStrip = el('div', 'lobby-elo-strip');
     lobbyEloStrip.dataset.testid = 'lobby-elo-strip';
@@ -791,6 +1021,28 @@ export class GameUI {
       this.lobbyResetEloBtn,
     );
 
+    // Compact Local Leaderboard (shown when >= 2 profiles)
+    this.lobbyLeaderboardSection = el('div', 'lobby-leaderboard');
+    this.lobbyLeaderboardSection.dataset.testid = 'lobby-leaderboard';
+    this.lobbyLeaderboardSection.hidden = true;
+
+    const lbHeading = el('div', 'lobby-section-label', 'Local Leaderboard');
+    const lbScroll = el('div', 'lobby-leaderboard-scroll');
+    const lbTable = el('table', 'lobby-leaderboard-table');
+    const lbHead = document.createElement('thead');
+    const lbHeadRow = document.createElement('tr');
+    for (const colTitle of ['#', 'Player', 'Elo', 'Peak', 'W/D/L', 'Streak']) {
+      const th = document.createElement('th');
+      th.scope = 'col';
+      th.textContent = colTitle;
+      lbHeadRow.append(th);
+    }
+    lbHead.append(lbHeadRow);
+    this.lobbyLeaderboardBody = document.createElement('tbody');
+    lbTable.append(lbHead, this.lobbyLeaderboardBody);
+    lbScroll.append(lbTable);
+    this.lobbyLeaderboardSection.append(lbHeading, lbScroll);
+
     // Faction selector
     const factionSection = el('div', 'lobby-section');
     const factionLabel = el('div', 'lobby-section-label', 'Choose Faction');
@@ -808,7 +1060,8 @@ export class GameUI {
     whiteTextWrap.append(whiteName, whiteDesc);
     this.lobbySideWhiteBtn.append(whiteGlyph, whiteTextWrap);
     this.lobbySideWhiteBtn.addEventListener('click', () => {
-      this.handlers.onTogglePlayerColor('w');
+      this.lobbySelectedColor = 'w';
+      this.renderLobbyDraftSelection();
     });
 
     this.lobbySideBlackBtn = el('button', 'lobby-faction-card is-black');
@@ -823,7 +1076,8 @@ export class GameUI {
     blackTextWrap.append(blackName, blackDesc);
     this.lobbySideBlackBtn.append(blackGlyph, blackTextWrap);
     this.lobbySideBlackBtn.addEventListener('click', () => {
-      this.handlers.onTogglePlayerColor('b');
+      this.lobbySelectedColor = 'b';
+      this.renderLobbyDraftSelection();
     });
 
     factionGrid.append(this.lobbySideWhiteBtn, this.lobbySideBlackBtn);
@@ -843,7 +1097,8 @@ export class GameUI {
       const tierElo = el('span', 'lobby-diff-elo', item.shortTag);
       btn.append(tierName, tierElo);
       btn.addEventListener('click', () => {
-        this.handlers.onChangeDifficulty(item.id);
+        this.lobbySelectedDifficulty = item.id;
+        this.renderLobbyDraftSelection();
       });
       this.lobbyDiffButtons.set(item.id, btn);
       diffPills.append(btn);
@@ -872,8 +1127,8 @@ export class GameUI {
     this.lobbyEnterBtn.addEventListener('click', () => {
       this.disarmResetElo();
       this.handlers.onEnterArena({
-        playerColor: this.currentPlayerColor,
-        difficulty: this.currentDifficulty,
+        playerColor: this.lobbySelectedColor,
+        difficulty: this.lobbySelectedDifficulty,
         quality: this.currentQuality,
         startFresh: false,
       });
@@ -886,8 +1141,8 @@ export class GameUI {
     this.lobbyNewMatchBtn.addEventListener('click', () => {
       this.disarmResetElo();
       this.handlers.onEnterArena({
-        playerColor: this.currentPlayerColor,
-        difficulty: this.currentDifficulty,
+        playerColor: this.lobbySelectedColor,
+        difficulty: this.lobbySelectedDifficulty,
         quality: this.currentQuality,
         startFresh: true,
       });
@@ -907,10 +1162,37 @@ export class GameUI {
       this.lobbyInspectorBtn,
     );
 
-    // Lobby Audio Bar
+    // Lobby Footer (Audio + JSON Backup Export / Import)
     const lobbyAudioBar = el('div', 'lobby-audio-bar');
     this.lobbyTrackLabel = el('span', 'lobby-audio-track', '♪ Sanctum Dichotomy');
     this.lobbyTrackLabel.dataset.testid = 'lobby-now-playing';
+
+    const lobbyFooterControls = el('div', 'lobby-footer-controls');
+
+    this.lobbyExportBtn = el('button', 'lobby-pill lobby-backup-btn', 'Export JSON');
+    this.lobbyExportBtn.type = 'button';
+    this.lobbyExportBtn.dataset.testid = 'lobby-export';
+    this.lobbyExportBtn.title = 'Download all player profiles and saved matches as JSON';
+    this.lobbyExportBtn.addEventListener('click', () => {
+      this.triggerBackupExport();
+    });
+
+    this.lobbyImportBtn = el('button', 'lobby-pill lobby-backup-btn', 'Import JSON');
+    this.lobbyImportBtn.type = 'button';
+    this.lobbyImportBtn.dataset.testid = 'lobby-import';
+    this.lobbyImportBtn.title = 'Restore player profiles from a JSON backup file';
+    this.lobbyImportBtn.addEventListener('click', () => {
+      this.lobbyImportInput.click();
+    });
+
+    this.lobbyImportInput = document.createElement('input');
+    this.lobbyImportInput.type = 'file';
+    this.lobbyImportInput.accept = '.json,application/json';
+    this.lobbyImportInput.hidden = true;
+    this.lobbyImportInput.dataset.testid = 'lobby-import-input';
+    this.lobbyImportInput.addEventListener('change', () => {
+      void this.handleBackupImportChange();
+    });
 
     this.lobbyMusicBtn = el('button', 'lobby-pill lobby-music-btn is-active', 'Music On');
     this.lobbyMusicBtn.type = 'button';
@@ -919,12 +1201,21 @@ export class GameUI {
     this.lobbyMusicBtn.setAttribute('aria-label', 'Turn music off');
     this.lobbyMusicBtn.addEventListener('click', () => this.handlers.onToggleMusic());
 
-    lobbyAudioBar.append(this.lobbyTrackLabel, this.lobbyMusicBtn);
+    lobbyFooterControls.append(
+      this.lobbyExportBtn,
+      this.lobbyImportBtn,
+      this.lobbyImportInput,
+      this.lobbyMusicBtn,
+    );
+
+    lobbyAudioBar.append(this.lobbyTrackLabel, lobbyFooterControls);
 
     lobbyCard.append(
       lobbyHeader,
       this.lobbyLoadingSection,
+      this.lobbyProfilesSection,
       lobbyEloStrip,
+      this.lobbyLeaderboardSection,
       factionSection,
       diffSection,
       qualitySection,
@@ -961,11 +1252,34 @@ export class GameUI {
   }
 
   public syncState(state: GameUIState): void {
+    const prevInLobby = this.currentInLobby;
+    const prevPlayerColor = this.currentPlayerColor;
+    const prevDifficulty = this.currentDifficulty;
+
     this.currentPlayerColor = state.playerColor;
     this.currentDifficulty = state.difficulty;
     this.currentQuality = state.quality;
     this.currentInLobby = state.inLobby;
     this.currentShowEndgameOverlay = state.showEndgameOverlay;
+
+    const shouldSyncLobbyDraft =
+      !this.lobbyDraftInitialized ||
+      (!prevInLobby && state.inLobby) ||
+      state.activeProfile.id !== this.lobbyDraftSyncedProfileId;
+
+    if (shouldSyncLobbyDraft) {
+      this.lobbyDraftInitialized = true;
+      this.lobbyDraftSyncedProfileId = state.activeProfile.id;
+      this.lobbySelectedColor = state.playerColor;
+      this.lobbySelectedDifficulty = state.difficulty;
+    } else {
+      if (state.playerColor !== prevPlayerColor) {
+        this.lobbySelectedColor = state.playerColor;
+      }
+      if (state.difficulty !== prevDifficulty) {
+        this.lobbySelectedDifficulty = state.difficulty;
+      }
+    }
 
     const hideArenaHud = state.inLobby;
     this.hudRoot.classList.toggle('is-hud-hidden', hideArenaHud);
@@ -1086,7 +1400,7 @@ export class GameUI {
     }
 
     // 2b. Live Elo, Match Timer & Max-Gain Assist Badge
-    this.hudEloBadge.textContent = `${state.eloLedger.currentElo} Elo`;
+    this.hudEloBadge.textContent = `${state.activeProfile.name} · ${state.eloLedger.currentElo} Elo`;
     this.hudTimerBadge.textContent = formatMatchTime(state.matchElapsedSeconds);
 
     const { cappedMaxWinElo, gainCapPct } = state.maxWinPreview;
@@ -1165,9 +1479,12 @@ export class GameUI {
   }
 
   public destroy(): void {
+    this.destroyed = true;
     window.removeEventListener('keydown', this.handleKeyDown);
     this.disarmResign();
     this.disarmResetElo();
+    this.disarmDeleteProfile();
+    this.clearProfileFeedbackTimer();
     this.finishPromotion(null);
   }
 
@@ -1225,6 +1542,238 @@ export class GameUI {
     }
   }
 
+  private armDeleteProfile(): void {
+    this.deleteProfileArmed = true;
+    this.deleteProfileBtn.textContent = 'Confirm Delete?';
+    this.deleteProfileBtn.classList.add('btn-danger-armed');
+    this.deleteProfileBtn.setAttribute('aria-pressed', 'true');
+    if (this.deleteProfileArmTimer !== null) {
+      window.clearTimeout(this.deleteProfileArmTimer);
+    }
+    this.deleteProfileArmTimer = window.setTimeout(() => {
+      this.deleteProfileArmTimer = null;
+      this.disarmDeleteProfile();
+    }, CONFIRM_DISARM_MS);
+  }
+
+  private disarmDeleteProfile(): void {
+    if (this.deleteProfileArmTimer !== null) {
+      window.clearTimeout(this.deleteProfileArmTimer);
+      this.deleteProfileArmTimer = null;
+    }
+    if (this.deleteProfileArmed) {
+      this.deleteProfileArmed = false;
+      this.deleteProfileBtn.textContent = 'Delete';
+      this.deleteProfileBtn.classList.remove('btn-danger-armed');
+      this.deleteProfileBtn.setAttribute('aria-pressed', 'false');
+    }
+  }
+
+  private closeNewProfileForm(): void {
+    this.newProfileForm.hidden = true;
+    this.newProfileInput.value = '';
+    this.addProfileBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  private closeRenameProfileForm(): void {
+    this.renameProfileForm.hidden = true;
+    this.renameProfileInput.value = '';
+    this.renameProfileBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  private closeProfileForms(): void {
+    this.closeNewProfileForm();
+    this.closeRenameProfileForm();
+  }
+
+  private clearProfileFeedbackTimer(): void {
+    if (this.profileFeedbackTimer !== null) {
+      window.clearTimeout(this.profileFeedbackTimer);
+      this.profileFeedbackTimer = null;
+    }
+  }
+
+  private showProfileFeedback(message: string, kind: 'success' | 'error'): void {
+    this.clearProfileFeedbackTimer();
+    this.profileFeedbackEl.textContent = message;
+    this.profileFeedbackEl.classList.toggle('is-success', kind === 'success');
+    this.profileFeedbackEl.classList.toggle('is-error', kind === 'error');
+    this.profileFeedbackEl.hidden = false;
+    this.profileFeedbackTimer = window.setTimeout(() => {
+      this.profileFeedbackTimer = null;
+      this.profileFeedbackEl.hidden = true;
+      this.profileFeedbackEl.textContent = '';
+    }, 4500);
+  }
+
+  private triggerBackupExport(): void {
+    let url: string | null = null;
+    let link: HTMLAnchorElement | null = null;
+    try {
+      const json = this.handlers.onExportBackup();
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      const blob = new Blob([json], { type: 'application/json' });
+      url = URL.createObjectURL(blob);
+      link = document.createElement('a');
+      link.href = url;
+      link.download = `chess3d-profiles-${dateStamp}.json`;
+      document.body.append(link);
+      link.click();
+      this.showProfileFeedback('Backup exported!', 'success');
+    } catch {
+      this.showProfileFeedback('Could not export backup.', 'error');
+    } finally {
+      link?.remove();
+      if (url) {
+        const revokeUrl = url;
+        window.setTimeout(() => URL.revokeObjectURL(revokeUrl), 1000);
+      }
+    }
+  }
+
+  private async handleBackupImportChange(): Promise<void> {
+    const file = this.lobbyImportInput.files?.[0];
+    this.lobbyImportInput.value = '';
+    if (!file || this.destroyed) return;
+
+    if (file.size > MAX_BACKUP_FILE_BYTES) {
+      this.showProfileFeedback('Backup file exceeds 2 MB limit.', 'error');
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      if (this.destroyed) return;
+      const res = this.handlers.onImportBackup(text);
+      if (res.ok) {
+        this.lobbySelectedColor = this.currentPlayerColor;
+        this.lobbySelectedDifficulty = this.currentDifficulty;
+        this.renderLobbyDraftSelection();
+        this.disarmDeleteProfile();
+        this.disarmResetElo();
+        this.closeProfileForms();
+        this.showProfileFeedback(`Imported ${res.count} profile(s)!`, 'success');
+      } else {
+        this.showProfileFeedback(res.error, 'error');
+      }
+    } catch {
+      if (this.destroyed) return;
+      this.showProfileFeedback('Failed to read backup file.', 'error');
+    }
+  }
+
+  private syncProfileChips(state: GameUIState): void {
+    const key =
+      state.activeProfile.id +
+      '\x1f' +
+      state.profiles
+        .map((p) =>
+          [p.id, p.name, String(p.currentElo), p.hasSavedMatch ? '1' : '0'].join(
+            '\x1f',
+          ),
+        )
+        .join('\x1e');
+    if (key === this.lastProfilesKey) return;
+    this.lastProfilesKey = key;
+
+    this.lobbyProfileChips.replaceChildren();
+    for (const profile of state.profiles) {
+      const isActive = profile.id === state.activeProfile.id;
+      const chip = el('button', 'profile-chip');
+      chip.type = 'button';
+      chip.dataset.testid = `profile-chip-${profile.id}`;
+      chip.classList.toggle('is-active', isActive);
+      chip.setAttribute('aria-pressed', String(isActive));
+
+      const labelSpan = el(
+        'span',
+        'profile-chip-label',
+        `${profile.name} · ${profile.currentElo}`,
+      );
+      chip.append(labelSpan);
+
+      if (profile.hasSavedMatch) {
+        const savedDot = el('span', 'profile-chip-saved-dot');
+        savedDot.title = 'Paused match saved';
+        savedDot.setAttribute('aria-label', 'Paused match saved');
+        chip.append(savedDot);
+      }
+
+      chip.addEventListener('click', () => {
+        if (profile.id === this.currentActiveProfileId) return;
+        this.disarmDeleteProfile();
+        this.disarmResetElo();
+        this.closeProfileForms();
+        this.handlers.onSelectProfile(profile.id);
+      });
+
+      this.lobbyProfileChips.append(chip);
+    }
+  }
+
+  private syncLeaderboard(rows: readonly LeaderboardRow[]): void {
+    const visible = rows.length >= 2;
+    this.lobbyLeaderboardSection.hidden = !visible;
+    if (!visible) {
+      this.lastLeaderboardKey = '';
+      return;
+    }
+
+    const key = rows
+      .map((r) =>
+        [
+          String(r.rank),
+          r.profileId,
+          r.name,
+          r.isActive ? '1' : '0',
+          String(r.currentElo),
+          String(r.peakElo),
+          String(r.wins),
+          String(r.draws),
+          String(r.losses),
+          String(r.winStreak),
+          r.hasSavedMatch ? '1' : '0',
+        ].join('\x1f'),
+      )
+      .join('\x1e');
+    if (key === this.lastLeaderboardKey) return;
+    this.lastLeaderboardKey = key;
+
+    this.lobbyLeaderboardBody.replaceChildren();
+    for (const row of rows) {
+      const tr = document.createElement('tr');
+      if (row.isActive) {
+        tr.className = 'is-active-row';
+      }
+
+      const tdRank = el('td', 'lb-col-num', String(row.rank));
+
+      const tdName = el('td', 'lb-col-player');
+      const nameWrap = el('span', 'lb-player-wrap');
+      const nameText = el('span', 'lb-player-name', row.name);
+      nameWrap.append(nameText);
+      if (row.hasSavedMatch) {
+        const dot = el('span', 'profile-chip-saved-dot');
+        dot.title = 'Paused match saved';
+        dot.setAttribute('aria-label', 'Paused match saved');
+        nameWrap.append(dot);
+      }
+      tdName.append(nameWrap);
+
+      const tdElo = el('td', 'lb-col-num is-accent', String(row.currentElo));
+      const tdPeak = el('td', 'lb-col-num', String(row.peakElo));
+      const tdWdl = el(
+        'td',
+        'lb-col-num',
+        `${row.wins}/${row.draws}/${row.losses}`,
+      );
+      const tdStreak = el('td', 'lb-col-num', String(row.winStreak));
+
+      tr.append(tdRank, tdName, tdElo, tdPeak, tdWdl, tdStreak);
+      this.lobbyLeaderboardBody.append(tr);
+    }
+  }
+
   private syncCapturedTray(
     summary: CapturedSummary,
     recentMoves: readonly string[],
@@ -1276,10 +1825,38 @@ export class GameUI {
     }
   }
 
+  private renderLobbyDraftSelection(): void {
+    const isWhite = this.lobbySelectedColor === 'w';
+    this.lobbySideWhiteBtn.classList.toggle('is-active', isWhite);
+    this.lobbySideWhiteBtn.setAttribute('aria-pressed', String(isWhite));
+    this.lobbySideBlackBtn.classList.toggle('is-active', !isWhite);
+    this.lobbySideBlackBtn.setAttribute('aria-pressed', String(!isWhite));
+
+    for (const [diff, btn] of this.lobbyDiffButtons) {
+      const active = diff === this.lobbySelectedDifficulty;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+  }
+
   private syncLobbyOverlay(state: GameUIState): void {
+    this.currentActiveProfileId = state.activeProfile.id;
+    this.currentActiveProfileName = state.activeProfile.name;
+
     this.lobbyOverlay.hidden = !state.inLobby;
     if (!state.inLobby) {
       this.disarmResetElo();
+      this.disarmDeleteProfile();
+      this.closeProfileForms();
+    }
+
+    this.syncProfileChips(state);
+    this.syncLeaderboard(state.leaderboard);
+
+    const canDelete = state.profiles.length > 1;
+    this.deleteProfileBtn.disabled = !canDelete;
+    if (!canDelete) {
+      this.disarmDeleteProfile();
     }
 
     const { eloLedger } = state;
@@ -1289,17 +1866,7 @@ export class GameUI {
     this.lobbyStreakValue.textContent = String(eloLedger.winStreak);
     this.lobbyStreakValue.title = `Best win streak: ${eloLedger.bestStreak}`;
 
-    const isWhite = state.playerColor === 'w';
-    this.lobbySideWhiteBtn.classList.toggle('is-active', isWhite);
-    this.lobbySideWhiteBtn.setAttribute('aria-pressed', String(isWhite));
-    this.lobbySideBlackBtn.classList.toggle('is-active', !isWhite);
-    this.lobbySideBlackBtn.setAttribute('aria-pressed', String(!isWhite));
-
-    for (const [diff, btn] of this.lobbyDiffButtons) {
-      const active = diff === state.difficulty;
-      btn.classList.toggle('is-active', active);
-      btn.setAttribute('aria-pressed', String(active));
-    }
+    this.renderLobbyDraftSelection();
 
     const isHighQuality = state.quality === 'high';
     this.lobbyQualityBtn.textContent = isHighQuality ? 'High' : 'Balanced';
@@ -1325,8 +1892,10 @@ export class GameUI {
       this.lobbyLoadingSection.hidden = true;
     }
 
-    const canResume = state.hasEnteredArenaOnce && state.status.moveCount > 0;
-    this.lobbyEnterBtn.textContent = canResume ? 'Resume Match' : 'Enter Arena';
+    const canResume = state.hasSavedMatch;
+    this.lobbyEnterBtn.textContent = canResume
+      ? `Resume Saved Match (Move ${state.savedMatchFullMoves} · ${formatMatchTime(state.matchElapsedSeconds)})`
+      : 'Enter Arena';
     this.lobbyEnterBtn.disabled = state.isLoading || Boolean(state.loadError);
 
     this.lobbyNewMatchBtn.hidden = !canResume;
@@ -1466,6 +2035,14 @@ export class GameUI {
       }
       if (this.resetEloArmed) {
         this.disarmResetElo();
+      }
+      if (this.deleteProfileArmed) {
+        this.disarmDeleteProfile();
+      }
+      if (!this.newProfileForm.hidden || !this.renameProfileForm.hidden) {
+        event.preventDefault();
+        this.closeProfileForms();
+        return;
       }
       if (!this.promotionModal.hidden) {
         event.preventDefault();
