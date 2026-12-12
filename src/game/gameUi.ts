@@ -6,6 +6,7 @@ import {
 import {
   AI_DIFFICULTY_INFO,
   AI_DIFFICULTY_LIST,
+  STARTING_ELO,
   type MatchEloBreakdown,
 } from '../chess/scoring';
 import {
@@ -264,6 +265,10 @@ export class GameUI {
   private readonly lobbyImportBtn: HTMLButtonElement;
   private readonly lobbyImportInput: HTMLInputElement;
   private readonly lobbyMusicBtn: HTMLButtonElement;
+  private readonly lobbyMusicLabel: HTMLElement;
+  private readonly lobbySfxBtn: HTMLButtonElement;
+  private readonly lobbySfxIcon: HTMLElement;
+  private readonly lobbySfxLabel: HTMLElement;
 
   // Dramatic "Sanctum Judgment" End-Game overlay
   private readonly endgameOverlay: HTMLElement;
@@ -600,7 +605,11 @@ export class GameUI {
     this.telemetryStrip = el('div', 'hud-telemetry-strip is-hud-hidden');
     this.telemetryStrip.dataset.testid = 'hud-telemetry-strip';
 
-    this.hudEloBadge = el('span', 'hud-telemetry-pill hud-elo-badge', 'Player 1 · 1000 Elo');
+    this.hudEloBadge = el(
+      'span',
+      'hud-telemetry-pill hud-elo-badge',
+      `Player 1 · ${STARTING_ELO} Elo`,
+    );
     this.hudEloBadge.dataset.testid = 'hud-elo';
 
     this.hudTimerBadge = el('span', 'hud-telemetry-pill hud-timer-badge', '00:00');
@@ -754,7 +763,11 @@ export class GameUI {
     this.endgamePracticeBadge.hidden = true;
 
     const eloBanner = el('div', 'endgame-elo-banner');
-    this.endgameEloTransition = el('span', 'endgame-elo-transition', '1000 → 1000');
+    this.endgameEloTransition = el(
+      'span',
+      'endgame-elo-transition',
+      `${STARTING_ELO} → ${STARTING_ELO}`,
+    );
     this.endgameEloDeltaBadge = el('span', 'endgame-elo-delta is-neutral', '±0 Elo');
     this.endgameNewPeakBadge = el('span', 'endgame-new-peak', 'NEW PEAK');
     this.endgameNewPeakBadge.hidden = true;
@@ -872,15 +885,57 @@ export class GameUI {
     const lobbyCard = el('div', 'lobby-card');
 
     const lobbyHeader = el('div', 'lobby-header');
+    const lobbyHeaderTop = el('div', 'lobby-header-top');
+
+    const lobbyBrandBlock = el('div', 'lobby-brand-block');
     const lobbyEyebrow = el('div', 'lobby-eyebrow', 'SPLIT CATHEDRAL ARENA');
     const lobbyTitle = el('h1', 'lobby-title', 'CHESS 3D');
     lobbyTitle.id = 'lobby-title';
+    lobbyBrandBlock.append(lobbyEyebrow, lobbyTitle);
+
+    const lobbyAudioControls = el('div', 'lobby-audio-controls');
+    lobbyAudioControls.setAttribute('role', 'group');
+    lobbyAudioControls.setAttribute('aria-label', 'Lobby audio controls');
+
+    this.lobbyMusicBtn = el(
+      'button',
+      'lobby-pill lobby-audio-btn lobby-music-btn is-active',
+    );
+    this.lobbyMusicBtn.type = 'button';
+    this.lobbyMusicBtn.dataset.testid = 'lobby-music-toggle';
+    this.lobbyMusicBtn.setAttribute('aria-pressed', 'true');
+    this.lobbyMusicBtn.setAttribute('aria-label', 'Turn music off');
+    this.lobbyMusicBtn.title = 'Toggle Soundtrack Music';
+    const lobbyMusicIcon = el('span', 'lobby-audio-icon', '♪');
+    lobbyMusicIcon.setAttribute('aria-hidden', 'true');
+    this.lobbyMusicLabel = el('span', 'lobby-audio-label', 'Music On');
+    this.lobbyMusicBtn.append(lobbyMusicIcon, this.lobbyMusicLabel);
+    this.lobbyMusicBtn.addEventListener('click', () => this.handlers.onToggleMusic());
+
+    this.lobbySfxBtn = el(
+      'button',
+      'lobby-pill lobby-audio-btn lobby-sfx-btn is-active',
+    );
+    this.lobbySfxBtn.type = 'button';
+    this.lobbySfxBtn.dataset.testid = 'lobby-sfx-toggle';
+    this.lobbySfxBtn.setAttribute('aria-pressed', 'false');
+    this.lobbySfxBtn.setAttribute('aria-label', 'Mute all audio (M)');
+    this.lobbySfxBtn.title = 'Mute or Unmute All Audio (M)';
+    this.lobbySfxIcon = el('span', 'lobby-audio-icon', '🔊');
+    this.lobbySfxIcon.setAttribute('aria-hidden', 'true');
+    this.lobbySfxLabel = el('span', 'lobby-audio-label', 'Sound On');
+    this.lobbySfxBtn.append(this.lobbySfxIcon, this.lobbySfxLabel);
+    this.lobbySfxBtn.addEventListener('click', () => this.handlers.onToggleMute());
+
+    lobbyAudioControls.append(this.lobbyMusicBtn, this.lobbySfxBtn);
+    lobbyHeaderTop.append(lobbyBrandBlock, lobbyAudioControls);
+
     const lobbyTagline = el(
       'p',
       'lobby-tagline',
       'Human Artisanal · White  vs  Human×AI Symbiote · Black',
     );
-    lobbyHeader.append(lobbyEyebrow, lobbyTitle, lobbyTagline);
+    lobbyHeader.append(lobbyHeaderTop, lobbyTagline);
 
     // Loading progress inside Lobby card
     this.lobbyLoadingSection = el('div', 'lobby-loading');
@@ -1086,12 +1141,12 @@ export class GameUI {
 
     const eloCurrentItem = el('div', 'lobby-elo-stat');
     eloCurrentItem.append(el('span', 'lobby-elo-label', 'Current Elo'));
-    this.lobbyEloValue = el('span', 'lobby-elo-value is-accent', '1000');
+    this.lobbyEloValue = el('span', 'lobby-elo-value is-accent', String(STARTING_ELO));
     eloCurrentItem.append(this.lobbyEloValue);
 
     const eloPeakItem = el('div', 'lobby-elo-stat');
     eloPeakItem.append(el('span', 'lobby-elo-label', 'Peak Elo'));
-    this.lobbyPeakValue = el('span', 'lobby-elo-value', '1000');
+    this.lobbyPeakValue = el('span', 'lobby-elo-value', String(STARTING_ELO));
     eloPeakItem.append(this.lobbyPeakValue);
 
     const eloRecordItem = el('div', 'lobby-elo-stat');
@@ -1256,7 +1311,7 @@ export class GameUI {
     this.lobbyOpeningsBtn = el(
       'button',
       'lobby-cta lobby-cta-openings',
-      'Opening Trainer (0/36 ★)',
+      `Opening Trainer (0/${OPENINGS_CATALOG.length * 3} ★)`,
     );
     this.lobbyOpeningsBtn.type = 'button';
     this.lobbyOpeningsBtn.dataset.testid = 'lobby-openings';
@@ -1313,18 +1368,10 @@ export class GameUI {
       void this.handleBackupImportChange();
     });
 
-    this.lobbyMusicBtn = el('button', 'lobby-pill lobby-music-btn is-active', 'Music On');
-    this.lobbyMusicBtn.type = 'button';
-    this.lobbyMusicBtn.dataset.testid = 'lobby-music-toggle';
-    this.lobbyMusicBtn.setAttribute('aria-pressed', 'true');
-    this.lobbyMusicBtn.setAttribute('aria-label', 'Turn music off');
-    this.lobbyMusicBtn.addEventListener('click', () => this.handlers.onToggleMusic());
-
     lobbyFooterControls.append(
       this.lobbyExportBtn,
       this.lobbyImportBtn,
       this.lobbyImportInput,
-      this.lobbyMusicBtn,
     );
 
     lobbyAudioBar.append(this.lobbyTrackLabel, lobbyFooterControls);
@@ -1359,7 +1406,7 @@ export class GameUI {
     this.trainerMasterySummary = el(
       'div',
       'trainer-mastery-summary',
-      '0 / 36 ★ · 0 / 12 Mastered',
+      `0 / ${OPENINGS_CATALOG.length * 3} ★ · 0 / ${OPENINGS_CATALOG.length} Mastered`,
     );
     this.trainerMasterySummary.dataset.testid = 'trainer-mastery-summary';
 
@@ -1696,7 +1743,7 @@ export class GameUI {
 
     this.newGameBtn.disabled = state.isLoading;
 
-    // Mute toggle
+    // Mute / SFX toggles (Topbar + Lobby header)
     this.muteBtn.classList.toggle('is-muted', state.isMuted);
     this.muteBtn.setAttribute('aria-pressed', String(state.isMuted));
     this.muteBtn.setAttribute(
@@ -1706,7 +1753,17 @@ export class GameUI {
     this.muteIcon.textContent = state.isMuted ? '🔇' : '🔊';
     this.muteLabel.textContent = state.isMuted ? 'Muted' : 'Sound';
 
-    // Music toggle & Next Track button
+    this.lobbySfxBtn.classList.toggle('is-active', !state.isMuted);
+    this.lobbySfxBtn.classList.toggle('is-muted', state.isMuted);
+    this.lobbySfxBtn.setAttribute('aria-pressed', String(state.isMuted));
+    this.lobbySfxBtn.setAttribute(
+      'aria-label',
+      state.isMuted ? 'Unmute all audio (M)' : 'Mute all audio (M)',
+    );
+    this.lobbySfxIcon.textContent = state.isMuted ? '🔇' : '🔊';
+    this.lobbySfxLabel.textContent = state.isMuted ? 'Muted' : 'Sound On';
+
+    // Music toggles (Topbar + Lobby header) & Next Track button
     const musicAudible = state.musicEnabled && !state.isMuted;
     this.musicBtn.classList.toggle('is-active', musicAudible);
     this.musicBtn.classList.toggle('is-music-off', !state.musicEnabled);
@@ -1716,6 +1773,15 @@ export class GameUI {
       state.musicEnabled ? 'Turn music off' : 'Turn music on',
     );
     this.musicLabel.textContent = state.musicEnabled ? 'Music On' : 'Music Off';
+
+    this.lobbyMusicBtn.classList.toggle('is-active', musicAudible);
+    this.lobbyMusicBtn.classList.toggle('is-off', !state.musicEnabled);
+    this.lobbyMusicBtn.setAttribute('aria-pressed', String(state.musicEnabled));
+    this.lobbyMusicBtn.setAttribute(
+      'aria-label',
+      state.musicEnabled ? 'Turn music off' : 'Turn music on',
+    );
+    this.lobbyMusicLabel.textContent = state.musicEnabled ? 'Music On' : 'Music Off';
 
     this.nextTrackBtn.hidden = !state.musicEnabled;
     this.nextTrackBtn.disabled = !musicAudible || state.inLobby;
@@ -2287,19 +2353,11 @@ export class GameUI {
     this.lobbyOpeningsBtn.textContent = `Opening Trainer (${state.openingMastery.totalStars}/${state.openingMastery.maxStars} ★)`;
     this.lobbyOpeningsBtn.disabled = state.isLoading || Boolean(state.loadError);
 
-    // Lobby Audio Bar
+    // Lobby Audio Track Label
     const lobbyMusicAudible = state.musicEnabled && !state.isMuted;
     const trackTitle = state.currentTrackTitle || 'Sanctum Dichotomy';
     this.lobbyTrackLabel.textContent = `♪ ${trackTitle}`;
     this.lobbyTrackLabel.classList.toggle('is-muted', !lobbyMusicAudible);
-    this.lobbyMusicBtn.textContent = state.musicEnabled ? 'Music On' : 'Music Off';
-    this.lobbyMusicBtn.classList.toggle('is-active', lobbyMusicAudible);
-    this.lobbyMusicBtn.classList.toggle('is-off', !state.musicEnabled);
-    this.lobbyMusicBtn.setAttribute('aria-pressed', String(state.musicEnabled));
-    this.lobbyMusicBtn.setAttribute(
-      'aria-label',
-      state.musicEnabled ? 'Turn music off' : 'Turn music on',
-    );
   }
 
   private syncEndgameOverlay(state: GameUIState): void {

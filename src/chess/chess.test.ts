@@ -13,6 +13,7 @@ import {
 import {
   AI_DIFFICULTY_INFO,
   AI_DIFFICULTY_LIST,
+  ELO_STORAGE_KEY,
   MIN_ELO,
   STARTING_ELO,
   applyMatchToLedger,
@@ -23,12 +24,14 @@ import {
   loadEloLedger,
   previewMaxWinGain,
   resetEloLedger,
+  sanitizeEloLedger,
   saveEloLedger,
 } from './scoring.ts';
 import {
   DEFAULT_PROFILE_NAME,
   MAX_PROFILES,
   MAX_PROFILE_NAME_LEN,
+  PROFILES_STORAGE_KEY,
   createDefaultProfileStore,
   createProfileInStore,
   deleteProfileInStore,
@@ -522,7 +525,7 @@ test('Elo scoring defines strictly ascending 7-tier progression and awards much 
   }
 
   const vsBeginner = calculateMatchElo({
-    playerElo: STARTING_ELO,
+    playerElo: 1000,
     gamesPlayed: 0,
     difficulty: 'beginner',
     outcome: 'win',
@@ -534,7 +537,7 @@ test('Elo scoring defines strictly ascending 7-tier progression and awards much 
   });
 
   const vsNovice = calculateMatchElo({
-    playerElo: STARTING_ELO,
+    playerElo: 1000,
     gamesPlayed: 0,
     difficulty: 'novice',
     outcome: 'win',
@@ -546,7 +549,7 @@ test('Elo scoring defines strictly ascending 7-tier progression and awards much 
   });
 
   const vsGrandmaster = calculateMatchElo({
-    playerElo: STARTING_ELO,
+    playerElo: 1000,
     gamesPlayed: 0,
     difficulty: 'grandmaster',
     outcome: 'win',
@@ -570,6 +573,125 @@ test('Elo scoring defines strictly ascending 7-tier progression and awards much 
   assert.ok(previewNovice.cappedMaxWinElo > previewBeginner.cappedMaxWinElo);
   assert.ok(previewGM.cappedMaxWinElo > previewNovice.cappedMaxWinElo * 4);
   assert.equal(previewGM.gainCapPct, 100);
+});
+
+test('0-start authentic Elo clamps losses at 0, awards large win/draw gains from 0, and deducts authentically at higher ratings', () => {
+  assert.equal(STARTING_ELO, 0);
+  assert.equal(MIN_ELO, 0);
+
+  // Starting at 0 Elo: loss against Beginner (400) clamps cleanly at 0 (never negative)
+  const lossFromZero = calculateMatchElo({
+    playerElo: 0,
+    gamesPlayed: 0,
+    difficulty: 'beginner',
+    outcome: 'loss',
+    isResigned: false,
+    fullMoves: 24,
+    elapsedSeconds: 180,
+    aiHintsUsed: 0,
+    undosUsed: 0,
+  });
+  assert.equal(lossFromZero.eloBefore, 0);
+  assert.equal(lossFromZero.eloAfter, 0);
+  assert.equal(lossFromZero.appliedDelta, 0);
+
+  // Starting at 0 Elo: win against Beginner (400) awards large gain (>= +35)
+  const winFromZero = calculateMatchElo({
+    playerElo: 0,
+    gamesPlayed: 0,
+    difficulty: 'beginner',
+    outcome: 'win',
+    isResigned: false,
+    fullMoves: 30,
+    elapsedSeconds: 300,
+    aiHintsUsed: 0,
+    undosUsed: 0,
+  });
+  assert.ok(
+    winFromZero.appliedDelta >= 35,
+    `Expected win from 0 vs Beginner >= +35, got ${winFromZero.appliedDelta}`,
+  );
+  assert.equal(winFromZero.eloAfter, winFromZero.appliedDelta);
+  assert.equal(winFromZero.isNewPeak, true);
+
+  // Starting at 0 Elo: draw against Beginner (400) awards positive gain
+  const drawFromZero = calculateMatchElo({
+    playerElo: 0,
+    gamesPlayed: 0,
+    difficulty: 'beginner',
+    outcome: 'draw',
+    isResigned: false,
+    fullMoves: 40,
+    elapsedSeconds: 400,
+    aiHintsUsed: 0,
+    undosUsed: 0,
+  });
+  assert.ok(
+    drawFromZero.appliedDelta > 0,
+    `Expected positive draw gain from 0 vs Beginner, got ${drawFromZero.appliedDelta}`,
+  );
+  assert.equal(drawFromZero.eloAfter, drawFromZero.appliedDelta);
+
+  // Higher rating (800) losing against Beginner (400) deducts Elo authentically
+  const lossFrom800 = calculateMatchElo({
+    playerElo: 800,
+    gamesPlayed: 15,
+    difficulty: 'beginner',
+    outcome: 'loss',
+    isResigned: false,
+    fullMoves: 28,
+    elapsedSeconds: 240,
+    aiHintsUsed: 0,
+    undosUsed: 0,
+  });
+  assert.ok(
+    lossFrom800.appliedDelta <= -20,
+    `Expected authentic deduction for 800 vs 400 loss, got ${lossFrom800.appliedDelta}`,
+  );
+  assert.equal(lossFrom800.eloAfter, 800 + lossFrom800.appliedDelta);
+
+  // sanitizeEloLedger accepts 0 cleanly and clamps negative values to 0
+  const zeroLedger = sanitizeEloLedger({
+    currentElo: 0,
+    peakElo: 0,
+    gamesPlayed: 1,
+    wins: 0,
+    draws: 0,
+    losses: 1,
+    resignations: 0,
+    winStreak: 0,
+    bestStreak: 0,
+    recentMatches: [
+      {
+        timestamp: 1700000000000,
+        difficulty: 'beginner',
+        opponentElo: 400,
+        outcome: 'loss',
+        isResigned: false,
+        eloBefore: 0,
+        eloAfter: 0,
+        appliedDelta: 0,
+        fullMoves: 20,
+        elapsedSeconds: 120,
+        aiHintsUsed: 0,
+        undosUsed: 0,
+      },
+    ],
+  });
+  assert.equal(zeroLedger.currentElo, 0);
+  assert.equal(zeroLedger.peakElo, 0);
+  assert.equal(zeroLedger.losses, 1);
+  assert.equal(zeroLedger.recentMatches.length, 1);
+  assert.equal(zeroLedger.recentMatches[0].eloBefore, 0);
+  assert.equal(zeroLedger.recentMatches[0].eloAfter, 0);
+
+  const negativeLedger = sanitizeEloLedger({
+    ...createDefaultLedger(),
+    currentElo: -50,
+    peakElo: -10,
+  });
+  assert.equal(negativeLedger.currentElo, 0);
+  assert.equal(negativeLedger.peakElo, 0);
 });
 
 test('Elo win breakdown sums cleanly (Base + Speed - Assist Penalty === appliedDelta) even at extreme Elo gaps', () => {
@@ -786,12 +908,12 @@ test('applyMatchToLedger tracks Elo, peak, streaks, resignations, recent history
   assert.equal(afterResign.peakElo, afterWin2.peakElo);
   assert.equal(afterResign.recentMatches[0].isResigned, true);
 
-  // Enforce MIN_ELO = 400 floor
-  const floorLedger = { ...createDefaultLedger(), currentElo: 405, peakElo: 1000 };
+  // Enforce MIN_ELO = 0 floor
+  const floorLedger = { ...createDefaultLedger(), currentElo: 2, peakElo: 120 };
   const floorLoss = calculateMatchElo({
-    playerElo: 405,
+    playerElo: 2,
     gamesPlayed: 0,
-    difficulty: 'novice',
+    difficulty: 'beginner',
     outcome: 'loss',
     isResigned: true,
     fullMoves: 12,
@@ -801,7 +923,7 @@ test('applyMatchToLedger tracks Elo, peak, streaks, resignations, recent history
   });
   const afterFloorLoss = applyMatchToLedger(floorLedger, floorLoss);
   assert.equal(afterFloorLoss.currentElo, MIN_ELO);
-  assert.ok(afterFloorLoss.currentElo >= 400);
+  assert.equal(afterFloorLoss.currentElo, 0);
 
   // Node environment without localStorage handles load/save/reset safely
   const safeLoaded = loadEloLedger();
@@ -1125,6 +1247,7 @@ test('exportProfileStoreJson and importProfileStoreJson round-trip intact and re
   store = selectProfileInStore(createdSecond.state, createdSecond.profile.id);
 
   const exported = exportProfileStoreJson(store);
+  assert.equal(JSON.parse(exported).eloOrigin, 0);
   const imported = importProfileStoreJson(exported);
   assert.ok('state' in imported);
   assert.deepEqual(imported.state, store);
@@ -1216,45 +1339,229 @@ test('exportProfileStoreJson and importProfileStoreJson round-trip intact and re
   );
 });
 
-test('createDefaultProfileStore migrates legacy EloLedger cleanly and Node storage calls are safe', () => {
-  const base = createDefaultLedger();
-  const win = calculateMatchElo({
-    playerElo: base.currentElo,
-    gamesPlayed: base.gamesPlayed,
-    difficulty: 'master',
-    outcome: 'win',
-    isResigned: false,
-    fullMoves: 25,
-    elapsedSeconds: 210,
-    aiHintsUsed: 0,
-    undosUsed: 0,
-  });
-  const legacyLedger = applyMatchToLedger(base, win);
-
-  const migrated = createDefaultProfileStore(legacyLedger);
-  assert.equal(migrated.version, 1);
-  assert.equal(migrated.profiles.length, 1);
-  const active = getActiveProfile(migrated);
-  assert.equal(active.name, DEFAULT_PROFILE_NAME);
-  assert.equal(active.ledger.currentElo, legacyLedger.currentElo);
-  assert.equal(active.ledger.peakElo, legacyLedger.peakElo);
-  assert.equal(active.ledger.wins, 1);
-  assert.equal(active.ledger.winStreak, 1);
-  assert.equal(active.ledger.recentMatches.length, 1);
-  assert.deepEqual(active.ledger, legacyLedger);
+test('createDefaultProfileStore starts cleanly at 0 Elo and one-time eloOrigin: 0 migration resets legacy ledgers while preserving names, stars, and matches', () => {
+  const fresh = createDefaultProfileStore();
+  assert.equal(fresh.version, 1);
+  assert.equal(fresh.eloOrigin, 0);
+  assert.equal(fresh.profiles.length, 1);
+  assert.equal(getActiveProfile(fresh).name, DEFAULT_PROFILE_NAME);
+  assert.equal(getActiveProfile(fresh).ledger.currentElo, 0);
+  assert.equal(getActiveProfile(fresh).ledger.peakElo, 0);
 
   // Node environment without window/localStorage stays safe with zero warnings
   const safeLoaded = loadProfileStore();
   assert.equal(safeLoaded.version, 1);
+  assert.equal(safeLoaded.eloOrigin, 0);
   assert.equal(safeLoaded.profiles.length, 1);
   assert.equal(getActiveProfile(safeLoaded).ledger.currentElo, STARTING_ELO);
-  saveProfileStore(migrated);
+  saveProfileStore(fresh);
+
+  // Legacy pre-Phase-7 backup (no eloOrigin) resets Elo to 0 while keeping profile names, openingProgress, and activeMatch
+  const legacySnapshot: SavedMatchSnapshot = {
+    movesSan: ['e4', 'e5', 'Nf3'],
+    playerColor: 'w',
+    difficulty: 'casual',
+    ratedDifficulty: 'casual',
+    matchSideSwitched: false,
+    elapsedSeconds: 95,
+    aiHintsUsed: 0,
+    undosUsed: 0,
+    savedAt: '2026-12-10T10:00:00.000Z',
+  };
+  const legacyStorePayload = {
+    version: 1,
+    activeProfileId: 'p_zoli',
+    profiles: [
+      {
+        id: 'p_zoli',
+        name: 'Zoli',
+        createdAt: '2026-11-01T08:00:00.000Z',
+        updatedAt: '2026-12-10T10:00:00.000Z',
+        ledger: {
+          currentElo: 1240,
+          peakElo: 1310,
+          gamesPlayed: 14,
+          wins: 10,
+          draws: 1,
+          losses: 3,
+          resignations: 1,
+          winStreak: 4,
+          bestStreak: 5,
+          recentMatches: [],
+        },
+        activeMatch: legacySnapshot,
+        openingProgress: {
+          italian_game: {
+            stars: 3,
+            bestTimeSec: 18.5,
+            completions: 4,
+            updatedAt: '2026-12-09T12:00:00.000Z',
+          },
+        },
+      },
+      {
+        id: 'p_zorka',
+        name: 'Zorka',
+        createdAt: '2026-11-05T08:00:00.000Z',
+        updatedAt: '2026-12-08T10:00:00.000Z',
+        ledger: {
+          currentElo: 1085,
+          peakElo: 1120,
+          gamesPlayed: 6,
+          wins: 4,
+          draws: 0,
+          losses: 2,
+          resignations: 0,
+          winStreak: 2,
+          bestStreak: 2,
+          recentMatches: [],
+        },
+        activeMatch: null,
+        openingProgress: {
+          sicilian_najdorf: {
+            stars: 2,
+            bestTimeSec: null,
+            completions: 2,
+            updatedAt: '2026-12-08T10:00:00.000Z',
+          },
+        },
+      },
+    ],
+  };
+
+  const importedLegacy = importProfileStoreJson(JSON.stringify(legacyStorePayload));
+  assert.ok('state' in importedLegacy);
+  assert.equal(importedLegacy.state.eloOrigin, 0);
+  assert.equal(importedLegacy.state.activeProfileId, 'p_zoli');
+  assert.equal(importedLegacy.state.profiles.length, 2);
+  assert.equal(importedLegacy.state.profiles[0].name, 'Zoli');
+  assert.equal(importedLegacy.state.profiles[0].ledger.currentElo, 0);
+  assert.equal(importedLegacy.state.profiles[0].ledger.peakElo, 0);
+  assert.equal(importedLegacy.state.profiles[0].ledger.gamesPlayed, 0);
+  assert.equal(importedLegacy.state.profiles[0].ledger.wins, 0);
+  assert.equal(importedLegacy.state.profiles[0].openingProgress.italian_game?.stars, 3);
+  assert.equal(importedLegacy.state.profiles[0].openingProgress.italian_game?.bestTimeSec, 18.5);
+  assert.deepEqual(importedLegacy.state.profiles[0].activeMatch, legacySnapshot);
+  assert.equal(importedLegacy.state.profiles[1].name, 'Zorka');
+  assert.equal(importedLegacy.state.profiles[1].ledger.currentElo, 0);
+  assert.equal(importedLegacy.state.profiles[1].openingProgress.sicilian_najdorf?.stars, 2);
+
+  // Store WITH eloOrigin: 0 preserves earned Elo completely untouched on import
+  const postMigrationPayload = {
+    ...legacyStorePayload,
+    eloOrigin: 0,
+    profiles: [
+      {
+        ...legacyStorePayload.profiles[0],
+        ledger: {
+          ...createDefaultLedger(),
+          currentElo: 145,
+          peakElo: 180,
+          gamesPlayed: 4,
+          wins: 3,
+          losses: 1,
+          winStreak: 2,
+          bestStreak: 2,
+        },
+      },
+    ],
+  };
+  const importedCurrent = importProfileStoreJson(JSON.stringify(postMigrationPayload));
+  assert.ok('state' in importedCurrent);
+  assert.equal(importedCurrent.state.eloOrigin, 0);
+  assert.equal(importedCurrent.state.profiles[0].ledger.currentElo, 145);
+  assert.equal(importedCurrent.state.profiles[0].ledger.peakElo, 180);
+  assert.equal(importedCurrent.state.profiles[0].ledger.wins, 3);
+  assert.equal(importedCurrent.state.profiles[0].openingProgress.italian_game?.stars, 3);
+
+  // Verify loadProfileStore runs the zero-reset migration ONCE and persists eloOrigin: 0 immediately
+  const backing = new Map<string, string>();
+  const mockStorage = {
+    getItem: (key: string) => (backing.has(key) ? backing.get(key)! : null),
+    setItem: (key: string, value: string) => {
+      backing.set(key, value);
+    },
+    removeItem: (key: string) => {
+      backing.delete(key);
+    },
+  };
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = { localStorage: mockStorage };
+  try {
+    // Case A: Legacy profiles store without eloOrigin -> migrates once & persists eloOrigin: 0
+    backing.set(PROFILES_STORAGE_KEY, JSON.stringify(legacyStorePayload));
+    const firstLoad = loadProfileStore();
+    assert.equal(firstLoad.eloOrigin, 0);
+    assert.equal(firstLoad.profiles[0].name, 'Zoli');
+    assert.equal(firstLoad.profiles[0].ledger.currentElo, 0);
+    assert.equal(firstLoad.profiles[0].openingProgress.italian_game?.stars, 3);
+    assert.deepEqual(firstLoad.profiles[0].activeMatch, legacySnapshot);
+
+    const persistedRaw = backing.get(PROFILES_STORAGE_KEY);
+    assert.ok(persistedRaw);
+    assert.equal(JSON.parse(persistedRaw).eloOrigin, 0);
+    assert.equal(JSON.parse(persistedRaw).profiles[0].ledger.currentElo, 0);
+
+    // Earn new Elo from 0 onward and save; subsequent loadProfileStore must preserve it!
+    const earnedWin = calculateMatchElo({
+      playerElo: 0,
+      gamesPlayed: 0,
+      difficulty: 'beginner',
+      outcome: 'win',
+      isResigned: false,
+      fullMoves: 25,
+      elapsedSeconds: 180,
+      aiHintsUsed: 0,
+      undosUsed: 0,
+    });
+    const afterWinStore = updateActiveProfileLedger(
+      firstLoad,
+      applyMatchToLedger(getActiveProfile(firstLoad).ledger, earnedWin),
+    );
+    saveProfileStore(afterWinStore);
+
+    const secondLoad = loadProfileStore();
+    assert.equal(secondLoad.eloOrigin, 0);
+    assert.equal(getActiveProfile(secondLoad).ledger.currentElo, earnedWin.eloAfter);
+    assert.ok(getActiveProfile(secondLoad).ledger.currentElo >= 35);
+    assert.equal(getActiveProfile(secondLoad).ledger.wins, 1);
+
+    // Case B: No profiles store, only legacy 1000-baseline chess3d.eloLedger.v1 -> starts cleanly at 0 Elo
+    backing.clear();
+    backing.set(
+      ELO_STORAGE_KEY,
+      JSON.stringify({
+        currentElo: 1180,
+        peakElo: 1220,
+        gamesPlayed: 8,
+        wins: 6,
+        draws: 0,
+        losses: 2,
+        resignations: 0,
+        winStreak: 3,
+        bestStreak: 3,
+        recentMatches: [],
+      }),
+    );
+    const freshFallback = loadProfileStore();
+    assert.equal(freshFallback.eloOrigin, 0);
+    assert.equal(getActiveProfile(freshFallback).ledger.currentElo, 0);
+    assert.equal(getActiveProfile(freshFallback).ledger.peakElo, 0);
+    assert.equal(getActiveProfile(freshFallback).ledger.gamesPlayed, 0);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
 });
 
-test('OPENINGS_CATALOG contains 12 legal classical openings (6 White, 6 Black) verified move-by-move via ChessGame', () => {
-  assert.equal(OPENINGS_CATALOG.length, 12);
-  assert.equal(Object.keys(OPENINGS_BY_ID).length, 12);
+test('OPENINGS_CATALOG contains 24 legal classical openings (12 White, 12 Black) verified move-by-move via ChessGame', () => {
+  assert.equal(OPENINGS_CATALOG.length, 24);
+  assert.equal(Object.keys(OPENINGS_BY_ID).length, 24);
 
+  const sixMoveOpenings = new Set(['fried_liver', 'evans_gambit', 'grunfeld_defense']);
   const seenIds = new Set<string>();
   let whiteCount = 0;
   let blackCount = 0;
@@ -1266,8 +1573,10 @@ test('OPENINGS_CATALOG contains 12 legal classical openings (6 White, 6 Black) v
 
     assert.equal(getOpeningById(opening.id), opening);
     assert.ok(opening.name.trim().length > 0);
+    assert.equal(opening.name.includes('\u2014'), false, `${opening.id} name contains em-dash`);
     assert.match(opening.eco, /^[A-E]\d{2}$/);
     assert.ok(opening.tagline.trim().length > 0);
+    assert.equal(opening.tagline.includes('\u2014'), false, `${opening.id} tagline contains em-dash`);
     assert.ok(opening.parSeconds > 0);
 
     if (opening.side === 'w') {
@@ -1276,11 +1585,17 @@ test('OPENINGS_CATALOG contains 12 legal classical openings (6 White, 6 Black) v
       blackCount += 1;
     }
 
-    const expectedPlayerMoves = opening.id === 'fried_liver' ? 6 : 5;
+    const expectedPlayerMoves = sixMoveOpenings.has(opening.id) ? 6 : 5;
+    const playerMoveCount = countPlayerMoves(opening);
     assert.equal(
-      countPlayerMoves(opening),
+      playerMoveCount,
       expectedPlayerMoves,
       `Expected ${expectedPlayerMoves} player moves for ${opening.id}`,
+    );
+    assert.equal(
+      opening.parSeconds,
+      playerMoveCount * 6,
+      `Expected parSeconds === ${playerMoveCount * 6} for ${opening.id}`,
     );
 
     // Replay every move through ChessGame and verify exact from, to, and SAN
@@ -1288,6 +1603,11 @@ test('OPENINGS_CATALOG contains 12 legal classical openings (6 White, 6 Black) v
     for (let ply = 0; ply < opening.moves.length; ply++) {
       const step = opening.moves[ply];
       assert.ok(step.note.trim().length > 0, `${opening.id} ply ${ply} missing note`);
+      assert.equal(
+        step.note.includes('\u2014'),
+        false,
+        `${opening.id} ply ${ply} note contains em-dash`,
+      );
       const res = game.makeMove(step.from, step.to);
       assert.ok(
         res,
@@ -1312,8 +1632,8 @@ test('OPENINGS_CATALOG contains 12 legal classical openings (6 White, 6 Black) v
     assert.equal(replayGame.getFen(), game.getFen());
   }
 
-  assert.equal(whiteCount, 6);
-  assert.equal(blackCount, 6);
+  assert.equal(whiteCount, 12);
+  assert.equal(blackCount, 12);
   assert.equal(getOpeningById('nonexistent_opening'), undefined);
   assert.equal(getOpeningById('__proto__'), undefined);
 });
@@ -1520,13 +1840,13 @@ test('recordOpeningResultInStore preserves highest stars, records bestTimeSec on
   );
 });
 
-test('summarizeOpeningMastery computes exact totalStars, maxStars (36), and masteredCount', () => {
+test('summarizeOpeningMastery computes exact totalStars, maxStars (72), and masteredCount', () => {
   const empty = summarizeOpeningMastery({});
   assert.deepEqual(empty, {
     totalStars: 0,
-    maxStars: 36,
+    maxStars: 72,
     masteredCount: 0,
-    totalOpenings: 12,
+    totalOpenings: 24,
   });
 
   let store = createDefaultProfileStore();
@@ -1563,9 +1883,9 @@ test('summarizeOpeningMastery computes exact totalStars, maxStars (36), and mast
   const summary = summarizeOpeningMastery(getActiveProfile(store).openingProgress);
   assert.deepEqual(summary, {
     totalStars: 3 + 3 + 2 + 1 + 0,
-    maxStars: 36,
+    maxStars: 72,
     masteredCount: 2,
-    totalOpenings: 12,
+    totalOpenings: 24,
   });
 });
 
@@ -1584,6 +1904,7 @@ test('profile backup JSON round-trips openingProgress, stays backward-compatible
 
   // Full export/import round-trip preserves openingProgress identically
   const exported = exportProfileStoreJson(store);
+  assert.equal(JSON.parse(exported).eloOrigin, 0);
   const imported = importProfileStoreJson(exported);
   assert.ok('state' in imported);
   assert.deepEqual(imported.state, store);
@@ -1617,6 +1938,8 @@ test('profile backup JSON round-trips openingProgress, stays backward-compatible
   });
   const importedLegacy = importProfileStoreJson(legacyBackup);
   assert.ok('state' in importedLegacy);
+  assert.equal(importedLegacy.state.eloOrigin, 0);
+  assert.equal(importedLegacy.state.profiles[0].ledger.currentElo, 0);
   assert.deepEqual(importedLegacy.state.profiles[0].openingProgress, {});
 
   // Malformed entries sanitize safely: unknown IDs dropped, stars clamped, invalid times/counts cleaned

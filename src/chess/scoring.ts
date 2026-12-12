@@ -1,7 +1,7 @@
 import type { AIDifficulty } from './types.ts';
 
-export const STARTING_ELO = 1000;
-export const MIN_ELO = 400;
+export const STARTING_ELO = 0;
+export const MIN_ELO = 0;
 export const PROVISIONAL_GAMES = 10;
 export const PROVISIONAL_K_FACTOR = 40;
 export const STANDARD_K_FACTOR = 28;

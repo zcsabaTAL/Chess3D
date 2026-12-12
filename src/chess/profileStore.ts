@@ -8,7 +8,6 @@ import {
 import {
   AI_DIFFICULTY_LIST,
   createDefaultLedger,
-  loadEloLedger,
   sanitizeEloLedger,
   type EloLedger,
 } from './scoring.ts';
@@ -45,6 +44,7 @@ export interface PlayerProfile {
 
 export interface ProfileStoreState {
   version: 1;
+  eloOrigin: 0;
   activeProfileId: string;
   profiles: PlayerProfile[];
 }
@@ -231,24 +231,20 @@ function makeUniqueName(baseName: string, seenNamesLower: Set<string>): string {
   return baseName;
 }
 
-export function createDefaultProfileStore(
-  migratedLedger?: EloLedger,
-): ProfileStoreState {
+export function createDefaultProfileStore(): ProfileStoreState {
   const now = new Date().toISOString();
-  const ledger = migratedLedger
-    ? sanitizeEloLedger(migratedLedger)
-    : createDefaultLedger();
   const profile: PlayerProfile = {
     id: 'profile_default',
     name: DEFAULT_PROFILE_NAME,
     createdAt: now,
     updatedAt: now,
-    ledger,
+    ledger: createDefaultLedger(),
     activeMatch: null,
     openingProgress: {},
   };
   return {
     version: 1,
+    eloOrigin: 0,
     activeProfileId: profile.id,
     profiles: [profile],
   };
@@ -508,7 +504,7 @@ export function getLeaderboard(state: ProfileStoreState): LeaderboardRow[] {
 function sanitizeProfileStoreState(
   raw: unknown,
   strict = false,
-): { state: ProfileStoreState } | { error: string } {
+): { state: ProfileStoreState; migrated: boolean } | { error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { error: 'Backup root must be a JSON object.' };
   }
@@ -522,6 +518,7 @@ function sanitizeProfileStoreState(
     return { error: 'Backup must contain at least one profile.' };
   }
 
+  const hasZeroOrigin = obj.eloOrigin === 0;
   const now = new Date().toISOString();
   const seenIds = new Set<string>();
   const seenNamesLower = new Set<string>();
@@ -585,7 +582,9 @@ function sanitizeProfileStoreState(
         ? p.updatedAt.trim()
         : createdAt;
 
-    const ledger = sanitizeEloLedger(p.ledger);
+    const ledger = hasZeroOrigin
+      ? sanitizeEloLedger(p.ledger)
+      : createDefaultLedger();
     const activeMatch =
       p.activeMatch === null || p.activeMatch === undefined
         ? null
@@ -616,9 +615,11 @@ function sanitizeProfileStoreState(
   return {
     state: {
       version: 1,
+      eloOrigin: 0,
       activeProfileId,
       profiles,
     },
+    migrated: !hasZeroOrigin,
   };
 }
 
@@ -660,30 +661,42 @@ export function loadProfileStore(): ProfileStoreState {
       const parsed: unknown = JSON.parse(raw);
       const sanitized = sanitizeProfileStoreState(parsed);
       if ('state' in sanitized) {
+        if (sanitized.migrated) {
+          saveProfileStore(sanitized.state);
+        }
         return sanitized.state;
       }
     }
   } catch {
-    // Fall through to legacy Elo migration or fresh default store
+    // Fall through to fresh 0-start default store
   }
 
-  // Seamless migration from legacy chess3d.eloLedger.v1 if present
-  const legacyLedger = loadEloLedger();
-  return createDefaultProfileStore(legacyLedger);
+  // Fresh 0-start default store (do not carry over legacy 1000-baseline Elo)
+  return createDefaultProfileStore();
 }
 
 export function saveProfileStore(state: ProfileStoreState): void {
   const storage = getSafeLocalStorage();
   if (!storage) return;
   try {
-    storage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(state));
+    const normalized: ProfileStoreState = {
+      ...state,
+      version: 1,
+      eloOrigin: 0,
+    };
+    storage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(normalized));
   } catch {
     // Ignore quota / security errors gracefully
   }
 }
 
 export function exportProfileStoreJson(state: ProfileStoreState): string {
-  return JSON.stringify(state, null, 2);
+  const normalized: ProfileStoreState = {
+    ...state,
+    version: 1,
+    eloOrigin: 0,
+  };
+  return JSON.stringify(normalized, null, 2);
 }
 
 export function importProfileStoreJson(
@@ -700,5 +713,9 @@ export function importProfileStoreJson(
     return { error: 'Invalid JSON format.' };
   }
 
-  return sanitizeProfileStoreState(parsed, true);
+  const sanitized = sanitizeProfileStoreState(parsed, true);
+  if ('error' in sanitized) {
+    return sanitized;
+  }
+  return { state: sanitized.state };
 }
