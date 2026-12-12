@@ -135,6 +135,7 @@ function rootAssetsPlugin(): Plugin {
 }
 
 export default defineConfig({
+  base: './',
   plugins: [rootAssetsPlugin()],
   server: {
     port: 5173,

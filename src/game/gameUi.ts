@@ -1,16 +1,42 @@
-import type { AIDifficulty, ChessColor, PieceKind, PromotionPiece } from '../chess/types';
-import type { GameUIState, PromotionRequest } from './ChessGameApp';
+import {
+  PIECE_UNICODE_BLACK,
+  PIECE_UNICODE_WHITE,
+  type CapturedSummary,
+} from '../chess/material';
+import {
+  AI_DIFFICULTY_INFO,
+  AI_DIFFICULTY_LIST,
+  type MatchEloBreakdown,
+} from '../chess/scoring';
+import type {
+  AIDifficulty,
+  ChessColor,
+  PieceKind,
+  PromotionPiece,
+} from '../chess/types';
+import type {
+  EnterArenaConfig,
+  GameUIState,
+  PromotionRequest,
+} from './ChessGameApp';
 import type { CameraPreset, VisualQuality } from './types';
 
 export interface GameUIHandlers {
   onSwitchToInspector: () => void;
+  onOpenLobby: () => void;
+  onEnterArena: (config?: EnterArenaConfig) => void;
   onTogglePlayerColor: (nextColor: ChessColor) => void;
   onChangeDifficulty: (difficulty: AIDifficulty) => void;
   onTriggerAIMove: () => void;
   onUndo: () => void;
+  onResign: () => void;
   onNewGame: () => void;
+  onResetElo: () => void;
   onSelectCamera: (preset: CameraPreset) => void;
   onToggleQuality: (nextQuality: VisualQuality) => void;
+  onToggleMute: () => void;
+  onDismissEndgame: () => void;
+  onSwitchSidesRematch: () => void;
 }
 
 const CAMERA_PRESET_ITEMS: ReadonlyArray<{ preset: CameraPreset; label: string }> = [
@@ -19,6 +45,8 @@ const CAMERA_PRESET_ITEMS: ReadonlyArray<{ preset: CameraPreset; label: string }
   { preset: 'cinematic', label: 'Cinematic' },
   { preset: 'top', label: 'Top' },
 ];
+
+const CONFIRM_DISARM_MS = 4000;
 
 const PIECE_KIND_LABELS: Record<PieceKind, string> = {
   p: 'Pawn',
@@ -41,6 +69,15 @@ const PROMOTION_CHOICES: ReadonlyArray<{
   { piece: 'n', label: 'Knight', whiteGlyph: '♘', blackGlyph: '♞' },
 ];
 
+const INTERACTIVE_TAGS = new Set([
+  'INPUT',
+  'TEXTAREA',
+  'SELECT',
+  'BUTTON',
+  'A',
+  'SUMMARY',
+]);
+
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
@@ -52,45 +89,138 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+function formatMatchTime(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatSignedElo(delta: number): string {
+  if (delta > 0) return `+${delta} Elo`;
+  if (delta < 0) return `${delta} Elo`;
+  return '±0 Elo';
+}
+
+function formatAssistSummary(aiHintsUsed: number, undosUsed: number): string {
+  const parts: string[] = [];
+  if (aiHintsUsed > 0) {
+    parts.push(`${aiHintsUsed} AI ${aiHintsUsed === 1 ? 'hint' : 'hints'}`);
+  }
+  if (undosUsed > 0) {
+    parts.push(`${undosUsed} ${undosUsed === 1 ? 'undo' : 'undos'}`);
+  }
+  return parts.join(', ');
+}
+
 export class GameUI {
   private readonly handlers: GameUIHandlers;
 
+  // Overlap-free Flex HUD root & Topbar (hidden while in Lobby)
+  private readonly hudRoot: HTMLElement;
+  private readonly topbar: HTMLElement;
+  private readonly lobbyBtn: HTMLButtonElement;
   private readonly playSideBtn: HTMLButtonElement;
   private readonly playSideDot: HTMLElement;
   private readonly playSideText: HTMLElement;
   private readonly difficultySelect: HTMLSelectElement;
   private readonly aiMoveBtn: HTMLButtonElement;
   private readonly undoBtn: HTMLButtonElement;
+  private readonly resignBtn: HTMLButtonElement;
   private readonly newGameBtn: HTMLButtonElement;
+  private readonly muteBtn: HTMLButtonElement;
+  private readonly muteIcon: HTMLElement;
+  private readonly muteLabel: HTMLElement;
 
+  // Turn / status pill & live telemetry strip
   private readonly statusPill: HTMLElement;
   private readonly statusDot: HTMLElement;
   private readonly statusText: HTMLElement;
   private readonly checkBadge: HTMLElement;
   private readonly playAgainBtn: HTMLButtonElement;
+  private readonly telemetryStrip: HTMLElement;
+  private readonly hudEloBadge: HTMLElement;
+  private readonly hudTimerBadge: HTMLElement;
+  private readonly hudMaxGainBadge: HTMLElement;
 
+  // Compact Captured Pieces & Material Tray
+  private readonly capturedTray: HTMLElement;
+  private readonly capturedWhitePieces: HTMLElement;
+  private readonly capturedBlackPieces: HTMLElement;
+  private readonly advWhiteBadge: HTMLElement;
+  private readonly advBlackBadge: HTMLElement;
+  private readonly recentMovesWrap: HTMLElement;
+  private readonly recentMovesList: HTMLElement;
+
+  // Bottom-Left camera & visual pills
+  private readonly cameraBar: HTMLElement;
   private readonly cameraButtons = new Map<CameraPreset, HTMLButtonElement>();
   private readonly qualityBtn: HTMLButtonElement;
   private readonly fpsBadge: HTMLElement;
 
+  // Bottom-Right hover badge
   private readonly hoverPieceBadge: HTMLElement;
   private readonly hoverPieceDot: HTMLElement;
   private readonly hoverPieceText: HTMLElement;
 
+  // Pawn Promotion modal
   private readonly promotionModal: HTMLElement;
   private readonly promotionCard: HTMLElement;
   private readonly promotionButtons = new Map<PromotionPiece, HTMLButtonElement>();
   private readonly promotionGlyphs = new Map<PromotionPiece, HTMLElement>();
   private promotionResolver: ((choice: PromotionPiece | null) => void) | null = null;
 
-  private readonly loadingOverlay: HTMLElement;
+  // Themed Loading & Lobby overlay
+  private readonly lobbyOverlay: HTMLElement;
+  private readonly lobbyLoadingSection: HTMLElement;
   private readonly loadingLabel: HTMLElement;
   private readonly loadingBarFill: HTMLElement;
   private readonly loadingError: HTMLElement;
+  private readonly lobbyEloValue: HTMLElement;
+  private readonly lobbyPeakValue: HTMLElement;
+  private readonly lobbyRecordValue: HTMLElement;
+  private readonly lobbyStreakValue: HTMLElement;
+  private readonly lobbyResetEloBtn: HTMLButtonElement;
+  private readonly lobbySideWhiteBtn: HTMLButtonElement;
+  private readonly lobbySideBlackBtn: HTMLButtonElement;
+  private readonly lobbyDiffButtons = new Map<AIDifficulty, HTMLButtonElement>();
+  private readonly lobbyQualityBtn: HTMLButtonElement;
+  private readonly lobbyEnterBtn: HTMLButtonElement;
+  private readonly lobbyNewMatchBtn: HTMLButtonElement;
+  private readonly lobbyInspectorBtn: HTMLButtonElement;
+
+  // Dramatic "Sanctum Judgment" End-Game overlay
+  private readonly endgameOverlay: HTMLElement;
+  private readonly endgameCard: HTMLElement;
+  private readonly endgameTitle: HTMLElement;
+  private readonly endgameSubtitle: HTMLElement;
+  private readonly endgameEloBreakdown: HTMLElement;
+  private readonly endgameEloTransition: HTMLElement;
+  private readonly endgameEloDeltaBadge: HTMLElement;
+  private readonly endgameNewPeakBadge: HTMLElement;
+  private readonly endgameEloOpponentVal: HTMLElement;
+  private readonly endgameEloBaseVal: HTMLElement;
+  private readonly endgameEloSpeedRow: HTMLElement;
+  private readonly endgameEloSpeedVal: HTMLElement;
+  private readonly endgameEloPenaltyRow: HTMLElement;
+  private readonly endgameEloPenaltyVal: HTMLElement;
+  private readonly endgameStatMoves: HTMLElement;
+  private readonly endgameStatTime: HTMLElement;
+  private readonly endgameStatCaptures: HTMLElement;
+  private readonly endgameStatDiff: HTMLElement;
+  private readonly endgameNewBtn: HTMLButtonElement;
 
   private currentPlayerColor: ChessColor = 'w';
+  private currentDifficulty: AIDifficulty = 'tactical';
   private currentQuality: VisualQuality = 'high';
-  private loadingFadeTimer: number | null = null;
+  private currentInLobby = true;
+  private currentShowEndgameOverlay = false;
+
+  // Two-step confirmation timers
+  private resignArmed = false;
+  private resignArmTimer: number | null = null;
+  private resetEloArmed = false;
+  private resetEloArmTimer: number | null = null;
 
   constructor(rootOverlayHost: HTMLElement, handlers: GameUIHandlers) {
     this.handlers = handlers;
@@ -100,9 +230,12 @@ export class GameUI {
     vignette.setAttribute('aria-hidden', 'true');
     rootOverlayHost.append(vignette);
 
-    // 2. Top Control Bar
-    const topbar = el('header', 'game-topbar');
-    topbar.dataset.testid = 'game-topbar';
+    // 2. Overlap-Free Flex Arena HUD Root (Topbar + Flow Area)
+    this.hudRoot = el('div', 'arena-hud-root is-hud-hidden');
+    this.hudRoot.dataset.testid = 'arena-hud-root';
+
+    this.topbar = el('header', 'game-topbar is-hud-hidden');
+    this.topbar.dataset.testid = 'game-topbar';
 
     const leftCluster = el('div', 'topbar-cluster topbar-left');
     const brand = el('div', 'arena-brand');
@@ -111,27 +244,23 @@ export class GameUI {
     const brandName = el('span', 'arena-brand-name', 'CHESS 3D');
     brand.append(brandDot, brandName);
 
-    const modeSwitcher = el('div', 'mode-switcher');
-    modeSwitcher.setAttribute('role', 'tablist');
-    modeSwitcher.setAttribute('aria-label', 'Application Mode');
+    this.lobbyBtn = el('button', 'game-btn game-btn-lobby', 'Lobby');
+    this.lobbyBtn.type = 'button';
+    this.lobbyBtn.dataset.testid = 'btn-lobby';
+    this.lobbyBtn.addEventListener('click', () => {
+      this.disarmResign();
+      this.handlers.onOpenLobby();
+    });
 
-    const arenaModeBtn = el('button', 'mode-pill is-active', 'Play Arena');
-    arenaModeBtn.type = 'button';
-    arenaModeBtn.dataset.testid = 'mode-arena';
-    arenaModeBtn.setAttribute('role', 'tab');
-    arenaModeBtn.setAttribute('aria-selected', 'true');
-
-    const inspectorModeBtn = el('button', 'mode-pill', 'Rig Inspector');
+    const inspectorModeBtn = el('button', 'game-btn game-btn-inspector', 'Rig Inspector');
     inspectorModeBtn.type = 'button';
     inspectorModeBtn.dataset.testid = 'mode-inspector';
-    inspectorModeBtn.setAttribute('role', 'tab');
-    inspectorModeBtn.setAttribute('aria-selected', 'false');
     inspectorModeBtn.addEventListener('click', () => {
+      this.disarmResign();
       this.handlers.onSwitchToInspector();
     });
 
-    modeSwitcher.append(arenaModeBtn, inspectorModeBtn);
-    leftCluster.append(brand, modeSwitcher);
+    leftCluster.append(brand, this.lobbyBtn, inspectorModeBtn);
 
     const actionsCluster = el('div', 'topbar-cluster topbar-actions');
 
@@ -148,19 +277,14 @@ export class GameUI {
       this.handlers.onTogglePlayerColor(next);
     });
 
-    // AI Depth selector
+    // AI Difficulty selector (all 7 tiers with Elo ratings)
     this.difficultySelect = el('select', 'game-select');
     this.difficultySelect.dataset.testid = 'select-ai-difficulty';
     this.difficultySelect.setAttribute('aria-label', 'AI Difficulty');
-    const diffOptions: ReadonlyArray<{ value: AIDifficulty; label: string }> = [
-      { value: 'casual', label: 'Casual' },
-      { value: 'tactical', label: 'Tactical' },
-      { value: 'master', label: 'Master' },
-    ];
-    for (const opt of diffOptions) {
+    for (const opt of AI_DIFFICULTY_LIST) {
       const optionEl = document.createElement('option');
-      optionEl.value = opt.value;
-      optionEl.textContent = opt.label;
+      optionEl.value = opt.id;
+      optionEl.textContent = `${opt.label} · ${opt.elo}`;
       this.difficultySelect.append(optionEl);
     }
     this.difficultySelect.value = 'tactical';
@@ -171,31 +295,115 @@ export class GameUI {
     this.aiMoveBtn = el('button', 'game-btn', 'AI Move');
     this.aiMoveBtn.type = 'button';
     this.aiMoveBtn.dataset.testid = 'btn-ai-move';
+    this.aiMoveBtn.title =
+      'Ask AI to play a move for you (-20% max Elo gain this match)';
     this.aiMoveBtn.addEventListener('click', () => this.handlers.onTriggerAIMove());
 
     this.undoBtn = el('button', 'game-btn', 'Undo');
     this.undoBtn.type = 'button';
     this.undoBtn.dataset.testid = 'btn-undo';
+    this.undoBtn.title = 'Undo last move (-10% max Elo gain this match)';
     this.undoBtn.addEventListener('click', () => this.handlers.onUndo());
+
+    // Two-step safe Resign button
+    this.resignBtn = el('button', 'game-btn game-btn-danger', 'Resign');
+    this.resignBtn.type = 'button';
+    this.resignBtn.dataset.testid = 'btn-resign';
+    this.resignBtn.setAttribute('aria-pressed', 'false');
+    this.resignBtn.title = 'Click twice to resign the current match';
+    this.resignBtn.disabled = true;
+    this.resignBtn.addEventListener('click', () => {
+      if (this.resignBtn.disabled) return;
+      if (!this.resignArmed) {
+        this.armResign();
+      } else {
+        this.disarmResign();
+        this.handlers.onResign();
+      }
+    });
 
     this.newGameBtn = el('button', 'game-btn game-btn-primary', 'New Game');
     this.newGameBtn.type = 'button';
     this.newGameBtn.dataset.testid = 'btn-new-game';
-    this.newGameBtn.addEventListener('click', () => this.handlers.onNewGame());
+    this.newGameBtn.addEventListener('click', () => {
+      this.disarmResign();
+      this.handlers.onNewGame();
+    });
+
+    // Audio Mute / Unmute toggle (M)
+    this.muteBtn = el('button', 'game-btn game-btn-mute');
+    this.muteBtn.type = 'button';
+    this.muteBtn.dataset.testid = 'btn-mute';
+    this.muteBtn.setAttribute('aria-pressed', 'false');
+    this.muteBtn.setAttribute('aria-label', 'Mute audio (M)');
+    this.muteBtn.title = 'Toggle Audio (M)';
+    this.muteIcon = el('span', 'mute-icon', '🔊');
+    this.muteIcon.setAttribute('aria-hidden', 'true');
+    this.muteLabel = el('span', 'mute-label', 'Sound');
+    const muteKey = el('span', 'mute-key', 'M');
+    muteKey.setAttribute('aria-hidden', 'true');
+    this.muteBtn.append(this.muteIcon, this.muteLabel, muteKey);
+    this.muteBtn.addEventListener('click', () => this.handlers.onToggleMute());
 
     actionsCluster.append(
       this.playSideBtn,
       this.difficultySelect,
       this.aiMoveBtn,
       this.undoBtn,
+      this.resignBtn,
       this.newGameBtn,
+      this.muteBtn,
     );
 
-    topbar.append(leftCluster, actionsCluster);
-    rootOverlayHost.append(topbar);
+    this.topbar.append(leftCluster, actionsCluster);
 
-    // 3. Floating Turn / Status Pill
-    this.statusPill = el('div', 'game-status-pill');
+    // 3. Flow HUD Row beneath Topbar (left-aligned Captured Tray + centered Status & Telemetry)
+    const hudFlow = el('div', 'game-hud-flow');
+
+    // Compact Captured Pieces & Material Tray (left)
+    this.capturedTray = el('aside', 'captured-tray is-hud-hidden');
+    this.capturedTray.dataset.testid = 'captured-tray';
+    this.capturedTray.setAttribute('aria-label', 'Captured Pieces and Recent Moves');
+
+    const whiteRow = el('div', 'captured-row captured-row-white');
+    const whiteHead = el('div', 'captured-row-head');
+    const whiteDot = el('span', 'side-dot side-dot-white');
+    whiteDot.setAttribute('aria-hidden', 'true');
+    const whiteTag = el('span', 'captured-side-tag', 'Human');
+    this.advWhiteBadge = el('span', 'material-badge material-badge-white', '');
+    this.advWhiteBadge.dataset.testid = 'material-adv-white';
+    this.advWhiteBadge.hidden = true;
+    whiteHead.append(whiteDot, whiteTag, this.advWhiteBadge);
+    this.capturedWhitePieces = el('div', 'captured-glyphs is-empty', '—');
+    this.capturedWhitePieces.dataset.testid = 'captured-white-pieces';
+    whiteRow.append(whiteHead, this.capturedWhitePieces);
+
+    const blackRow = el('div', 'captured-row captured-row-black');
+    const blackHead = el('div', 'captured-row-head');
+    const blackDot = el('span', 'side-dot side-dot-black');
+    blackDot.setAttribute('aria-hidden', 'true');
+    const blackTag = el('span', 'captured-side-tag', 'Symbiote');
+    this.advBlackBadge = el('span', 'material-badge material-badge-black', '');
+    this.advBlackBadge.dataset.testid = 'material-adv-black';
+    this.advBlackBadge.hidden = true;
+    blackHead.append(blackDot, blackTag, this.advBlackBadge);
+    this.capturedBlackPieces = el('div', 'captured-glyphs is-empty', '—');
+    this.capturedBlackPieces.dataset.testid = 'captured-black-pieces';
+    blackRow.append(blackHead, this.capturedBlackPieces);
+
+    this.recentMovesWrap = el('div', 'recent-moves-wrap');
+    this.recentMovesWrap.hidden = true;
+    const movesHeading = el('div', 'recent-moves-heading', 'Recent Moves');
+    this.recentMovesList = el('div', 'recent-moves-list');
+    this.recentMovesList.dataset.testid = 'recent-moves';
+    this.recentMovesWrap.append(movesHeading, this.recentMovesList);
+
+    this.capturedTray.append(whiteRow, blackRow, this.recentMovesWrap);
+
+    // Centered Status Pill + Live Elo / Timer / Max-Gain Telemetry Strip
+    const centerStack = el('div', 'hud-center-stack');
+
+    this.statusPill = el('div', 'game-status-pill is-hud-hidden');
     this.statusPill.dataset.testid = 'game-status-pill';
     this.statusPill.setAttribute('role', 'status');
     this.statusPill.setAttribute('aria-live', 'polite');
@@ -213,7 +421,10 @@ export class GameUI {
     this.playAgainBtn.type = 'button';
     this.playAgainBtn.dataset.testid = 'btn-play-again';
     this.playAgainBtn.hidden = true;
-    this.playAgainBtn.addEventListener('click', () => this.handlers.onNewGame());
+    this.playAgainBtn.addEventListener('click', () => {
+      this.disarmResign();
+      this.handlers.onNewGame();
+    });
 
     this.statusPill.append(
       this.statusDot,
@@ -221,11 +432,37 @@ export class GameUI {
       this.checkBadge,
       this.playAgainBtn,
     );
-    rootOverlayHost.append(this.statusPill);
 
-    // 4. Bottom-Left Compact Camera & Visual Pills
-    const cameraBar = el('div', 'camera-bar');
-    cameraBar.dataset.testid = 'camera-bar';
+    this.telemetryStrip = el('div', 'hud-telemetry-strip is-hud-hidden');
+    this.telemetryStrip.dataset.testid = 'hud-telemetry-strip';
+
+    this.hudEloBadge = el('span', 'hud-telemetry-pill hud-elo-badge', '1000 Elo');
+    this.hudEloBadge.dataset.testid = 'hud-elo';
+
+    this.hudTimerBadge = el('span', 'hud-telemetry-pill hud-timer-badge', '00:00');
+    this.hudTimerBadge.dataset.testid = 'hud-timer';
+
+    this.hudMaxGainBadge = el(
+      'span',
+      'hud-telemetry-pill hud-max-gain-badge',
+      'Win: +45 Elo (100%)',
+    );
+    this.hudMaxGainBadge.dataset.testid = 'hud-max-gain';
+
+    this.telemetryStrip.append(
+      this.hudEloBadge,
+      this.hudTimerBadge,
+      this.hudMaxGainBadge,
+    );
+
+    centerStack.append(this.statusPill, this.telemetryStrip);
+    hudFlow.append(this.capturedTray, centerStack);
+    this.hudRoot.append(this.topbar, hudFlow);
+    rootOverlayHost.append(this.hudRoot);
+
+    // 5. Bottom-Left Compact Camera & Visual Pills
+    this.cameraBar = el('div', 'camera-bar is-hud-hidden');
+    this.cameraBar.dataset.testid = 'camera-bar';
 
     const camGroup = el('div', 'camera-pill-group');
     for (const item of CAMERA_PRESET_ITEMS) {
@@ -251,10 +488,10 @@ export class GameUI {
     this.fpsBadge = el('span', 'game-fps-badge', '-- FPS');
     this.fpsBadge.dataset.testid = 'game-fps';
 
-    cameraBar.append(camGroup, this.qualityBtn, this.fpsBadge);
-    rootOverlayHost.append(cameraBar);
+    this.cameraBar.append(camGroup, this.qualityBtn, this.fpsBadge);
+    rootOverlayHost.append(this.cameraBar);
 
-    // 4b. Bottom-Right Hovered Piece Identification Badge
+    // 6. Bottom-Right Hovered Piece Identification Badge
     this.hoverPieceBadge = el('div', 'hover-piece-badge');
     this.hoverPieceBadge.dataset.testid = 'hover-piece-badge';
     this.hoverPieceBadge.setAttribute('aria-live', 'polite');
@@ -267,7 +504,7 @@ export class GameUI {
     this.hoverPieceBadge.append(this.hoverPieceDot, this.hoverPieceText);
     rootOverlayHost.append(this.hoverPieceBadge);
 
-    // 5. Pawn Promotion Picker Modal
+    // 7. Pawn Promotion Picker Modal
     this.promotionModal = el('div', 'promotion-modal');
     this.promotionModal.dataset.testid = 'promotion-modal';
     this.promotionModal.setAttribute('role', 'dialog');
@@ -302,27 +539,345 @@ export class GameUI {
     this.promotionModal.append(this.promotionCard);
     rootOverlayHost.append(this.promotionModal);
 
-    // 6. Loading Progress Overlay
-    this.loadingOverlay = el('div', 'game-loading');
-    this.loadingOverlay.dataset.testid = 'game-loading';
+    // 8. Dramatic "Sanctum Judgment" End-Game Overlay
+    this.endgameOverlay = el('div', 'endgame-overlay');
+    this.endgameOverlay.dataset.testid = 'endgame-overlay';
+    this.endgameOverlay.setAttribute('role', 'dialog');
+    this.endgameOverlay.setAttribute('aria-modal', 'true');
+    this.endgameOverlay.setAttribute('aria-labelledby', 'endgame-judgment-title');
+    this.endgameOverlay.hidden = true;
 
-    const loadingCard = el('div', 'game-loading-card');
-    const loadingTitle = el('div', 'game-loading-title', 'CHESS 3D');
+    this.endgameCard = el('div', 'endgame-card');
+    this.endgameCard.dataset.outcome = 'draw';
+
+    const endgameEyebrow = el('div', 'endgame-eyebrow', 'SANCTUM JUDGMENT');
+    this.endgameTitle = el('h2', 'endgame-title', 'CHECKMATE');
+    this.endgameTitle.id = 'endgame-judgment-title';
+    this.endgameTitle.dataset.testid = 'endgame-title';
+    this.endgameSubtitle = el('p', 'endgame-subtitle', '');
+    this.endgameSubtitle.dataset.testid = 'endgame-subtitle';
+
+    // Itemized Elo Breakdown panel
+    this.endgameEloBreakdown = el('div', 'endgame-elo-breakdown');
+    this.endgameEloBreakdown.dataset.testid = 'endgame-elo-breakdown';
+    this.endgameEloBreakdown.hidden = true;
+
+    const eloBanner = el('div', 'endgame-elo-banner');
+    this.endgameEloTransition = el('span', 'endgame-elo-transition', '1000 → 1000');
+    this.endgameEloDeltaBadge = el('span', 'endgame-elo-delta is-neutral', '±0 Elo');
+    this.endgameNewPeakBadge = el('span', 'endgame-new-peak', 'NEW PEAK');
+    this.endgameNewPeakBadge.hidden = true;
+    eloBanner.append(
+      this.endgameEloTransition,
+      this.endgameEloDeltaBadge,
+      this.endgameNewPeakBadge,
+    );
+
+    const eloRows = el('div', 'endgame-elo-rows');
+
+    const oppRow = el('div', 'endgame-elo-row');
+    const oppLabel = el('span', 'endgame-elo-row-label', 'Opponent');
+    this.endgameEloOpponentVal = el('span', 'endgame-elo-row-value', 'Tactical (1400 Elo)');
+    oppRow.append(oppLabel, this.endgameEloOpponentVal);
+
+    const baseRow = el('div', 'endgame-elo-row');
+    const baseLabel = el('span', 'endgame-elo-row-label', 'Base Elo');
+    this.endgameEloBaseVal = el('span', 'endgame-elo-row-value', '±0 Elo');
+    baseRow.append(baseLabel, this.endgameEloBaseVal);
+
+    this.endgameEloSpeedRow = el('div', 'endgame-elo-row is-bonus');
+    const speedLabel = el('span', 'endgame-elo-row-label', 'Speed Bonus');
+    this.endgameEloSpeedVal = el('span', 'endgame-elo-row-value', '+0 Elo');
+    this.endgameEloSpeedRow.append(speedLabel, this.endgameEloSpeedVal);
+    this.endgameEloSpeedRow.hidden = true;
+
+    this.endgameEloPenaltyRow = el('div', 'endgame-elo-row is-penalty');
+    const penaltyLabel = el('span', 'endgame-elo-row-label', 'AI Assist Penalty');
+    this.endgameEloPenaltyVal = el('span', 'endgame-elo-row-value', '-0 Elo');
+    this.endgameEloPenaltyRow.append(penaltyLabel, this.endgameEloPenaltyVal);
+    this.endgameEloPenaltyRow.hidden = true;
+
+    eloRows.append(oppRow, baseRow, this.endgameEloSpeedRow, this.endgameEloPenaltyRow);
+    this.endgameEloBreakdown.append(eloBanner, eloRows);
+
+    const statsRow = el('div', 'endgame-stats');
+    const statMoves = el('div', 'endgame-stat-pill');
+    const statMovesLabel = el('span', 'endgame-stat-label', 'Moves');
+    this.endgameStatMoves = el('span', 'endgame-stat-value', '0');
+    statMoves.append(statMovesLabel, this.endgameStatMoves);
+
+    const statTime = el('div', 'endgame-stat-pill');
+    const statTimeLabel = el('span', 'endgame-stat-label', 'Time');
+    this.endgameStatTime = el('span', 'endgame-stat-value', '00:00');
+    statTime.append(statTimeLabel, this.endgameStatTime);
+
+    const statCaptures = el('div', 'endgame-stat-pill');
+    const statCapturesLabel = el('span', 'endgame-stat-label', 'Captures');
+    this.endgameStatCaptures = el('span', 'endgame-stat-value', '0');
+    statCaptures.append(statCapturesLabel, this.endgameStatCaptures);
+
+    const statDiff = el('div', 'endgame-stat-pill');
+    const statDiffLabel = el('span', 'endgame-stat-label', 'AI Tier');
+    this.endgameStatDiff = el('span', 'endgame-stat-value', 'Tactical');
+    statDiff.append(statDiffLabel, this.endgameStatDiff);
+
+    statsRow.append(statMoves, statTime, statCaptures, statDiff);
+
+    const endgameActions = el('div', 'endgame-actions');
+    this.endgameNewBtn = el('button', 'endgame-btn endgame-btn-primary', 'New Match');
+    this.endgameNewBtn.type = 'button';
+    this.endgameNewBtn.dataset.testid = 'endgame-new-game';
+    this.endgameNewBtn.addEventListener('click', () => this.handlers.onNewGame());
+
+    const endgameSwitchBtn = el(
+      'button',
+      'endgame-btn endgame-btn-accent',
+      'Switch Sides & Rematch',
+    );
+    endgameSwitchBtn.type = 'button';
+    endgameSwitchBtn.dataset.testid = 'endgame-switch-rematch';
+    endgameSwitchBtn.addEventListener('click', () =>
+      this.handlers.onSwitchSidesRematch(),
+    );
+
+    const endgameInspectBtn = el('button', 'endgame-btn', 'Inspect Board');
+    endgameInspectBtn.type = 'button';
+    endgameInspectBtn.dataset.testid = 'endgame-inspect';
+    endgameInspectBtn.addEventListener('click', () =>
+      this.handlers.onDismissEndgame(),
+    );
+
+    const endgameLobbyBtn = el('button', 'endgame-btn', 'Lobby');
+    endgameLobbyBtn.type = 'button';
+    endgameLobbyBtn.dataset.testid = 'endgame-lobby';
+    endgameLobbyBtn.addEventListener('click', () => this.handlers.onOpenLobby());
+
+    endgameActions.append(
+      this.endgameNewBtn,
+      endgameSwitchBtn,
+      endgameInspectBtn,
+      endgameLobbyBtn,
+    );
+
+    this.endgameCard.append(
+      endgameEyebrow,
+      this.endgameTitle,
+      this.endgameSubtitle,
+      this.endgameEloBreakdown,
+      statsRow,
+      endgameActions,
+    );
+    this.endgameOverlay.append(this.endgameCard);
+    rootOverlayHost.append(this.endgameOverlay);
+
+    // 9. Themed Loading & Lobby Overlay
+    this.lobbyOverlay = el('div', 'lobby-overlay');
+    this.lobbyOverlay.dataset.testid = 'lobby-overlay';
+    this.lobbyOverlay.setAttribute('role', 'dialog');
+    this.lobbyOverlay.setAttribute('aria-modal', 'true');
+    this.lobbyOverlay.setAttribute('aria-labelledby', 'lobby-title');
+
+    const lobbyCard = el('div', 'lobby-card');
+
+    const lobbyHeader = el('div', 'lobby-header');
+    const lobbyEyebrow = el('div', 'lobby-eyebrow', 'SPLIT CATHEDRAL ARENA');
+    const lobbyTitle = el('h1', 'lobby-title', 'CHESS 3D');
+    lobbyTitle.id = 'lobby-title';
+    const lobbyTagline = el(
+      'p',
+      'lobby-tagline',
+      'Human Artisanal · White  vs  Human×AI Symbiote · Black',
+    );
+    lobbyHeader.append(lobbyEyebrow, lobbyTitle, lobbyTagline);
+
+    // Loading progress inside Lobby card
+    this.lobbyLoadingSection = el('div', 'lobby-loading');
+    this.lobbyLoadingSection.dataset.testid = 'game-loading';
     this.loadingLabel = el('div', 'game-loading-label', 'Loading 3D Pieces 0 / 12...');
     const progressTrack = el('div', 'game-loading-track');
     this.loadingBarFill = el('div', 'game-loading-fill');
     progressTrack.append(this.loadingBarFill);
     this.loadingError = el('div', 'game-loading-error');
     this.loadingError.hidden = true;
-
-    loadingCard.append(
-      loadingTitle,
+    this.lobbyLoadingSection.append(
       this.loadingLabel,
       progressTrack,
       this.loadingError,
     );
-    this.loadingOverlay.append(loadingCard);
-    rootOverlayHost.append(this.loadingOverlay);
+
+    // Lobby Career Elo Strip
+    const lobbyEloStrip = el('div', 'lobby-elo-strip');
+    lobbyEloStrip.dataset.testid = 'lobby-elo-strip';
+
+    const eloCurrentItem = el('div', 'lobby-elo-stat');
+    eloCurrentItem.append(el('span', 'lobby-elo-label', 'Current Elo'));
+    this.lobbyEloValue = el('span', 'lobby-elo-value is-accent', '1000');
+    eloCurrentItem.append(this.lobbyEloValue);
+
+    const eloPeakItem = el('div', 'lobby-elo-stat');
+    eloPeakItem.append(el('span', 'lobby-elo-label', 'Peak Elo'));
+    this.lobbyPeakValue = el('span', 'lobby-elo-value', '1000');
+    eloPeakItem.append(this.lobbyPeakValue);
+
+    const eloRecordItem = el('div', 'lobby-elo-stat');
+    eloRecordItem.append(el('span', 'lobby-elo-label', 'W / D / L'));
+    this.lobbyRecordValue = el('span', 'lobby-elo-value', '0 / 0 / 0');
+    eloRecordItem.append(this.lobbyRecordValue);
+
+    const eloStreakItem = el('div', 'lobby-elo-stat');
+    eloStreakItem.append(el('span', 'lobby-elo-label', 'Streak'));
+    this.lobbyStreakValue = el('span', 'lobby-elo-value', '0');
+    eloStreakItem.append(this.lobbyStreakValue);
+
+    this.lobbyResetEloBtn = el('button', 'lobby-reset-elo-btn', 'Reset Elo');
+    this.lobbyResetEloBtn.type = 'button';
+    this.lobbyResetEloBtn.dataset.testid = 'lobby-reset-elo';
+    this.lobbyResetEloBtn.setAttribute('aria-pressed', 'false');
+    this.lobbyResetEloBtn.title = 'Click twice to reset career Elo stats';
+    this.lobbyResetEloBtn.addEventListener('click', () => {
+      if (!this.resetEloArmed) {
+        this.armResetElo();
+      } else {
+        this.disarmResetElo();
+        this.handlers.onResetElo();
+      }
+    });
+
+    lobbyEloStrip.append(
+      eloCurrentItem,
+      eloPeakItem,
+      eloRecordItem,
+      eloStreakItem,
+      this.lobbyResetEloBtn,
+    );
+
+    // Faction selector
+    const factionSection = el('div', 'lobby-section');
+    const factionLabel = el('div', 'lobby-section-label', 'Choose Faction');
+    const factionGrid = el('div', 'lobby-faction-grid');
+
+    this.lobbySideWhiteBtn = el('button', 'lobby-faction-card is-white is-active');
+    this.lobbySideWhiteBtn.type = 'button';
+    this.lobbySideWhiteBtn.dataset.testid = 'lobby-side-white';
+    this.lobbySideWhiteBtn.setAttribute('aria-pressed', 'true');
+    const whiteGlyph = el('span', 'lobby-faction-glyph', '♔');
+    whiteGlyph.setAttribute('aria-hidden', 'true');
+    const whiteTextWrap = el('span', 'lobby-faction-copy');
+    const whiteName = el('span', 'lobby-faction-name', 'Human · White');
+    const whiteDesc = el('span', 'lobby-faction-desc', 'Warm Amber · Marble & Gold');
+    whiteTextWrap.append(whiteName, whiteDesc);
+    this.lobbySideWhiteBtn.append(whiteGlyph, whiteTextWrap);
+    this.lobbySideWhiteBtn.addEventListener('click', () => {
+      this.handlers.onTogglePlayerColor('w');
+    });
+
+    this.lobbySideBlackBtn = el('button', 'lobby-faction-card is-black');
+    this.lobbySideBlackBtn.type = 'button';
+    this.lobbySideBlackBtn.dataset.testid = 'lobby-side-black';
+    this.lobbySideBlackBtn.setAttribute('aria-pressed', 'false');
+    const blackGlyph = el('span', 'lobby-faction-glyph', '♚');
+    blackGlyph.setAttribute('aria-hidden', 'true');
+    const blackTextWrap = el('span', 'lobby-faction-copy');
+    const blackName = el('span', 'lobby-faction-name', 'Symbiote · Black');
+    const blackDesc = el('span', 'lobby-faction-desc', 'Electric Cyan · Obsidian & Glow');
+    blackTextWrap.append(blackName, blackDesc);
+    this.lobbySideBlackBtn.append(blackGlyph, blackTextWrap);
+    this.lobbySideBlackBtn.addEventListener('click', () => {
+      this.handlers.onTogglePlayerColor('b');
+    });
+
+    factionGrid.append(this.lobbySideWhiteBtn, this.lobbySideBlackBtn);
+    factionSection.append(factionLabel, factionGrid);
+
+    // 7-Tier AI Difficulty Selector
+    const diffSection = el('div', 'lobby-section');
+    const diffLabel = el('div', 'lobby-section-label', 'AI Difficulty');
+    const diffPills = el('div', 'lobby-diff-grid');
+    for (const item of AI_DIFFICULTY_LIST) {
+      const btn = el('button', 'lobby-pill lobby-diff-pill');
+      btn.type = 'button';
+      btn.dataset.testid = `lobby-diff-${item.id}`;
+      btn.setAttribute('aria-pressed', String(item.id === 'tactical'));
+      if (item.id === 'tactical') btn.classList.add('is-active');
+      const tierName = el('span', 'lobby-diff-name', item.label);
+      const tierElo = el('span', 'lobby-diff-elo', item.shortTag);
+      btn.append(tierName, tierElo);
+      btn.addEventListener('click', () => {
+        this.handlers.onChangeDifficulty(item.id);
+      });
+      this.lobbyDiffButtons.set(item.id, btn);
+      diffPills.append(btn);
+    }
+    diffSection.append(diffLabel, diffPills);
+
+    // Visual Quality Row
+    const qualitySection = el('div', 'lobby-quality-row');
+    const qualityLabel = el('div', 'lobby-section-label', 'Visual Quality');
+    this.lobbyQualityBtn = el('button', 'lobby-pill lobby-quality-btn is-active', 'High');
+    this.lobbyQualityBtn.type = 'button';
+    this.lobbyQualityBtn.dataset.testid = 'lobby-quality';
+    this.lobbyQualityBtn.setAttribute('aria-pressed', 'true');
+    this.lobbyQualityBtn.addEventListener('click', () => {
+      const next: VisualQuality = this.currentQuality === 'high' ? 'balanced' : 'high';
+      this.handlers.onToggleQuality(next);
+    });
+    qualitySection.append(qualityLabel, this.lobbyQualityBtn);
+
+    // Lobby CTAs
+    const lobbyActions = el('div', 'lobby-actions');
+    this.lobbyEnterBtn = el('button', 'lobby-cta lobby-cta-primary', 'Enter Arena');
+    this.lobbyEnterBtn.type = 'button';
+    this.lobbyEnterBtn.dataset.testid = 'lobby-enter';
+    this.lobbyEnterBtn.disabled = true;
+    this.lobbyEnterBtn.addEventListener('click', () => {
+      this.disarmResetElo();
+      this.handlers.onEnterArena({
+        playerColor: this.currentPlayerColor,
+        difficulty: this.currentDifficulty,
+        quality: this.currentQuality,
+        startFresh: false,
+      });
+    });
+
+    this.lobbyNewMatchBtn = el('button', 'lobby-cta lobby-cta-secondary', 'New Match');
+    this.lobbyNewMatchBtn.type = 'button';
+    this.lobbyNewMatchBtn.dataset.testid = 'lobby-new-match';
+    this.lobbyNewMatchBtn.hidden = true;
+    this.lobbyNewMatchBtn.addEventListener('click', () => {
+      this.disarmResetElo();
+      this.handlers.onEnterArena({
+        playerColor: this.currentPlayerColor,
+        difficulty: this.currentDifficulty,
+        quality: this.currentQuality,
+        startFresh: true,
+      });
+    });
+
+    this.lobbyInspectorBtn = el('button', 'lobby-cta lobby-cta-ghost', 'Rig Inspector');
+    this.lobbyInspectorBtn.type = 'button';
+    this.lobbyInspectorBtn.dataset.testid = 'lobby-inspector';
+    this.lobbyInspectorBtn.addEventListener('click', () => {
+      this.disarmResetElo();
+      this.handlers.onSwitchToInspector();
+    });
+
+    lobbyActions.append(
+      this.lobbyEnterBtn,
+      this.lobbyNewMatchBtn,
+      this.lobbyInspectorBtn,
+    );
+
+    lobbyCard.append(
+      lobbyHeader,
+      this.lobbyLoadingSection,
+      lobbyEloStrip,
+      factionSection,
+      diffSection,
+      qualitySection,
+      lobbyActions,
+    );
+    this.lobbyOverlay.append(lobbyCard);
+    rootOverlayHost.append(this.lobbyOverlay);
 
     window.addEventListener('keydown', this.handleKeyDown);
   }
@@ -352,7 +907,20 @@ export class GameUI {
 
   public syncState(state: GameUIState): void {
     this.currentPlayerColor = state.playerColor;
+    this.currentDifficulty = state.difficulty;
     this.currentQuality = state.quality;
+    this.currentInLobby = state.inLobby;
+    this.currentShowEndgameOverlay = state.showEndgameOverlay;
+
+    const hideArenaHud = state.inLobby;
+    this.hudRoot.classList.toggle('is-hud-hidden', hideArenaHud);
+    this.hudRoot.setAttribute('aria-hidden', String(hideArenaHud));
+    this.topbar.classList.toggle('is-hud-hidden', hideArenaHud);
+    this.topbar.setAttribute('aria-hidden', String(hideArenaHud));
+    this.statusPill.classList.toggle('is-hud-hidden', hideArenaHud);
+    this.telemetryStrip.classList.toggle('is-hud-hidden', hideArenaHud);
+    this.capturedTray.classList.toggle('is-hud-hidden', hideArenaHud);
+    this.cameraBar.classList.toggle('is-hud-hidden', hideArenaHud);
 
     // 1. Topbar controls
     const isWhite = state.playerColor === 'w';
@@ -368,7 +936,28 @@ export class GameUI {
 
     this.aiMoveBtn.disabled = state.isBusy || state.status.isGameOver;
     this.undoBtn.disabled = !state.canUndo;
+
+    const resignDisabled =
+      state.status.isGameOver ||
+      state.status.moveCount === 0 ||
+      state.isLoading ||
+      state.inLobby;
+    this.resignBtn.disabled = resignDisabled;
+    if (resignDisabled) {
+      this.disarmResign();
+    }
+
     this.newGameBtn.disabled = state.isLoading;
+
+    // Mute toggle
+    this.muteBtn.classList.toggle('is-muted', state.isMuted);
+    this.muteBtn.setAttribute('aria-pressed', String(state.isMuted));
+    this.muteBtn.setAttribute(
+      'aria-label',
+      state.isMuted ? 'Unmute audio (M)' : 'Mute audio (M)',
+    );
+    this.muteIcon.textContent = state.isMuted ? '🔇' : '🔊';
+    this.muteLabel.textContent = state.isMuted ? 'Muted' : 'Sound';
 
     // 2. Floating turn / status pill
     const { status } = state;
@@ -380,7 +969,14 @@ export class GameUI {
       this.checkBadge.hidden = true;
       this.playAgainBtn.hidden = false;
 
-      if (status.isCheckmate) {
+      if (status.isResigned) {
+        const winnerLabel = status.winner === 'w' ? 'White' : 'Black';
+        this.statusDot.className =
+          status.winner === 'w'
+            ? 'turn-dot turn-dot-white'
+            : 'turn-dot turn-dot-black';
+        this.statusText.textContent = `RESIGNED · ${winnerLabel} Wins!`;
+      } else if (status.isCheckmate) {
         const winnerLabel = status.winner === 'w' ? 'White' : 'Black';
         this.statusDot.className =
           status.winner === 'w'
@@ -417,7 +1013,35 @@ export class GameUI {
       }
     }
 
-    // 3. Camera bar & quality & FPS
+    // 2b. Live Elo, Match Timer & Max-Gain Assist Badge
+    this.hudEloBadge.textContent = `${state.eloLedger.currentElo} Elo`;
+    this.hudTimerBadge.textContent = formatMatchTime(state.matchElapsedSeconds);
+
+    const { cappedMaxWinElo, gainCapPct } = state.maxWinPreview;
+    const capParts: string[] = [];
+    if (state.matchSideSwitched) {
+      capParts.push('0% · side switched');
+    } else {
+      capParts.push(`${gainCapPct}%`);
+      const assistText = formatAssistSummary(state.aiHintsUsed, state.undosUsed);
+      if (assistText) {
+        capParts.push(assistText);
+      }
+    }
+    if (
+      state.status.moveCount > 0 &&
+      state.ratedDifficulty !== state.difficulty
+    ) {
+      capParts.push(`rated ${AI_DIFFICULTY_INFO[state.ratedDifficulty].label}`);
+    }
+    this.hudMaxGainBadge.textContent = `Win: +${cappedMaxWinElo} Elo (${capParts.join(' · ')})`;
+    this.hudMaxGainBadge.classList.toggle('is-warn', gainCapPct > 0 && gainCapPct < 100);
+    this.hudMaxGainBadge.classList.toggle('is-zero', gainCapPct === 0);
+
+    // 3. Captured Pieces & Material Tray + Recent Moves
+    this.syncCapturedTray(state.capturedSummary, state.recentMoves);
+
+    // 4. Camera bar & quality & FPS
     for (const [preset, btn] of this.cameraButtons) {
       const active = preset === state.cameraPreset;
       btn.classList.toggle('is-active', active);
@@ -433,8 +1057,8 @@ export class GameUI {
 
     this.fpsBadge.textContent = state.fps > 0 ? `${state.fps} FPS` : '-- FPS';
 
-    // 3b. Hovered piece badge
-    if (state.hoveredPiece) {
+    // 5. Hovered piece badge
+    if (state.hoveredPiece && !state.inLobby && !state.showEndgameOverlay) {
       const sideLabel = state.hoveredPiece.color === 'w' ? 'White' : 'Black';
       const pieceLabel = PIECE_KIND_LABELS[state.hoveredPiece.type];
       this.hoverPieceBadge.dataset.color = state.hoveredPiece.color;
@@ -448,49 +1072,287 @@ export class GameUI {
       this.hoverPieceBadge.hidden = true;
     }
 
-    // 4. Close promotion modal if state cleared externally (e.g. Undo / New Game)
-    if (!state.pendingPromotion && !this.promotionModal.hidden) {
+    // 6. Close promotion modal if state cleared externally (e.g. Undo / New Game / Lobby)
+    if ((!state.pendingPromotion || state.inLobby) && !this.promotionModal.hidden) {
       this.finishPromotion(null);
     }
 
-    // 5. Loading progress overlay
+    // 7. Themed Loading & Lobby Overlay
+    this.syncLobbyOverlay(state);
+
+    // 8. Dramatic "Sanctum Judgment" End-Game Overlay
+    this.syncEndgameOverlay(state);
+  }
+
+  public destroy(): void {
+    window.removeEventListener('keydown', this.handleKeyDown);
+    this.disarmResign();
+    this.disarmResetElo();
+    this.finishPromotion(null);
+  }
+
+  private armResign(): void {
+    this.resignArmed = true;
+    this.resignBtn.textContent = 'Confirm Resign?';
+    this.resignBtn.classList.add('btn-danger-armed');
+    this.resignBtn.setAttribute('aria-pressed', 'true');
+    if (this.resignArmTimer !== null) {
+      window.clearTimeout(this.resignArmTimer);
+    }
+    this.resignArmTimer = window.setTimeout(() => {
+      this.resignArmTimer = null;
+      this.disarmResign();
+    }, CONFIRM_DISARM_MS);
+  }
+
+  private disarmResign(): void {
+    if (this.resignArmTimer !== null) {
+      window.clearTimeout(this.resignArmTimer);
+      this.resignArmTimer = null;
+    }
+    if (this.resignArmed) {
+      this.resignArmed = false;
+      this.resignBtn.textContent = 'Resign';
+      this.resignBtn.classList.remove('btn-danger-armed');
+      this.resignBtn.setAttribute('aria-pressed', 'false');
+    }
+  }
+
+  private armResetElo(): void {
+    this.resetEloArmed = true;
+    this.lobbyResetEloBtn.textContent = 'Confirm Reset?';
+    this.lobbyResetEloBtn.classList.add('btn-danger-armed');
+    this.lobbyResetEloBtn.setAttribute('aria-pressed', 'true');
+    if (this.resetEloArmTimer !== null) {
+      window.clearTimeout(this.resetEloArmTimer);
+    }
+    this.resetEloArmTimer = window.setTimeout(() => {
+      this.resetEloArmTimer = null;
+      this.disarmResetElo();
+    }, CONFIRM_DISARM_MS);
+  }
+
+  private disarmResetElo(): void {
+    if (this.resetEloArmTimer !== null) {
+      window.clearTimeout(this.resetEloArmTimer);
+      this.resetEloArmTimer = null;
+    }
+    if (this.resetEloArmed) {
+      this.resetEloArmed = false;
+      this.lobbyResetEloBtn.textContent = 'Reset Elo';
+      this.lobbyResetEloBtn.classList.remove('btn-danger-armed');
+      this.lobbyResetEloBtn.setAttribute('aria-pressed', 'false');
+    }
+  }
+
+  private syncCapturedTray(
+    summary: CapturedSummary,
+    recentMoves: readonly string[],
+  ): void {
+    if (summary.capturedByWhite.length > 0) {
+      this.capturedWhitePieces.textContent = summary.capturedByWhite
+        .map((kind) => PIECE_UNICODE_BLACK[kind])
+        .join('');
+      this.capturedWhitePieces.classList.remove('is-empty');
+    } else {
+      this.capturedWhitePieces.textContent = '—';
+      this.capturedWhitePieces.classList.add('is-empty');
+    }
+
+    if (summary.capturedByBlack.length > 0) {
+      this.capturedBlackPieces.textContent = summary.capturedByBlack
+        .map((kind) => PIECE_UNICODE_WHITE[kind])
+        .join('');
+      this.capturedBlackPieces.classList.remove('is-empty');
+    } else {
+      this.capturedBlackPieces.textContent = '—';
+      this.capturedBlackPieces.classList.add('is-empty');
+    }
+
+    if (summary.advantage > 0) {
+      this.advWhiteBadge.textContent = `+${summary.advantage}`;
+      this.advWhiteBadge.hidden = false;
+      this.advBlackBadge.hidden = true;
+    } else if (summary.advantage < 0) {
+      this.advBlackBadge.textContent = `+${Math.abs(summary.advantage)}`;
+      this.advBlackBadge.hidden = false;
+      this.advWhiteBadge.hidden = true;
+    } else {
+      this.advWhiteBadge.hidden = true;
+      this.advBlackBadge.hidden = true;
+    }
+
+    const lastSix = recentMoves.slice(-6);
+    if (lastSix.length > 0) {
+      this.recentMovesWrap.hidden = false;
+      this.recentMovesList.replaceChildren();
+      for (const moveText of lastSix) {
+        const pill = el('span', 'move-pill', moveText);
+        this.recentMovesList.append(pill);
+      }
+    } else {
+      this.recentMovesWrap.hidden = true;
+      this.recentMovesList.replaceChildren();
+    }
+  }
+
+  private syncLobbyOverlay(state: GameUIState): void {
+    this.lobbyOverlay.hidden = !state.inLobby;
+    if (!state.inLobby) {
+      this.disarmResetElo();
+    }
+
+    const { eloLedger } = state;
+    this.lobbyEloValue.textContent = String(eloLedger.currentElo);
+    this.lobbyPeakValue.textContent = String(eloLedger.peakElo);
+    this.lobbyRecordValue.textContent = `${eloLedger.wins} / ${eloLedger.draws} / ${eloLedger.losses}`;
+    this.lobbyStreakValue.textContent = String(eloLedger.winStreak);
+    this.lobbyStreakValue.title = `Best win streak: ${eloLedger.bestStreak}`;
+
+    const isWhite = state.playerColor === 'w';
+    this.lobbySideWhiteBtn.classList.toggle('is-active', isWhite);
+    this.lobbySideWhiteBtn.setAttribute('aria-pressed', String(isWhite));
+    this.lobbySideBlackBtn.classList.toggle('is-active', !isWhite);
+    this.lobbySideBlackBtn.setAttribute('aria-pressed', String(!isWhite));
+
+    for (const [diff, btn] of this.lobbyDiffButtons) {
+      const active = diff === state.difficulty;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+
+    const isHighQuality = state.quality === 'high';
+    this.lobbyQualityBtn.textContent = isHighQuality ? 'High' : 'Balanced';
+    this.lobbyQualityBtn.classList.toggle('is-active', isHighQuality);
+    this.lobbyQualityBtn.setAttribute('aria-pressed', String(isHighQuality));
+
     if (state.loadError) {
-      this.cancelLoadingFadeTimer();
-      this.loadingOverlay.hidden = false;
-      this.loadingOverlay.classList.remove('is-fading');
+      this.lobbyLoadingSection.hidden = false;
       this.loadingLabel.textContent = 'Asset Loading Failed';
       this.loadingError.textContent = state.loadError;
       this.loadingError.hidden = false;
     } else if (state.isLoading) {
-      this.cancelLoadingFadeTimer();
-      this.loadingOverlay.hidden = false;
-      this.loadingOverlay.classList.remove('is-fading');
+      this.lobbyLoadingSection.hidden = false;
       this.loadingError.hidden = true;
       const loaded = state.loadProgress?.loaded ?? 0;
       const total = state.loadProgress?.total ?? 12;
       const pct = total > 0 ? Math.round((loaded / total) * 100) : 0;
       this.loadingLabel.textContent = `Loading 3D Pieces ${loaded} / ${total}...`;
       this.loadingBarFill.style.width = `${pct}%`;
-    } else if (!this.loadingOverlay.hidden && !this.loadingOverlay.classList.contains('is-fading')) {
+    } else {
       this.loadingBarFill.style.width = '100%';
-      this.loadingOverlay.classList.add('is-fading');
-      this.loadingFadeTimer = window.setTimeout(() => {
-        this.loadingOverlay.hidden = true;
-        this.loadingFadeTimer = null;
-      }, 320);
+      this.loadingError.hidden = true;
+      this.lobbyLoadingSection.hidden = true;
+    }
+
+    const canResume = state.hasEnteredArenaOnce && state.status.moveCount > 0;
+    this.lobbyEnterBtn.textContent = canResume ? 'Resume Match' : 'Enter Arena';
+    this.lobbyEnterBtn.disabled = state.isLoading || Boolean(state.loadError);
+
+    this.lobbyNewMatchBtn.hidden = !canResume;
+    this.lobbyNewMatchBtn.disabled = state.isLoading || Boolean(state.loadError);
+  }
+
+  private syncEndgameOverlay(state: GameUIState): void {
+    const wasHidden = this.endgameOverlay.hidden;
+    const visible = state.showEndgameOverlay && !state.inLobby;
+    this.endgameOverlay.hidden = !visible;
+    if (!visible) return;
+
+    const { status, capturedSummary, lastMatchElo } = state;
+    if (status.isResigned) {
+      this.endgameCard.dataset.outcome =
+        status.winner === 'w' ? 'white' : 'black';
+      this.endgameTitle.textContent = 'RESIGNATION';
+      this.endgameSubtitle.textContent =
+        status.resignedBy === 'w'
+          ? 'Human Resigned · Symbiote Prevails'
+          : 'Symbiote Resigned · Human Prevails';
+    } else if (status.isCheckmate && status.winner) {
+      this.endgameCard.dataset.outcome =
+        status.winner === 'w' ? 'white' : 'black';
+      this.endgameTitle.textContent = 'CHECKMATE';
+      this.endgameSubtitle.textContent =
+        status.winner === 'w'
+          ? 'The Old · Human Prevails'
+          : 'The Modern · Symbiote Prevails';
+    } else if (status.isStalemate) {
+      this.endgameCard.dataset.outcome = 'draw';
+      this.endgameTitle.textContent = 'STALEMATE';
+      this.endgameSubtitle.textContent = 'Balance Restored · Draw';
+    } else {
+      this.endgameCard.dataset.outcome = 'draw';
+      this.endgameTitle.textContent = 'DRAW';
+      this.endgameSubtitle.textContent = 'Balance Restored · Draw';
+    }
+
+    this.syncEndgameEloBreakdown(lastMatchElo, state.matchSideSwitched);
+
+    const fullMoves = Math.ceil(status.moveCount / 2);
+    const displaySeconds = lastMatchElo
+      ? lastMatchElo.elapsedSeconds
+      : state.matchElapsedSeconds;
+    const ratedDiff = lastMatchElo
+      ? lastMatchElo.difficulty
+      : state.ratedDifficulty;
+
+    this.endgameStatMoves.textContent = String(fullMoves);
+    this.endgameStatTime.textContent = formatMatchTime(displaySeconds);
+    this.endgameStatCaptures.textContent = String(capturedSummary.totalCaptures);
+    this.endgameStatDiff.textContent = AI_DIFFICULTY_INFO[ratedDiff].label;
+
+    if (wasHidden) {
+      this.endgameNewBtn.focus();
     }
   }
 
-  public destroy(): void {
-    window.removeEventListener('keydown', this.handleKeyDown);
-    this.cancelLoadingFadeTimer();
-    this.finishPromotion(null);
-  }
+  private syncEndgameEloBreakdown(
+    breakdown: MatchEloBreakdown | null,
+    matchSideSwitched: boolean,
+  ): void {
+    if (!breakdown) {
+      this.endgameEloBreakdown.hidden = true;
+      return;
+    }
 
-  private cancelLoadingFadeTimer(): void {
-    if (this.loadingFadeTimer !== null) {
-      window.clearTimeout(this.loadingFadeTimer);
-      this.loadingFadeTimer = null;
+    this.endgameEloBreakdown.hidden = false;
+    this.endgameEloTransition.textContent = `${breakdown.eloBefore} → ${breakdown.eloAfter}`;
+
+    this.endgameEloDeltaBadge.textContent = formatSignedElo(breakdown.appliedDelta);
+    this.endgameEloDeltaBadge.classList.toggle('is-positive', breakdown.appliedDelta > 0);
+    this.endgameEloDeltaBadge.classList.toggle('is-negative', breakdown.appliedDelta < 0);
+    this.endgameEloDeltaBadge.classList.toggle('is-neutral', breakdown.appliedDelta === 0);
+
+    this.endgameNewPeakBadge.hidden = !breakdown.isNewPeak;
+
+    const oppInfo = AI_DIFFICULTY_INFO[breakdown.difficulty];
+    this.endgameEloOpponentVal.textContent = `${oppInfo.label} (${breakdown.opponentElo} Elo)`;
+    this.endgameEloBaseVal.textContent = formatSignedElo(breakdown.baseEloDelta);
+
+    if (breakdown.outcome === 'win') {
+      this.endgameEloSpeedRow.hidden = false;
+      this.endgameEloSpeedVal.textContent = `+${breakdown.speedBonusElo} Elo (+${breakdown.moveBonusPct}% moves · +${breakdown.timeBonusPct}% time)`;
+    } else {
+      this.endgameEloSpeedRow.hidden = true;
+    }
+
+    if (breakdown.assistPenaltyElo > 0) {
+      this.endgameEloPenaltyRow.hidden = false;
+      const details: string[] = [];
+      if (matchSideSwitched) {
+        details.push('side switched');
+      }
+      const assistDetail = formatAssistSummary(
+        breakdown.aiHintsUsed,
+        breakdown.undosUsed,
+      );
+      if (assistDetail) {
+        details.push(assistDetail);
+      }
+      const detailSuffix = details.length > 0 ? ` · ${details.join(' · ')}` : '';
+      this.endgameEloPenaltyVal.textContent = `-${breakdown.assistPenaltyElo} Elo (Max ${breakdown.gainCapPct}%${detailSuffix})`;
+    } else {
+      this.endgameEloPenaltyRow.hidden = true;
     }
   }
 
@@ -504,9 +1366,39 @@ export class GameUI {
   }
 
   private handleKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape' && !this.promotionModal.hidden) {
+    if (event.key === 'Escape') {
+      if (this.resignArmed) {
+        this.disarmResign();
+      }
+      if (this.resetEloArmed) {
+        this.disarmResetElo();
+      }
+      if (!this.promotionModal.hidden) {
+        event.preventDefault();
+        this.finishPromotion(null);
+      } else if (this.currentShowEndgameOverlay && !this.currentInLobby) {
+        event.preventDefault();
+        this.handlers.onDismissEndgame();
+      }
+      return;
+    }
+
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+    const target = event.target as HTMLElement | null;
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (
+      (target && (INTERACTIVE_TAGS.has(target.tagName) || target.isContentEditable)) ||
+      (activeEl &&
+        (INTERACTIVE_TAGS.has(activeEl.tagName) || activeEl.isContentEditable))
+    ) {
+      return;
+    }
+
+    if (event.key.toLowerCase() === 'm') {
+      if (event.repeat) return;
       event.preventDefault();
-      this.finishPromotion(null);
+      this.handlers.onToggleMute();
     }
   };
 }

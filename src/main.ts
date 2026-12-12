@@ -1,4 +1,5 @@
 import './styles.css';
+import { resolveAssetUrl } from './utils/assetUrl';
 import { ChessGameApp } from './game/ChessGameApp';
 import { GameUI } from './game/gameUi';
 import { InspectorApp } from './inspector/InspectorApp';
@@ -13,7 +14,7 @@ import type {
 
 type AppMode = 'arena' | 'inspector';
 
-const MANIFEST_URL = '/assets/models/manifest.json';
+const MANIFEST_URL = resolveAssetUrl('assets/models/manifest.json');
 
 function isValidManifest(data: unknown): data is AssetManifest {
   if (!data || typeof data !== 'object') return false;
@@ -133,13 +134,20 @@ function mountArena(
 
   ui = new GameUI(shell, {
     onSwitchToInspector: () => onSwitchMode('inspector'),
+    onOpenLobby: () => app.openLobby(),
+    onEnterArena: (config) => app.enterArena(config),
     onTogglePlayerColor: (nextColor) => app.setPlayerColor(nextColor),
     onChangeDifficulty: (difficulty) => app.setDifficulty(difficulty),
     onTriggerAIMove: () => app.triggerAIMoveNow(),
     onUndo: () => app.undoMove(),
+    onResign: () => app.resignMatch(),
     onNewGame: () => app.newGame(),
+    onResetElo: () => app.resetEloStats(),
     onSelectCamera: (preset) => app.setCameraPreset(preset),
     onToggleQuality: (quality) => app.setQuality(quality),
+    onToggleMute: () => app.toggleMute(),
+    onDismissEndgame: () => app.dismissEndgameOverlay(),
+    onSwitchSidesRematch: () => app.switchSidesAndRematch(),
   });
 
   ui.syncState(app.getState());

@@ -51,6 +51,7 @@ export class ChessGame {
   private readonly piecesBySquare = new Map<SquareName, BoardPiece>();
   private readonly history: MoveRecord[] = [];
   private readonly undoStack: UndoEntry[] = [];
+  private resignedBy: ChessColor | null = null;
 
   constructor(fen?: string) {
     this.reset(fen);
@@ -66,6 +67,7 @@ export class ChessGame {
     this.piecesBySquare.clear();
     this.history.length = 0;
     this.undoStack.length = 0;
+    this.resignedBy = null;
 
     const board = this.chess.board();
     for (const rankRow of board) {
@@ -103,6 +105,9 @@ export class ChessGame {
   }
 
   public getLegalMovesFrom(square: SquareName): LegalMove[] {
+    if (this.resignedBy !== null) {
+      return [];
+    }
     const verboseMoves = this.chess.moves({ square, verbose: true });
     return verboseMoves.map((m) => ({
       from: m.from as SquareName,
@@ -119,6 +124,9 @@ export class ChessGame {
   }
 
   public isPromotionMove(from: SquareName, to: SquareName): boolean {
+    if (this.resignedBy !== null) {
+      return false;
+    }
     const legal = this.chess.moves({ square: from, verbose: true });
     return legal.some((m) => m.to === to && m.isPromotion());
   }
@@ -128,6 +136,10 @@ export class ChessGame {
     to: SquareName,
     promotion?: PromotionPiece,
   ): MoveResult | null {
+    if (this.resignedBy !== null) {
+      return null;
+    }
+
     const needsPromotion = this.isPromotionMove(from, to);
     const effectivePromotion: PromotionPiece | undefined = needsPromotion
       ? (promotion ?? 'q')
@@ -230,7 +242,19 @@ export class ChessGame {
     };
   }
 
+  public resign(color: ChessColor): GameStatus {
+    const current = this.getStatus();
+    if (current.isGameOver) {
+      return current;
+    }
+    this.resignedBy = color;
+    return this.getStatus();
+  }
+
   public undo(): boolean {
+    if (this.history.length === 0) {
+      return false;
+    }
     const entry = this.undoStack.pop();
     if (!entry) return false;
 
@@ -240,6 +264,7 @@ export class ChessGame {
       return false;
     }
 
+    this.resignedBy = null;
     this.history.pop();
 
     // Revert castling rook first
@@ -277,10 +302,12 @@ export class ChessGame {
     const isCheckmate = this.chess.isCheckmate();
     const isStalemate = this.chess.isStalemate();
     const isDraw = this.chess.isDraw();
-    const isGameOver = this.chess.isGameOver();
+    const isResigned = this.resignedBy !== null;
+    const resignedBy = this.resignedBy ?? undefined;
+    const isGameOver = this.chess.isGameOver() || isResigned;
 
     let drawReason: string | undefined;
-    if (isDraw) {
+    if (isDraw && !isResigned) {
       if (isStalemate) {
         drawReason = 'stalemate';
       } else if (this.chess.isThreefoldRepetition()) {
@@ -294,11 +321,15 @@ export class ChessGame {
       }
     }
 
-    const winner: ChessColor | undefined = isCheckmate
-      ? turn === 'w'
+    const winner: ChessColor | undefined = isResigned
+      ? this.resignedBy === 'w'
         ? 'b'
         : 'w'
-      : undefined;
+      : isCheckmate
+        ? turn === 'w'
+          ? 'b'
+          : 'w'
+        : undefined;
 
     return {
       turn,
@@ -307,6 +338,8 @@ export class ChessGame {
       isStalemate,
       isDraw,
       drawReason,
+      isResigned,
+      resignedBy,
       isGameOver,
       winner,
       moveCount: this.history.length,

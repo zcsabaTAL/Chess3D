@@ -58,6 +58,8 @@ export interface GameStatus {
   isStalemate: boolean;
   isDraw: boolean;
   drawReason?: string;
+  isResigned: boolean;
+  resignedBy?: ChessColor;
   isGameOver: boolean;
   winner?: ChessColor;
   moveCount: number;
@@ -74,7 +76,14 @@ export interface MoveResult {
   statusAfter: GameStatus;
 }
 
-export type AIDifficulty = 'casual' | 'tactical' | 'master';
+export type AIDifficulty =
+  | 'beginner'
+  | 'novice'
+  | 'apprentice'
+  | 'casual'
+  | 'tactical'
+  | 'master'
+  | 'grandmaster';
 
 export interface AIMoveChoice {
   from: SquareName;

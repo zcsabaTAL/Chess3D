@@ -2,7 +2,29 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Chess } from 'chess.js';
 import { ChessGame } from './ChessGame.ts';
-import { chooseBestMove } from './ChessAI.ts';
+import { DIFFICULTY_DEFAULT_BUDGET_MS, chooseBestMove } from './ChessAI.ts';
+import {
+  PIECE_MATERIAL_VALUES,
+  PIECE_UNICODE_BLACK,
+  PIECE_UNICODE_WHITE,
+  computeBoardMaterialDelta,
+  computeCapturedSummary,
+} from './material.ts';
+import {
+  AI_DIFFICULTY_INFO,
+  AI_DIFFICULTY_LIST,
+  MIN_ELO,
+  STARTING_ELO,
+  applyMatchToLedger,
+  calculateMatchElo,
+  computeGainCapFactor,
+  computeSpeedMultiplier,
+  createDefaultLedger,
+  loadEloLedger,
+  previewMaxWinGain,
+  resetEloLedger,
+  saveEloLedger,
+} from './scoring.ts';
 import type { AIDifficulty } from './types.ts';
 
 test('initializes 32 pieces with stable IDs across moves and undo', () => {
@@ -231,21 +253,61 @@ test('AI saves hanging Queen instead of letting it be captured for free', () => 
   }
 });
 
-test('AI returns a legal move across all 3 difficulties within 1500ms budget', () => {
+test('AI Master finds forced mate-in-2 cleanly with TT mate-ply scoring', () => {
+  // 1. Re8+ Rxe8 2. Rxe8# (no mate-in-1; unique forced mate-in-2)
+  const mateInTwoFen = 'r5k1/5ppp/8/8/8/8/4RPPP/4R1K1 w - - 0 1';
+  const choice = chooseBestMove(mateInTwoFen, 'master');
+  assert.ok(choice, 'Expected Master to find mate-in-2');
+  assert.equal(choice.from, 'e2');
+  assert.equal(choice.to, 'e8');
+  assert.ok(
+    choice.score >= 99_000,
+    `Expected mate score >= 99000, got ${choice.score}`,
+  );
+  assert.ok(
+    choice.elapsedMs < DIFFICULTY_DEFAULT_BUDGET_MS.master + 150,
+    `Expected Master mate-in-2 within budget, took ${choice.elapsedMs}ms`,
+  );
+
+  // Confirm forced line terminates in checkmate on move 2
+  const verify = new Chess(mateInTwoFen);
+  verify.move({ from: choice.from, to: choice.to, promotion: choice.promotion });
+  const blackReplies = verify.moves();
+  assert.deepEqual(blackReplies, ['Rxe8']);
+  verify.move('Rxe8');
+  const mateReply = chooseBestMove(verify.fen(), 'master');
+  assert.ok(mateReply);
+  verify.move({ from: mateReply.from, to: mateReply.to, promotion: mateReply.promotion });
+  assert.equal(verify.isCheckmate(), true);
+});
+
+test('AI returns a legal move across all 7 difficulties within their time budgets', () => {
   // Complex middlegame FEN
   const middlegameFen =
     'r2q1rk1/pp2bppp/2n1bn2/2pp4/3P4/2NBPN2/PP3PPP/R1BQ1RK1 b - - 0 9';
-  const difficulties: AIDifficulty[] = ['casual', 'tactical', 'master'];
+  const difficulties: AIDifficulty[] = [
+    'beginner',
+    'novice',
+    'apprentice',
+    'casual',
+    'tactical',
+    'master',
+    'grandmaster',
+  ];
 
   for (const diff of difficulties) {
+    const budgetMs = DIFFICULTY_DEFAULT_BUDGET_MS[diff];
     const t0 = performance.now();
     const choice = chooseBestMove(middlegameFen, diff);
     const wallMs = performance.now() - t0;
 
     assert.ok(choice, `Expected non-null move for ${diff}`);
+    // Relaxed 250ms ceiling for depth-1 tiers so busy CPU scheduling never flakes
+    const wallLimitMs =
+      diff === 'beginner' || diff === 'novice' ? 250 : budgetMs + 150;
     assert.ok(
-      wallMs < 1500,
-      `Expected ${diff} to finish in <1500ms, took ${Math.round(wallMs)}ms`,
+      wallMs < wallLimitMs,
+      `Expected ${diff} to finish in <${wallLimitMs}ms, took ${Math.round(wallMs)}ms`,
     );
 
     const chess = new Chess(middlegameFen);
@@ -256,4 +318,465 @@ test('AI returns a legal move across all 3 difficulties within 1500ms budget', (
     });
     assert.ok(applied, `Expected legal move for ${diff}`);
   }
+});
+
+test('computeCapturedSummary collects captures, sorts high-to-low (q, r, b, n, p), and stays consistent across undo', () => {
+  assert.equal(PIECE_MATERIAL_VALUES.q, 9);
+  assert.equal(PIECE_UNICODE_WHITE.q, '♕');
+  assert.equal(PIECE_UNICODE_BLACK.q, '♛');
+
+  // Verify two-sided captures and value tallying
+  const richGame = new ChessGame('3qk2r/2p1p3/1n2b3/8/8/2Q5/8/4K3 w - - 0 1');
+  assert.ok(richGame.makeMove('c3', 'c7')); // White captures pawn
+  assert.ok(richGame.makeMove('b6', 'd7'));
+  assert.ok(richGame.makeMove('c7', 'd7')); // White captures knight
+  assert.ok(richGame.makeMove('e6', 'd7')); // Black captures White queen
+
+  const summary = computeCapturedSummary(richGame.getHistory());
+  assert.deepEqual(summary.capturedByWhite, ['n', 'p']);
+  assert.deepEqual(summary.capturedByBlack, ['q']);
+  assert.equal(summary.whiteCapturedValue, 4);
+  assert.equal(summary.blackCapturedValue, 9);
+  assert.equal(summary.advantage, -5);
+  assert.equal(summary.totalCaptures, 3);
+
+  // Verify full q, r, b, n, p sorting when captured in non-sorted order [r, b, n, p, q]
+  const orderedGame = new ChessGame('4kq2/4p3/4n3/4b3/4r3/8/4Q3/4K3 w - - 0 1');
+  assert.ok(orderedGame.makeMove('e2', 'e4')); // captures r
+  assert.ok(orderedGame.makeMove('e8', 'd8'));
+  assert.ok(orderedGame.makeMove('e4', 'e5')); // captures b
+  assert.ok(orderedGame.makeMove('d8', 'c8'));
+  assert.ok(orderedGame.makeMove('e5', 'e6')); // captures n
+  assert.ok(orderedGame.makeMove('c8', 'd8'));
+  assert.ok(orderedGame.makeMove('e6', 'e7')); // captures p
+  assert.ok(orderedGame.makeMove('d8', 'c8'));
+  assert.ok(orderedGame.makeMove('e7', 'f8')); // captures q
+
+  const sorted = computeCapturedSummary(orderedGame.getHistory());
+  assert.deepEqual(sorted.capturedByWhite, ['q', 'r', 'b', 'n', 'p']);
+  assert.equal(sorted.whiteCapturedValue, 9 + 5 + 3 + 3 + 1);
+  assert.equal(sorted.totalCaptures, 5);
+
+  // Undo last capture (Queen) and verify summary updates immediately
+  assert.equal(orderedGame.undo(), true);
+  const afterUndo = computeCapturedSummary(orderedGame.getHistory());
+  assert.deepEqual(afterUndo.capturedByWhite, ['r', 'b', 'n', 'p']);
+  assert.equal(afterUndo.whiteCapturedValue, 5 + 3 + 3 + 1);
+  assert.equal(afterUndo.totalCaptures, 4);
+});
+
+test('computeCapturedSummary counts en passant captures and reverts cleanly on undo', () => {
+  const game = new ChessGame();
+  assert.ok(game.makeMove('e2', 'e4'));
+  assert.ok(game.makeMove('a7', 'a6'));
+  assert.ok(game.makeMove('e4', 'e5'));
+  assert.ok(game.makeMove('d7', 'd5'));
+  assert.ok(game.makeMove('e5', 'd6')); // En passant capture of Black pawn on d5
+
+  const summary = computeCapturedSummary(game.getHistory(), game.getPieces());
+  assert.deepEqual(summary.capturedByWhite, ['p']);
+  assert.deepEqual(summary.capturedByBlack, []);
+  assert.equal(summary.whiteCapturedValue, 1);
+  assert.equal(summary.blackCapturedValue, 0);
+  assert.equal(summary.advantage, 1);
+  assert.equal(summary.totalCaptures, 1);
+
+  assert.equal(game.undo(), true);
+  const afterUndo = computeCapturedSummary(game.getHistory(), game.getPieces());
+  assert.deepEqual(afterUndo.capturedByWhite, []);
+  assert.equal(afterUndo.advantage, 0);
+  assert.equal(afterUndo.totalCaptures, 0);
+});
+
+test('computeCapturedSummary reflects pawn promotion material advantage when livePieces are provided', () => {
+  // Equal material initially: each side has 1 pawn + king (delta = 0)
+  const fen = '8/4P3/8/8/8/8/p7/4K2k w - - 0 1';
+  const game = new ChessGame(fen);
+
+  assert.equal(computeBoardMaterialDelta(game.getPieces()), 0);
+
+  // Promote White pawn to Queen without any capture
+  assert.ok(game.makeMove('e7', 'e8', 'q'));
+
+  const historyOnly = computeCapturedSummary(game.getHistory());
+  assert.equal(historyOnly.totalCaptures, 0);
+  assert.equal(historyOnly.advantage, 0);
+
+  // With livePieces, White gained +8 material (Queen 9 - Pawn 1 = +8)
+  const promoAware = computeCapturedSummary(game.getHistory(), game.getPieces());
+  assert.equal(promoAware.totalCaptures, 0);
+  assert.equal(promoAware.advantage, 8);
+
+  // Undo restores material balance to 0
+  assert.equal(game.undo(), true);
+  const afterUndo = computeCapturedSummary(game.getHistory(), game.getPieces());
+  assert.equal(afterUndo.advantage, 0);
+});
+
+test('ChessGame.resign handles White and Black resignations, blocks moves, and clears on reset/undo', () => {
+  const game = new ChessGame();
+  assert.equal(game.getStatus().isResigned, false);
+  assert.equal(game.getStatus().resignedBy, undefined);
+
+  // Resign before any move (White resigns -> Black wins)
+  const wResigned = game.resign('w');
+  assert.equal(wResigned.isGameOver, true);
+  assert.equal(wResigned.isResigned, true);
+  assert.equal(wResigned.resignedBy, 'w');
+  assert.equal(wResigned.winner, 'b');
+  assert.equal(wResigned.isCheckmate, false);
+  assert.equal(wResigned.isDraw, false);
+
+  // Further moves, promotion queries, and legal move queries are blocked
+  assert.equal(game.makeMove('e2', 'e4'), null);
+  assert.deepEqual(game.getLegalMovesFrom('e2'), []);
+
+  const promoResignGame = new ChessGame('8/4P3/8/8/8/8/k7/4K3 w - - 0 1');
+  assert.equal(promoResignGame.isPromotionMove('e7', 'e8'), true);
+  promoResignGame.resign('w');
+  assert.equal(promoResignGame.isPromotionMove('e7', 'e8'), false);
+
+  // Calling resign again does not overwrite existing resignation
+  const secondResign = game.resign('b');
+  assert.equal(secondResign.resignedBy, 'w');
+  assert.equal(secondResign.winner, 'b');
+
+  // Undo on empty history returns false
+  assert.equal(game.undo(), false);
+  assert.equal(game.getStatus().isResigned, true);
+
+  // Reset clears resignation cleanly
+  game.reset();
+  assert.equal(game.getStatus().isResigned, false);
+  assert.equal(game.getStatus().isGameOver, false);
+  assert.equal(game.getStatus().resignedBy, undefined);
+
+  // Play a move then have Black resign -> White wins
+  assert.ok(game.makeMove('e2', 'e4'));
+  const bResigned = game.resign('b');
+  assert.equal(bResigned.isGameOver, true);
+  assert.equal(bResigned.isResigned, true);
+  assert.equal(bResigned.resignedBy, 'b');
+  assert.equal(bResigned.winner, 'w');
+  assert.equal(game.makeMove('e7', 'e5'), null);
+
+  // Undo clears resignation when moves exist
+  assert.equal(game.undo(), true);
+  assert.equal(game.getStatus().isResigned, false);
+  assert.equal(game.getStatus().isGameOver, false);
+  assert.ok(game.makeMove('d2', 'd4'));
+});
+
+test('Elo scoring defines strictly ascending 7-tier progression and awards much larger gain for Grandmaster than lower tiers', () => {
+  assert.equal(AI_DIFFICULTY_LIST.length, 7);
+  const expectedOrder: Array<[AIDifficulty, number]> = [
+    ['beginner', 400],
+    ['novice', 650],
+    ['apprentice', 900],
+    ['casual', 1150],
+    ['tactical', 1400],
+    ['master', 1680],
+    ['grandmaster', 1950],
+  ];
+
+  for (let i = 0; i < expectedOrder.length; i++) {
+    const [id, elo] = expectedOrder[i];
+    assert.equal(AI_DIFFICULTY_LIST[i].id, id);
+    assert.equal(AI_DIFFICULTY_INFO[id].elo, elo);
+    if (i > 0) {
+      assert.ok(
+        AI_DIFFICULTY_LIST[i].elo > AI_DIFFICULTY_LIST[i - 1].elo,
+        `Expected ${id} Elo > ${AI_DIFFICULTY_LIST[i - 1].id} Elo`,
+      );
+    }
+  }
+
+  const vsBeginner = calculateMatchElo({
+    playerElo: STARTING_ELO,
+    gamesPlayed: 0,
+    difficulty: 'beginner',
+    outcome: 'win',
+    isResigned: false,
+    fullMoves: 30,
+    elapsedSeconds: 300,
+    aiHintsUsed: 0,
+    undosUsed: 0,
+  });
+
+  const vsNovice = calculateMatchElo({
+    playerElo: STARTING_ELO,
+    gamesPlayed: 0,
+    difficulty: 'novice',
+    outcome: 'win',
+    isResigned: false,
+    fullMoves: 30,
+    elapsedSeconds: 300,
+    aiHintsUsed: 0,
+    undosUsed: 0,
+  });
+
+  const vsGrandmaster = calculateMatchElo({
+    playerElo: STARTING_ELO,
+    gamesPlayed: 0,
+    difficulty: 'grandmaster',
+    outcome: 'win',
+    isResigned: false,
+    fullMoves: 30,
+    elapsedSeconds: 300,
+    aiHintsUsed: 0,
+    undosUsed: 0,
+  });
+
+  assert.ok(vsBeginner.appliedDelta >= 1);
+  assert.ok(vsNovice.appliedDelta > vsBeginner.appliedDelta);
+  assert.ok(
+    vsGrandmaster.appliedDelta > vsNovice.appliedDelta * 4,
+    `Expected GM gain (${vsGrandmaster.appliedDelta}) >> Novice gain (${vsNovice.appliedDelta})`,
+  );
+
+  const previewBeginner = previewMaxWinGain(1000, 0, 'beginner', 0, 0);
+  const previewNovice = previewMaxWinGain(1000, 0, 'novice', 0, 0);
+  const previewGM = previewMaxWinGain(1000, 0, 'grandmaster', 0, 0);
+  assert.ok(previewNovice.cappedMaxWinElo > previewBeginner.cappedMaxWinElo);
+  assert.ok(previewGM.cappedMaxWinElo > previewNovice.cappedMaxWinElo * 4);
+  assert.equal(previewGM.gainCapPct, 100);
+});
+
+test('Elo win breakdown sums cleanly (Base + Speed - Assist Penalty === appliedDelta) even at extreme Elo gaps', () => {
+  const hintCases = [0, 1, 2, 5];
+  for (const aiHintsUsed of hintCases) {
+    const extremeGapWin = calculateMatchElo({
+      playerElo: 2000,
+      gamesPlayed: 20,
+      difficulty: 'beginner',
+      outcome: 'win',
+      isResigned: false,
+      fullMoves: 15,
+      elapsedSeconds: 90,
+      aiHintsUsed,
+      undosUsed: 0,
+    });
+    assert.ok(
+      extremeGapWin.baseEloDelta >= 1,
+      `Expected baseEloDelta >= 1 on win, got ${extremeGapWin.baseEloDelta}`,
+    );
+    assert.equal(
+      extremeGapWin.baseEloDelta +
+        extremeGapWin.speedBonusElo -
+        extremeGapWin.assistPenaltyElo,
+      extremeGapWin.appliedDelta,
+      `Breakdown mismatch for hints=${aiHintsUsed}: ${extremeGapWin.baseEloDelta} + ${extremeGapWin.speedBonusElo} - ${extremeGapWin.assistPenaltyElo} !== ${extremeGapWin.appliedDelta}`,
+    );
+  }
+
+  // Also verify standard mid-tier win with mixed hints & undos
+  const midWin = calculateMatchElo({
+    playerElo: 1000,
+    gamesPlayed: 5,
+    difficulty: 'apprentice',
+    outcome: 'win',
+    isResigned: false,
+    fullMoves: 22,
+    elapsedSeconds: 180,
+    aiHintsUsed: 1,
+    undosUsed: 1,
+  });
+  assert.equal(
+    midWin.baseEloDelta + midWin.speedBonusElo - midWin.assistPenaltyElo,
+    midWin.appliedDelta,
+  );
+});
+
+test('Elo speed bonus rewards fast checkmates strictly more than slow checkmates', () => {
+  const fastSpeed = computeSpeedMultiplier(12, 60);
+  const slowSpeed = computeSpeedMultiplier(58, 850);
+  assert.equal(fastSpeed.moveBonusPct, 20);
+  assert.equal(fastSpeed.timeBonusPct, 15);
+  assert.equal(fastSpeed.totalMultiplier, 1.35);
+  assert.ok(fastSpeed.totalMultiplier > slowSpeed.totalMultiplier);
+
+  const fastWin = calculateMatchElo({
+    playerElo: 1000,
+    gamesPlayed: 2,
+    difficulty: 'tactical',
+    outcome: 'win',
+    isResigned: false,
+    fullMoves: 12,
+    elapsedSeconds: 60,
+    aiHintsUsed: 0,
+    undosUsed: 0,
+  });
+
+  const slowWin = calculateMatchElo({
+    playerElo: 1000,
+    gamesPlayed: 2,
+    difficulty: 'tactical',
+    outcome: 'win',
+    isResigned: false,
+    fullMoves: 58,
+    elapsedSeconds: 850,
+    aiHintsUsed: 0,
+    undosUsed: 0,
+  });
+
+  assert.ok(
+    fastWin.appliedDelta > slowWin.appliedDelta,
+    `Expected fast win (${fastWin.appliedDelta}) > slow win (${slowWin.appliedDelta})`,
+  );
+  assert.ok(fastWin.speedBonusElo > slowWin.speedBonusElo);
+});
+
+test('AI-assist penalty caps win Elo gain progressively while losses and resignations still deduct Elo', () => {
+  assert.equal(computeGainCapFactor(0, 0), 1);
+  assert.equal(computeGainCapFactor(1, 0), 0.8);
+  assert.equal(computeGainCapFactor(2, 0), 0.6);
+  assert.equal(computeGainCapFactor(5, 0), 0);
+  assert.equal(computeGainCapFactor(1, 1), 0.7);
+
+  const baseInput = {
+    playerElo: 1000,
+    gamesPlayed: 0,
+    difficulty: 'tactical' as AIDifficulty,
+    outcome: 'win' as const,
+    isResigned: false,
+    fullMoves: 20,
+    elapsedSeconds: 180,
+    undosUsed: 0,
+  };
+
+  const zeroHints = calculateMatchElo({ ...baseInput, aiHintsUsed: 0 });
+  const oneHint = calculateMatchElo({ ...baseInput, aiHintsUsed: 1 });
+  const twoHints = calculateMatchElo({ ...baseInput, aiHintsUsed: 2 });
+  const fiveHints = calculateMatchElo({ ...baseInput, aiHintsUsed: 5 });
+
+  assert.equal(oneHint.gainCapPct, 80);
+  assert.equal(twoHints.gainCapPct, 60);
+  assert.equal(fiveHints.gainCapPct, 0);
+
+  assert.ok(zeroHints.appliedDelta > oneHint.appliedDelta);
+  assert.ok(oneHint.appliedDelta > twoHints.appliedDelta);
+  assert.equal(fiveHints.appliedDelta, 0);
+  assert.ok(oneHint.assistPenaltyElo > 0);
+  assert.equal(fiveHints.assistPenaltyElo, zeroHints.appliedDelta);
+
+  // Resignation / loss still deducts authentic Elo even if AI hints were used
+  const resignedLoss = calculateMatchElo({
+    playerElo: 1000,
+    gamesPlayed: 0,
+    difficulty: 'casual',
+    outcome: 'loss',
+    isResigned: true,
+    fullMoves: 15,
+    elapsedSeconds: 120,
+    aiHintsUsed: 5,
+    undosUsed: 0,
+  });
+
+  assert.ok(
+    resignedLoss.appliedDelta < 0,
+    `Expected negative delta on resignation against equal opponent, got ${resignedLoss.appliedDelta}`,
+  );
+  assert.equal(resignedLoss.assistPenaltyElo, 0);
+  assert.equal(resignedLoss.speedBonusElo, 0);
+});
+
+test('applyMatchToLedger tracks Elo, peak, streaks, resignations, recent history, and MIN_ELO floor', () => {
+  const initial = createDefaultLedger();
+  assert.equal(initial.currentElo, STARTING_ELO);
+  assert.equal(initial.peakElo, STARTING_ELO);
+
+  // 1st win -> updates currentElo, peakElo, winStreak
+  const win1 = calculateMatchElo(
+    {
+      playerElo: initial.currentElo,
+      gamesPlayed: initial.gamesPlayed,
+      difficulty: 'tactical',
+      outcome: 'win',
+      isResigned: false,
+      fullMoves: 24,
+      elapsedSeconds: 200,
+      aiHintsUsed: 0,
+      undosUsed: 0,
+    },
+    initial.peakElo,
+  );
+  assert.equal(win1.isNewPeak, true);
+  const afterWin1 = applyMatchToLedger(initial, win1);
+
+  // Original ledger must stay immutable
+  assert.equal(initial.gamesPlayed, 0);
+  assert.equal(afterWin1.gamesPlayed, 1);
+  assert.equal(afterWin1.wins, 1);
+  assert.equal(afterWin1.winStreak, 1);
+  assert.equal(afterWin1.bestStreak, 1);
+  assert.equal(afterWin1.currentElo, win1.eloAfter);
+  assert.equal(afterWin1.peakElo, win1.eloAfter);
+  assert.equal(afterWin1.recentMatches.length, 1);
+
+  // 2nd win -> extends streak & peak
+  const win2 = calculateMatchElo(
+    {
+      playerElo: afterWin1.currentElo,
+      gamesPlayed: afterWin1.gamesPlayed,
+      difficulty: 'master',
+      outcome: 'win',
+      isResigned: false,
+      fullMoves: 28,
+      elapsedSeconds: 260,
+      aiHintsUsed: 0,
+      undosUsed: 0,
+    },
+    afterWin1.peakElo,
+  );
+  const afterWin2 = applyMatchToLedger(afterWin1, win2);
+  assert.equal(afterWin2.winStreak, 2);
+  assert.equal(afterWin2.bestStreak, 2);
+  assert.equal(afterWin2.peakElo, win2.eloAfter);
+
+  // Resigned loss -> resets winStreak, preserves bestStreak & peakElo, increments resignations
+  const lossResign = calculateMatchElo(
+    {
+      playerElo: afterWin2.currentElo,
+      gamesPlayed: afterWin2.gamesPlayed,
+      difficulty: 'casual',
+      outcome: 'loss',
+      isResigned: true,
+      fullMoves: 10,
+      elapsedSeconds: 90,
+      aiHintsUsed: 0,
+      undosUsed: 0,
+    },
+    afterWin2.peakElo,
+  );
+  const afterResign = applyMatchToLedger(afterWin2, lossResign);
+  assert.equal(afterResign.winStreak, 0);
+  assert.equal(afterResign.bestStreak, 2);
+  assert.equal(afterResign.losses, 1);
+  assert.equal(afterResign.resignations, 1);
+  assert.equal(afterResign.peakElo, afterWin2.peakElo);
+  assert.equal(afterResign.recentMatches[0].isResigned, true);
+
+  // Enforce MIN_ELO = 400 floor
+  const floorLedger = { ...createDefaultLedger(), currentElo: 405, peakElo: 1000 };
+  const floorLoss = calculateMatchElo({
+    playerElo: 405,
+    gamesPlayed: 0,
+    difficulty: 'novice',
+    outcome: 'loss',
+    isResigned: true,
+    fullMoves: 12,
+    elapsedSeconds: 80,
+    aiHintsUsed: 0,
+    undosUsed: 0,
+  });
+  const afterFloorLoss = applyMatchToLedger(floorLedger, floorLoss);
+  assert.equal(afterFloorLoss.currentElo, MIN_ELO);
+  assert.ok(afterFloorLoss.currentElo >= 400);
+
+  // Node environment without localStorage handles load/save/reset safely
+  const safeLoaded = loadEloLedger();
+  assert.equal(safeLoaded.currentElo, STARTING_ELO);
+  saveEloLedger(afterResign);
+  const safeReset = resetEloLedger();
+  assert.equal(safeReset.currentElo, STARTING_ELO);
 });

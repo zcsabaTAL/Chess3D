@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { ChessColor, LegalMove, SquareName } from '../chess/types';
+import { resolveAssetUrl } from '../utils/assetUrl';
 import {
   BOARD_SIZE,
   SQUARE_SIZE,
@@ -503,7 +504,7 @@ export class ChessBoard3D {
     const loader = new THREE.TextureLoader();
 
     const loadTex = (path: string, isColor: boolean, repeat = 1): THREE.Texture => {
-      const tex = loader.load(path);
+      const tex = loader.load(resolveAssetUrl(path));
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.RepeatWrapping;
       tex.repeat.set(repeat, repeat);
@@ -514,12 +515,12 @@ export class ChessBoard3D {
     };
 
     return {
-      marbleAlbedo: loadTex('/assets/textures/parchment_marble_albedo.png', true),
-      marbleNormal: loadTex('/assets/textures/parchment_marble_normal.png', false),
-      obsidianAlbedo: loadTex('/assets/textures/obsidian_stone_albedo.png', true),
-      obsidianRoughness: loadTex('/assets/textures/obsidian_stone_roughness.png', false),
-      obsidianNormal: loadTex('/assets/textures/obsidian_stone_normal.png', false),
-      goldRoughness: loadTex('/assets/textures/antique_gold_roughness.png', false, 3),
+      marbleAlbedo: loadTex('assets/textures/parchment_marble_albedo.png', true),
+      marbleNormal: loadTex('assets/textures/parchment_marble_normal.png', false),
+      obsidianAlbedo: loadTex('assets/textures/obsidian_stone_albedo.png', true),
+      obsidianRoughness: loadTex('assets/textures/obsidian_stone_roughness.png', false),
+      obsidianNormal: loadTex('assets/textures/obsidian_stone_normal.png', false),
+      goldRoughness: loadTex('assets/textures/antique_gold_roughness.png', false, 3),
     };
   }
 

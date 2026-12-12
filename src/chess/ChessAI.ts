@@ -9,21 +9,127 @@ import type {
 
 const MATE_SCORE = 100_000;
 const INFINITY_SCORE = 1_000_000;
-const MAX_QUIESCENCE_PLY = 4;
 const BISHOP_PAIR_BONUS = 30;
 const TIME_CHECK_INTERVAL = 64;
 const TIME_SAFETY_MARGIN_MS = 40;
+const TT_MAX_ENTRIES = 40_000;
 
-const DIFFICULTY_DEPTH: Record<AIDifficulty, number> = {
-  casual: 2,
-  tactical: 3,
-  master: 4,
+const TT_FLAG_EXACT = 0;
+const TT_FLAG_LOWER = 1;
+const TT_FLAG_UPPER = 2;
+type TTFlag = typeof TT_FLAG_EXACT | typeof TT_FLAG_LOWER | typeof TT_FLAG_UPPER;
+
+interface TTEntry {
+  depth: number;
+  score: number;
+  flag: TTFlag;
+  bestMove?: string;
+}
+
+interface DifficultyConfig {
+  depth: number;
+  quiesceMaxPly: number;
+  skipImmediateMate: boolean;
+  rootNoiseCp: number;
+  jitterCp: number;
+  suboptimalChance: number;
+  suboptimalPoolSize: number;
+  suboptimalMaxDeltaCp?: number;
+  suboptimalExcludeBest?: boolean;
+  defaultBudgetMs: number;
+  useTT: boolean;
+}
+
+export const DIFFICULTY_DEFAULT_BUDGET_MS: Record<AIDifficulty, number> = {
+  beginner: 400,
+  novice: 500,
+  apprentice: 700,
+  casual: 1100,
+  tactical: 1500,
+  master: 1600,
+  grandmaster: 2400,
 };
 
-const DIFFICULTY_JITTER_CP: Record<AIDifficulty, number> = {
-  casual: 10,
-  tactical: 4,
-  master: 2,
+const DIFFICULTY_CONFIG: Record<AIDifficulty, DifficultyConfig> = {
+  beginner: {
+    depth: 1,
+    quiesceMaxPly: 0,
+    skipImmediateMate: true,
+    rootNoiseCp: 320,
+    jitterCp: 0,
+    suboptimalChance: 0.55,
+    suboptimalPoolSize: 8,
+    defaultBudgetMs: DIFFICULTY_DEFAULT_BUDGET_MS.beginner,
+    useTT: false,
+  },
+  novice: {
+    depth: 1,
+    quiesceMaxPly: 0,
+    skipImmediateMate: false,
+    rootNoiseCp: 170,
+    jitterCp: 0,
+    suboptimalChance: 0.4,
+    suboptimalPoolSize: 5,
+    defaultBudgetMs: DIFFICULTY_DEFAULT_BUDGET_MS.novice,
+    useTT: false,
+  },
+  apprentice: {
+    depth: 1,
+    quiesceMaxPly: 0,
+    skipImmediateMate: false,
+    rootNoiseCp: 85,
+    jitterCp: 90,
+    suboptimalChance: 0.25,
+    suboptimalPoolSize: 3,
+    defaultBudgetMs: DIFFICULTY_DEFAULT_BUDGET_MS.apprentice,
+    useTT: false,
+  },
+  casual: {
+    depth: 2,
+    quiesceMaxPly: 0,
+    skipImmediateMate: false,
+    rootNoiseCp: 0,
+    jitterCp: 95,
+    suboptimalChance: 0.18,
+    suboptimalPoolSize: 3,
+    suboptimalMaxDeltaCp: 130,
+    suboptimalExcludeBest: true,
+    defaultBudgetMs: DIFFICULTY_DEFAULT_BUDGET_MS.casual,
+    useTT: false,
+  },
+  tactical: {
+    depth: 3,
+    quiesceMaxPly: 4,
+    skipImmediateMate: false,
+    rootNoiseCp: 0,
+    jitterCp: 20,
+    suboptimalChance: 0,
+    suboptimalPoolSize: 0,
+    defaultBudgetMs: DIFFICULTY_DEFAULT_BUDGET_MS.tactical,
+    useTT: false,
+  },
+  master: {
+    depth: 4,
+    quiesceMaxPly: 4,
+    skipImmediateMate: false,
+    rootNoiseCp: 0,
+    jitterCp: 6,
+    suboptimalChance: 0,
+    suboptimalPoolSize: 0,
+    defaultBudgetMs: DIFFICULTY_DEFAULT_BUDGET_MS.master,
+    useTT: true,
+  },
+  grandmaster: {
+    depth: 5,
+    quiesceMaxPly: 4,
+    skipImmediateMate: false,
+    rootNoiseCp: 0,
+    jitterCp: 0,
+    suboptimalChance: 0,
+    suboptimalPoolSize: 0,
+    defaultBudgetMs: DIFFICULTY_DEFAULT_BUDGET_MS.grandmaster,
+    useTT: true,
+  },
 };
 
 const PIECE_VALUES: Record<PieceKind, number> = {
@@ -139,6 +245,61 @@ interface SearchState {
   nodes: number;
   deadline: number;
   aborted: boolean;
+  maxQuiescePly: number;
+  tt: Map<string, TTEntry> | null;
+}
+
+function ttKeyFromFen(fen: string): string {
+  // Normalized FEN key: piece placement + active color + castling rights + en passant
+  let spaces = 0;
+  for (let i = 0; i < fen.length; i++) {
+    if (fen.charCodeAt(i) === 32) {
+      spaces++;
+      if (spaces === 4) {
+        return fen.slice(0, i);
+      }
+    }
+  }
+  return fen;
+}
+
+function toTTScore(score: number, ply: number): number {
+  if (score >= MATE_SCORE - 1000) return score + ply;
+  if (score <= -MATE_SCORE + 1000) return score - ply;
+  return score;
+}
+
+function fromTTScore(score: number, ply: number): number {
+  if (score >= MATE_SCORE - 1000) return score - ply;
+  if (score <= -MATE_SCORE + 1000) return score + ply;
+  return score;
+}
+
+function storeTT(
+  tt: Map<string, TTEntry>,
+  key: string,
+  depth: number,
+  score: number,
+  flag: TTFlag,
+  ply: number,
+  bestMove?: string,
+): void {
+  const existing = tt.get(key);
+  if (existing && existing.depth > depth) {
+    return;
+  }
+  if (!existing && tt.size >= TT_MAX_ENTRIES) {
+    const oldestKey = tt.keys().next().value;
+    if (oldestKey !== undefined) {
+      tt.delete(oldestKey);
+    }
+  }
+  tt.set(key, {
+    depth,
+    score: toTTScore(score, ply),
+    flag,
+    bestMove,
+  });
 }
 
 function mirrorIndex(rankIndex: number, fileIndex: number): number {
@@ -324,7 +485,7 @@ function quiesce(
 ): number {
   if (checkTimeout(state)) return 0;
 
-  if (qPly >= MAX_QUIESCENCE_PLY) {
+  if (qPly >= state.maxQuiescePly) {
     return evaluateBoard(chess);
   }
 
@@ -385,7 +546,34 @@ function negamax(
   }
 
   if (depth <= 0) {
+    if (state.maxQuiescePly <= 0) {
+      return evaluateBoard(chess);
+    }
     return quiesce(chess, alpha, beta, 0, ply, state);
+  }
+
+  const origAlpha = alpha;
+  let posKey: string | undefined;
+  let ttBestMove: string | undefined;
+
+  if (state.tt) {
+    posKey = ttKeyFromFen(chess.fen());
+    const ttEntry = state.tt.get(posKey);
+    if (ttEntry) {
+      ttBestMove = ttEntry.bestMove;
+      if (ttEntry.depth >= depth) {
+        const ttScore = fromTTScore(ttEntry.score, ply);
+        if (ttEntry.flag === TT_FLAG_EXACT) {
+          return ttScore;
+        }
+        if (ttEntry.flag === TT_FLAG_LOWER && ttScore >= beta) {
+          return ttScore;
+        }
+        if (ttEntry.flag === TT_FLAG_UPPER && ttScore <= alpha) {
+          return ttScore;
+        }
+      }
+    }
   }
 
   const legalMoves = chess.moves();
@@ -393,12 +581,17 @@ function negamax(
     return chess.inCheck() ? -MATE_SCORE + ply : 0;
   }
 
-  const ordered = orderSanMoves(chess, legalMoves);
+  const ordered = orderSanMoves(chess, legalMoves, ttBestMove);
   let best = -INFINITY_SCORE;
+  let bestMoveSan: string | undefined;
 
   for (const san of ordered) {
     if (san.endsWith('#')) {
-      return MATE_SCORE - (ply + 1);
+      const mateScore = MATE_SCORE - (ply + 1);
+      if (state.tt && posKey) {
+        storeTT(state.tt, posKey, depth, mateScore, TT_FLAG_EXACT, ply, san);
+      }
+      return mateScore;
     }
 
     chess.move(san);
@@ -409,6 +602,7 @@ function negamax(
 
     if (score > best) {
       best = score;
+      bestMoveSan = san;
     }
     if (score > alpha) {
       alpha = score;
@@ -418,13 +612,23 @@ function negamax(
     }
   }
 
+  if (state.tt && posKey && !state.aborted) {
+    let flag: TTFlag = TT_FLAG_EXACT;
+    if (best <= origAlpha) {
+      flag = TT_FLAG_UPPER;
+    } else if (best >= beta) {
+      flag = TT_FLAG_LOWER;
+    }
+    storeTT(state.tt, posKey, depth, best, flag, ply, bestMoveSan);
+  }
+
   return best;
 }
 
 export function chooseBestMove(
   fen: string,
   difficulty: AIDifficulty = 'tactical',
-  maxTimeMs = 1500,
+  maxTimeMs?: number,
 ): AIMoveChoice | null {
   const startMs = performance.now();
   const chess = new Chess(fen);
@@ -434,13 +638,17 @@ export function chooseBestMove(
     return null;
   }
 
-  const targetDepth = DIFFICULTY_DEPTH[difficulty];
-  const jitterWindow = DIFFICULTY_JITTER_CP[difficulty];
-  const budgetMs = Math.max(50, maxTimeMs - TIME_SAFETY_MARGIN_MS);
+  const config = DIFFICULTY_CONFIG[difficulty];
+  const targetDepth = config.depth;
+  const jitterWindow = config.jitterCp;
+  const effectiveMaxTimeMs = maxTimeMs ?? config.defaultBudgetMs;
+  const budgetMs = Math.max(50, effectiveMaxTimeMs - TIME_SAFETY_MARGIN_MS);
   const state: SearchState = {
     nodes: 0,
     deadline: startMs + budgetMs,
     aborted: false,
+    maxQuiescePly: config.quiesceMaxPly,
+    tt: config.useTT ? new Map<string, TTEntry>() : null,
   };
 
   let bestSan: string = rootMoves[0];
@@ -449,21 +657,28 @@ export function chooseBestMove(
   let depthReached = 0;
   let prioritySan: string | undefined;
 
-  // Immediate checkmate-in-1 fast path
-  const immediateMate = rootMoves.find((san) => san.endsWith('#'));
-  if (immediateMate) {
-    const applied = chess.move(immediateMate);
-    const elapsedMs = Math.max(0, Math.round(performance.now() - startMs));
-    return {
-      from: applied.from as SquareName,
-      to: applied.to as SquareName,
-      promotion: applied.promotion as PromotionPiece | undefined,
-      score: MATE_SCORE - 1,
-      depthReached: 1,
-      nodes: 1,
-      elapsedMs,
-    };
+  // Immediate checkmate-in-1 fast path (skipped on Beginner so it doesn't auto-snap every mate)
+  if (!config.skipImmediateMate) {
+    const immediateMate = rootMoves.find((san) => san.endsWith('#'));
+    if (immediateMate) {
+      const applied = chess.move(immediateMate);
+      const elapsedMs = Math.max(0, Math.round(performance.now() - startMs));
+      return {
+        from: applied.from as SquareName,
+        to: applied.to as SquareName,
+        promotion: applied.promotion as PromotionPiece | undefined,
+        score: MATE_SCORE - 1,
+        depthReached: 1,
+        nodes: 1,
+        elapsedMs,
+      };
+    }
   }
+
+  const needsFullRootScores =
+    config.rootNoiseCp > 0 ||
+    (config.suboptimalChance > 0 && config.suboptimalMaxDeltaCp === undefined);
+  const rootWindow = Math.max(jitterWindow, config.suboptimalMaxDeltaCp ?? 0);
 
   for (let depth = 1; depth <= targetDepth; depth++) {
     const orderedRoot = orderSanMoves(chess, rootMoves, prioritySan);
@@ -474,9 +689,10 @@ export function chooseBestMove(
     const beta = INFINITY_SCORE;
 
     for (const san of orderedRoot) {
-      const searchAlpha =
-        jitterWindow > 0 && iterBestScore > -INFINITY_SCORE / 2
-          ? iterBestScore - jitterWindow - 1
+      const searchAlpha = needsFullRootScores
+        ? -INFINITY_SCORE
+        : rootWindow > 0 && iterBestScore > -INFINITY_SCORE / 2
+          ? iterBestScore - rootWindow - 1
           : alpha;
 
       chess.move(san);
@@ -521,16 +737,61 @@ export function chooseBestMove(
     }
   }
 
-  // Apply slight tie-breaking variety only for near-equal non-mate moves
+  // Apply human-like evaluation noise & difficulty-appropriate move variety for non-mate positions
   const isMateScore = Math.abs(bestScore) >= MATE_SCORE - 1000;
-  if (!isMateScore && bestCandidates.length > 1 && jitterWindow > 0) {
-    const nearBest = bestCandidates.filter(
-      (c) => bestScore - c.score <= jitterWindow,
-    );
-    if (nearBest.length > 1) {
-      const pick = nearBest[Math.floor(Math.random() * nearBest.length)];
-      bestSan = pick.san;
-      bestScore = pick.score;
+  if (!isMateScore && bestCandidates.length > 1) {
+    const ranked = bestCandidates
+      .map((c) => {
+        const isCandMate = Math.abs(c.score) >= MATE_SCORE - 1000;
+        const noise =
+          config.rootNoiseCp > 0 && !isCandMate
+            ? (Math.random() * 2 - 1) * config.rootNoiseCp
+            : 0;
+        return {
+          san: c.san,
+          score: c.score,
+          rankScore: c.score + noise,
+        };
+      })
+      .sort((a, b) => b.rankScore - a.rankScore);
+
+    if (
+      config.suboptimalChance > 0 &&
+      config.suboptimalPoolSize > 1 &&
+      Math.random() < config.suboptimalChance
+    ) {
+      const topRank = ranked[0].rankScore;
+      let pool = ranked.filter((c) => c.score > -MATE_SCORE + 1000);
+      if (config.suboptimalMaxDeltaCp !== undefined) {
+        pool = pool.filter(
+          (c) => topRank - c.rankScore <= config.suboptimalMaxDeltaCp!,
+        );
+      }
+      pool = pool.slice(0, config.suboptimalPoolSize);
+      if (config.suboptimalExcludeBest && pool.length > 1) {
+        const altPool = pool.slice(1);
+        const pick = altPool[Math.floor(Math.random() * altPool.length)];
+        bestSan = pick.san;
+        bestScore = pick.score;
+      } else if (pool.length > 1) {
+        const pick = pool[Math.floor(Math.random() * pool.length)];
+        bestSan = pick.san;
+        bestScore = pick.score;
+      }
+    } else if (jitterWindow > 0) {
+      const topRank = ranked[0].rankScore;
+      const nearBest = ranked.filter((c) => topRank - c.rankScore <= jitterWindow);
+      if (nearBest.length > 1) {
+        const pick = nearBest[Math.floor(Math.random() * nearBest.length)];
+        bestSan = pick.san;
+        bestScore = pick.score;
+      } else {
+        bestSan = ranked[0].san;
+        bestScore = ranked[0].score;
+      }
+    } else if (config.rootNoiseCp > 0) {
+      bestSan = ranked[0].san;
+      bestScore = ranked[0].score;
     }
   }
 

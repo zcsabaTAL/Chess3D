@@ -9,6 +9,7 @@ import type {
   SquareName,
 } from '../chess/types';
 import type { AnimationName, AssetManifest, ManifestPiece } from '../inspector/types';
+import { resolveAssetUrl } from '../utils/assetUrl';
 import {
   type MoveAnimationCallbacks,
   type PieceLoadProgress,
@@ -354,7 +355,9 @@ export class PieceManager {
     let loaded = 0;
 
     const loadSingle = async (piece: ManifestPiece): Promise<void> => {
-      const gltf: GLTF = await this.loader.loadAsync(piece.modelPath);
+      const gltf: GLTF = await this.loader.loadAsync(
+        resolveAssetUrl(piece.modelPath),
+      );
       if (this.disposed) {
         disposeTemplateObject(gltf.scene);
         return;

@@ -6,6 +6,20 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ChessGame } from '../chess/ChessGame';
+import { computeCapturedSummary, type CapturedSummary } from '../chess/material';
+import {
+  AI_DIFFICULTY_INFO,
+  applyMatchToLedger,
+  calculateMatchElo,
+  loadEloLedger,
+  previewMaxWinGain,
+  resetEloLedger,
+  saveEloLedger,
+  type EloLedger,
+  type MatchEloBreakdown,
+  type MaxWinGainPreview,
+} from '../chess/scoring';
+import { SoundEngine } from '../audio/SoundEngine';
 import type {
   AIDifficulty,
   AIWorkerRequest,
@@ -22,6 +36,7 @@ import type { AssetManifest } from '../inspector/types';
 import { SanctumEnvironment } from './SanctumEnvironment';
 import { ChessBoard3D } from './ChessBoard3D';
 import { PieceManager } from './PieceManager';
+import { ShatterSystem } from './ShatterSystem';
 import type { CameraPreset, PieceLoadProgress, VisualQuality } from './types';
 
 const BG_HEX = 0x06090e;
@@ -30,6 +45,13 @@ const FOG_DENSITY = 0.026;
 const CLICK_DRAG_THRESHOLD_PX = 6;
 const CAMERA_TRANSITION_SECONDS = 0.65;
 const AI_RESPONSE_DELAY_MS = 220;
+const ENDGAME_OVERLAY_DELAY_MS = 1100;
+const LOBBY_ORBIT_RADIUS = 13.2;
+const LOBBY_ORBIT_HEIGHT = 6.6;
+const LOBBY_ORBIT_SPEED = 0.09;
+const LOBBY_ORBIT_TARGET = new THREE.Vector3(0, 0.55, 0);
+const SHAKE_DURATION_SECONDS = 0.24;
+const SHAKE_AMPLITUDE = 0.085;
 
 interface CameraPose {
   position: THREE.Vector3;
@@ -83,10 +105,19 @@ export interface HoveredPieceInfo {
   square: SquareName;
 }
 
+export interface EnterArenaConfig {
+  playerColor?: ChessColor;
+  difficulty?: AIDifficulty;
+  quality?: VisualQuality;
+  startFresh?: boolean;
+}
+
 export interface GameUIState {
   status: GameStatus;
   playerColor: ChessColor;
   difficulty: AIDifficulty;
+  ratedDifficulty: AIDifficulty;
+  matchSideSwitched: boolean;
   quality: VisualQuality;
   bloomEnabled: boolean;
   cameraPreset: CameraPreset;
@@ -101,6 +132,18 @@ export interface GameUIState {
   lastMove: MoveRecord | null;
   pendingPromotion: PromotionRequest | null;
   hoveredPiece: HoveredPieceInfo | null;
+  inLobby: boolean;
+  hasEnteredArenaOnce: boolean;
+  showEndgameOverlay: boolean;
+  isMuted: boolean;
+  capturedSummary: CapturedSummary;
+  recentMoves: string[];
+  matchElapsedSeconds: number;
+  aiHintsUsed: number;
+  undosUsed: number;
+  eloLedger: EloLedger;
+  maxWinPreview: MaxWinGainPreview;
+  lastMatchElo: MatchEloBreakdown | null;
 }
 
 export interface ChessGameAppCallbacks {
@@ -113,6 +156,17 @@ export interface ChessGameAppCallbacks {
 function easeOutCubic(t: number): number {
   const c = THREE.MathUtils.clamp(t, 0, 1);
   return 1 - Math.pow(1 - c, 3);
+}
+
+function formatRecentMoves(history: readonly MoveRecord[], maxCount = 8): string[] {
+  const start = Math.max(0, history.length - maxCount);
+  const out: string[] = [];
+  for (let i = start; i < history.length; i++) {
+    const rec = history[i];
+    const moveNum = Math.floor(i / 2) + 1;
+    out.push(rec.color === 'w' ? `${moveNum}. ${rec.san}` : `${moveNum}... ${rec.san}`);
+  }
+  return out;
 }
 
 export class ChessGameApp {
@@ -135,6 +189,8 @@ export class ChessGameApp {
   private readonly environment: SanctumEnvironment;
   private readonly board: ChessBoard3D;
   private readonly pieceManager: PieceManager;
+  private readonly shatterSystem: ShatterSystem;
+  private readonly soundEngine: SoundEngine;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
@@ -145,6 +201,7 @@ export class ChessGameApp {
   private activeAIRequestId = 0;
   private aiRequestCounter = 0;
   private aiDelayTimer: number | null = null;
+  private endgameTimer: number | null = null;
 
   private rafId: number | null = null;
   private disposed = false;
@@ -157,6 +214,20 @@ export class ChessGameApp {
   private quality: VisualQuality = 'high';
   private bloomEnabled = true;
   private cameraPreset: CameraPreset = 'white';
+
+  // Lobby & End-game overlay state
+  private inLobby = true;
+  private hasEnteredArenaOnce = false;
+  private showEndgameOverlay = false;
+  private lobbyOrbitAngle = 0.56;
+  private isUserDraggingCamera = false;
+
+  // Camera impact micro-shake (applied ephemerally around render so OrbitControls never drifts)
+  private shakeRemaining = 0;
+  private shakeDuration = SHAKE_DURATION_SECONDS;
+  private shakeAmplitude = SHAKE_AMPLITUDE;
+  private readonly shakeOffset = new THREE.Vector3();
+  private readonly lobbyScratchPos = new THREE.Vector3();
 
   // Runtime state
   private templatesReady = false;
@@ -181,6 +252,17 @@ export class ChessGameApp {
   private fps = 0;
   private fpsFrameCount = 0;
   private fpsAccumSeconds = 0;
+
+  // Elo ledger & live match stats
+  private eloLedger: EloLedger = loadEloLedger();
+  private matchMinDifficulty: AIDifficulty = this.difficulty;
+  private matchSideSwitched = false;
+  private matchElapsedSeconds = 0;
+  private lastEmittedMatchSecond = 0;
+  private aiHintsUsed = 0;
+  private undosUsed = 0;
+  private matchScoreRecorded = false;
+  private lastMatchElo: MatchEloBreakdown | null = null;
 
   constructor(
     container: HTMLElement,
@@ -227,9 +309,13 @@ export class ChessGameApp {
     this.scene.environment = this.envRT.texture;
     this.scene.environmentIntensity = 0.28;
 
-    // 3. Camera & OrbitControls
+    // 3. Camera & OrbitControls (starts on Lobby cinematic orbit hero angle)
     this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100);
-    this.camera.position.set(2.2, 7.0, 12.4);
+    this.camera.position.set(
+      Math.sin(this.lobbyOrbitAngle) * LOBBY_ORBIT_RADIUS,
+      LOBBY_ORBIT_HEIGHT,
+      Math.cos(this.lobbyOrbitAngle) * LOBBY_ORBIT_RADIUS,
+    );
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -239,12 +325,10 @@ export class ChessGameApp {
     this.controls.maxDistance = 24;
     this.controls.minPolarAngle = 0.12;
     this.controls.maxPolarAngle = Math.PI * 0.46;
-    this.controls.target.set(0, 0.55, 0);
+    this.controls.target.copy(LOBBY_ORBIT_TARGET);
     this.controls.update();
     this.controls.addEventListener('start', this.handleControlsStart);
-
-    // Gentle opening glide into White's seat (cancelled immediately if user drags)
-    this.startCameraTransition('white', 0.9);
+    this.controls.addEventListener('end', this.handleControlsEnd);
 
     // 4. HDR MSAA Post-Processing Pipeline (true HDR selective bloom: threshold > 1.0)
     const samples = this.renderer.capabilities.isWebGL2 ? 4 : 0;
@@ -269,13 +353,16 @@ export class ChessGameApp {
     // 5. Chiaroscuro Dichotomy Lighting
     this.keyLight = this.setupLighting();
 
-    // 6. World Subsystems (Cathedral, Board, 32 Skinned Pieces)
+    // 6. World Subsystems (Cathedral, Board, 32 Skinned Pieces, Shatter VFX, Procedural Audio)
     this.environment = new SanctumEnvironment();
     this.board = new ChessBoard3D();
     this.pieceManager = new PieceManager();
+    this.shatterSystem = new ShatterSystem();
+    this.soundEngine = new SoundEngine();
     this.scene.add(this.environment.group);
     this.scene.add(this.board.group);
     this.scene.add(this.pieceManager.group);
+    this.scene.add(this.shatterSystem.group);
 
     // 7. Web Worker for Minimax AI
     this.initAIWorker();
@@ -321,7 +408,11 @@ export class ChessGameApp {
       this.syncBoardStatusAndAtmosphere();
       this.emitState();
 
-      if (this.playerColor === 'b' && !this.game.getStatus().isGameOver) {
+      if (
+        !this.inLobby &&
+        this.playerColor === 'b' &&
+        !this.game.getStatus().isGameOver
+      ) {
         this.scheduleAIMove(300);
       }
     } catch (err) {
@@ -336,6 +427,7 @@ export class ChessGameApp {
   public getState(): GameUIState {
     const status = this.game.getStatus();
     const history = this.game.getHistory();
+    const livePieces = this.game.getPieces();
     const lastMove = history.length > 0 ? history[history.length - 1] : null;
     const isBusy =
       this.isLoading ||
@@ -343,10 +435,25 @@ export class ChessGameApp {
       this.isAIThinking ||
       this.pendingPromotion !== null;
 
+    const ratedDifficulty =
+      status.moveCount > 0 ? this.matchMinDifficulty : this.difficulty;
+    const rawPreview = previewMaxWinGain(
+      this.eloLedger.currentElo,
+      this.eloLedger.gamesPlayed,
+      ratedDifficulty,
+      this.aiHintsUsed,
+      this.undosUsed,
+    );
+    const maxWinPreview: MaxWinGainPreview = this.matchSideSwitched
+      ? { ...rawPreview, cappedMaxWinElo: 0, gainCapPct: 0 }
+      : rawPreview;
+
     return {
       status,
       playerColor: this.playerColor,
       difficulty: this.difficulty,
+      ratedDifficulty,
+      matchSideSwitched: this.matchSideSwitched,
       quality: this.quality,
       bloomEnabled: this.bloomEnabled,
       cameraPreset: this.cameraPreset,
@@ -356,14 +463,146 @@ export class ChessGameApp {
       isAIThinking: this.isAIThinking,
       isAnimating: this.isAnimating,
       isBusy,
-      canUndo: this.templatesReady && status.moveCount > 0 && !this.isAnimating,
+      canUndo:
+        this.templatesReady &&
+        status.moveCount > 0 &&
+        !this.isAnimating &&
+        !status.isResigned &&
+        !this.matchScoreRecorded,
       fps: this.fps,
       lastMove,
       pendingPromotion: this.pendingPromotion
         ? { ...this.pendingPromotion }
         : null,
       hoveredPiece: this.hoveredPiece ? { ...this.hoveredPiece } : null,
+      inLobby: this.inLobby,
+      hasEnteredArenaOnce: this.hasEnteredArenaOnce,
+      showEndgameOverlay: this.showEndgameOverlay,
+      isMuted: this.soundEngine.isMuted(),
+      capturedSummary: computeCapturedSummary(history, livePieces),
+      recentMoves: formatRecentMoves(history, 8),
+      matchElapsedSeconds: Math.floor(this.matchElapsedSeconds),
+      aiHintsUsed: this.aiHintsUsed,
+      undosUsed: this.undosUsed,
+      eloLedger: {
+        ...this.eloLedger,
+        recentMatches: this.eloLedger.recentMatches.map((entry) => ({
+          ...entry,
+        })),
+      },
+      maxWinPreview,
+      lastMatchElo: this.lastMatchElo ? { ...this.lastMatchElo } : null,
     };
+  }
+
+  public setMuted(muted: boolean): void {
+    if (this.disposed) return;
+    this.soundEngine.unlock();
+    this.soundEngine.setMuted(muted);
+    this.emitState();
+  }
+
+  public toggleMute(): void {
+    this.setMuted(!this.soundEngine.isMuted());
+  }
+
+  public openLobby(): void {
+    if (this.disposed) return;
+    this.soundEngine.unlock();
+    this.inLobby = true;
+    this.showEndgameOverlay = false;
+    this.cancelEndgameTimer();
+    this.cancelPendingAI();
+    this.cancelPendingPromotion();
+    this.clearSelection();
+    this.board.setHoverSquare(null);
+    this.pieceManager.setHoveredPiece(null);
+    this.hoveredPiece = null;
+    this.renderer.domElement.style.cursor = 'default';
+    this.cameraTransition = null;
+    this.lobbyOrbitAngle = Math.atan2(
+      this.camera.position.x,
+      this.camera.position.z,
+    );
+    this.emitState();
+  }
+
+  public enterArena(config?: EnterArenaConfig): void {
+    if (this.disposed) return;
+    this.soundEngine.unlock();
+
+    if (config?.difficulty) {
+      this.difficulty = config.difficulty;
+      if (!config.startFresh) {
+        this.updateRatedDifficultyLock(config.difficulty);
+      }
+    }
+    if (config?.quality && config.quality !== this.quality) {
+      this.applyQualitySetting(config.quality);
+    }
+    if (config?.playerColor && config.playerColor !== this.playerColor) {
+      const preStatus = this.game.getStatus();
+      if (!config.startFresh && preStatus.moveCount > 0 && !preStatus.isGameOver) {
+        this.matchSideSwitched = true;
+      }
+      this.playerColor = config.playerColor;
+    }
+
+    this.cancelEndgameTimer();
+    this.showEndgameOverlay = false;
+
+    if (config?.startFresh) {
+      this.resetMatchState();
+    }
+
+    this.inLobby = false;
+    this.hasEnteredArenaOnce = true;
+
+    const preset: CameraPreset = this.playerColor === 'w' ? 'white' : 'black';
+    this.cameraPreset = preset;
+    this.startCameraTransition(preset, 0.85);
+    this.emitState();
+
+    const status = this.game.getStatus();
+    if (
+      this.templatesReady &&
+      !this.isAnimating &&
+      !status.isGameOver &&
+      status.turn !== this.playerColor
+    ) {
+      this.scheduleAIMove(320);
+    }
+  }
+
+  public dismissEndgameOverlay(): void {
+    if (this.disposed) return;
+    this.cancelEndgameTimer();
+    if (!this.showEndgameOverlay) return;
+    this.showEndgameOverlay = false;
+    this.emitState();
+  }
+
+  public switchSidesAndRematch(): void {
+    if (this.disposed) return;
+    this.soundEngine.unlock();
+
+    const nextColor: ChessColor = this.playerColor === 'w' ? 'b' : 'w';
+    this.playerColor = nextColor;
+    this.inLobby = false;
+    this.hasEnteredArenaOnce = true;
+    this.showEndgameOverlay = false;
+    this.cancelEndgameTimer();
+
+    this.resetMatchState();
+
+    const preset: CameraPreset = nextColor === 'w' ? 'white' : 'black';
+    this.cameraPreset = preset;
+    this.startCameraTransition(preset, CAMERA_TRANSITION_SECONDS);
+    this.emitState();
+
+    if (this.templatesReady && nextColor === 'b') {
+      this.scheduleAIMove(320);
+    }
   }
 
   public setCameraPreset(preset: CameraPreset): void {
@@ -375,12 +614,23 @@ export class ChessGameApp {
 
   public setPlayerColor(color: ChessColor): void {
     if (this.disposed || this.playerColor === color) return;
+    this.soundEngine.unlock();
+
+    const statusBefore = this.game.getStatus();
+    if (statusBefore.moveCount > 0 && !statusBefore.isGameOver) {
+      this.matchSideSwitched = true;
+    }
 
     this.playerColor = color;
     this.cancelPendingAI();
     this.cancelPendingPromotion();
     this.clearSelection();
     this.hoveredPiece = null;
+
+    if (this.inLobby) {
+      this.emitState();
+      return;
+    }
 
     const preset: CameraPreset = color === 'w' ? 'white' : 'black';
     this.cameraPreset = preset;
@@ -401,11 +651,29 @@ export class ChessGameApp {
   public setDifficulty(diff: AIDifficulty): void {
     if (this.disposed || this.difficulty === diff) return;
     this.difficulty = diff;
+    this.updateRatedDifficultyLock(diff);
     this.emitState();
+  }
+
+  private updateRatedDifficultyLock(next: AIDifficulty): void {
+    const status = this.game.getStatus();
+    if (status.moveCount === 0) {
+      this.matchMinDifficulty = next;
+    } else if (
+      AI_DIFFICULTY_INFO[next].elo <
+      AI_DIFFICULTY_INFO[this.matchMinDifficulty].elo
+    ) {
+      this.matchMinDifficulty = next;
+    }
   }
 
   public setQuality(quality: VisualQuality): void {
     if (this.disposed || this.quality === quality) return;
+    this.applyQualitySetting(quality);
+    this.emitState();
+  }
+
+  private applyQualitySetting(quality: VisualQuality): void {
     this.quality = quality;
     this.environment.setQuality(quality);
 
@@ -418,8 +686,6 @@ export class ChessGameApp {
         this.keyLight.shadow.map = null;
       }
     }
-
-    this.emitState();
   }
 
   public setBloomEnabled(enabled: boolean): void {
@@ -430,9 +696,15 @@ export class ChessGameApp {
   }
 
   public triggerAIMoveNow(): void {
-    if (this.disposed || !this.templatesReady) return;
+    if (this.disposed || !this.templatesReady || this.inLobby) return;
     if (this.isAnimating || this.isAIThinking || this.pendingPromotion) return;
-    if (this.game.getStatus().isGameOver) return;
+    const status = this.game.getStatus();
+    if (status.isGameOver) return;
+    this.soundEngine.unlock();
+
+    if (status.turn === this.playerColor) {
+      this.aiHintsUsed += 1;
+    }
 
     this.cancelPendingAI();
     this.clearSelection();
@@ -440,16 +712,22 @@ export class ChessGameApp {
   }
 
   public undoMove(): void {
-    if (this.disposed || !this.templatesReady) return;
+    if (this.disposed || !this.templatesReady || this.isAnimating) return;
+    const statusBefore = this.game.getStatus();
+    if (statusBefore.isResigned || this.matchScoreRecorded) return;
+    this.soundEngine.unlock();
 
     const wasAIThinking = this.isAIThinking;
-    const statusBefore = this.game.getStatus();
     if (statusBefore.moveCount === 0 && !wasAIThinking) return;
 
     this.actionSeq += 1;
     this.cancelPendingAI();
     this.cancelPendingPromotion();
+    this.cancelEndgameTimer();
+    this.showEndgameOverlay = false;
     this.isAnimating = false;
+    this.shakeRemaining = 0;
+    this.shatterSystem.reset();
     this.clearSelection();
     this.hoveredPiece = null;
 
@@ -461,8 +739,14 @@ export class ChessGameApp {
         ? 2
         : 1;
 
+    let undonePlies = 0;
     for (let i = 0; i < pliesToUndo; i++) {
       if (!this.game.undo()) break;
+      undonePlies += 1;
+    }
+
+    if (undonePlies > 0 && statusBefore.moveCount > 0) {
+      this.undosUsed += 1;
     }
 
     this.pieceManager.syncBoard(this.game.getPieces());
@@ -470,20 +754,138 @@ export class ChessGameApp {
     this.emitState();
 
     const statusAfter = this.game.getStatus();
-    if (!statusAfter.isGameOver && statusAfter.turn !== this.playerColor) {
+    if (
+      !this.inLobby &&
+      !statusAfter.isGameOver &&
+      statusAfter.turn !== this.playerColor
+    ) {
       this.scheduleAIMove(320);
     }
   }
 
+  public resignMatch(): void {
+    if (this.disposed || !this.templatesReady || this.inLobby) return;
+    const currentStatus = this.game.getStatus();
+    if (currentStatus.isGameOver || currentStatus.moveCount === 0) return;
+
+    this.soundEngine.unlock();
+    this.actionSeq += 1;
+    this.cancelPendingAI();
+    this.cancelPendingPromotion();
+    this.cancelEndgameTimer();
+    this.isAnimating = false;
+    this.shakeRemaining = 0;
+    this.clearSelection();
+    this.board.setHoverSquare(null);
+    this.pieceManager.setHoveredPiece(null);
+    this.hoveredPiece = null;
+    this.renderer.domElement.style.cursor = 'default';
+    this.pieceManager.syncBoard(this.game.getPieces());
+    this.shatterSystem.reset();
+
+    const status = this.game.resign(this.playerColor);
+    const history = this.game.getHistory();
+    const last = history.length > 0 ? history[history.length - 1] : null;
+    this.board.setLastMove(last ? last.from : null, last ? last.to : null);
+    this.board.setCheckSquare(null);
+    this.environment.setArenaState({
+      tension: 1.0,
+      inCheck: false,
+      winner: status.winner,
+    });
+
+    this.soundEngine.playGameOver('loss');
+    this.recordMatchOutcomeIfNeeded(status);
+    this.showEndgameOverlay = true;
+    this.emitState();
+  }
+
+  public resetEloStats(): void {
+    if (this.disposed) return;
+    this.eloLedger = resetEloLedger();
+    this.lastMatchElo = null;
+    this.emitState();
+  }
+
+  private recordMatchOutcomeIfNeeded(status: GameStatus): void {
+    if (this.matchScoreRecorded || !status.isGameOver) return;
+
+    const outcome: 'win' | 'draw' | 'loss' =
+      status.winner === this.playerColor
+        ? 'win'
+        : status.winner
+          ? 'loss'
+          : 'draw';
+    const fullMoves = Math.max(1, Math.ceil(status.moveCount / 2));
+
+    const rawBreakdown = calculateMatchElo(
+      {
+        playerElo: this.eloLedger.currentElo,
+        gamesPlayed: this.eloLedger.gamesPlayed,
+        difficulty: this.matchMinDifficulty,
+        outcome,
+        isResigned: status.isResigned,
+        fullMoves,
+        elapsedSeconds: Math.round(this.matchElapsedSeconds),
+        aiHintsUsed: this.aiHintsUsed,
+        undosUsed: this.undosUsed,
+      },
+      this.eloLedger.peakElo,
+    );
+
+    const breakdown: MatchEloBreakdown =
+      this.matchSideSwitched && rawBreakdown.appliedDelta > 0
+        ? {
+            ...rawBreakdown,
+            eloAfter: rawBreakdown.eloBefore,
+            appliedDelta: 0,
+            gainCapPct: 0,
+            assistPenaltyElo: Math.max(
+              0,
+              rawBreakdown.baseEloDelta + rawBreakdown.speedBonusElo,
+            ),
+            isNewPeak: false,
+          }
+        : rawBreakdown;
+
+    this.eloLedger = applyMatchToLedger(this.eloLedger, breakdown);
+    saveEloLedger(this.eloLedger);
+    this.lastMatchElo = breakdown;
+    this.matchScoreRecorded = true;
+  }
+
   public newGame(): void {
     if (this.disposed) return;
+    this.soundEngine.unlock();
 
+    this.cancelEndgameTimer();
+    this.showEndgameOverlay = false;
+    this.resetMatchState();
+    this.emitState();
+
+    if (!this.inLobby && this.templatesReady && this.playerColor === 'b') {
+      this.scheduleAIMove(320);
+    }
+  }
+
+  private resetMatchState(): void {
     this.actionSeq += 1;
     this.cancelPendingAI();
     this.cancelPendingPromotion();
     this.isAnimating = false;
+    this.shakeRemaining = 0;
+    this.shatterSystem.reset();
     this.clearSelection();
     this.hoveredPiece = null;
+
+    this.matchMinDifficulty = this.difficulty;
+    this.matchSideSwitched = false;
+    this.matchElapsedSeconds = 0;
+    this.lastEmittedMatchSecond = 0;
+    this.aiHintsUsed = 0;
+    this.undosUsed = 0;
+    this.matchScoreRecorded = false;
+    this.lastMatchElo = null;
 
     this.game.reset();
     this.board.clearHighlights();
@@ -492,11 +894,6 @@ export class ChessGameApp {
       this.pieceManager.syncBoard(this.game.getPieces());
     }
     this.syncBoardStatusAndAtmosphere();
-    this.emitState();
-
-    if (this.templatesReady && this.playerColor === 'b') {
-      this.scheduleAIMove(320);
-    }
   }
 
   public resolvePromotion(choice: PromotionPiece | null): void {
@@ -519,6 +916,7 @@ export class ChessGameApp {
 
     this.cancelPendingAI();
     this.cancelPendingPromotion();
+    this.cancelEndgameTimer();
 
     if (this.aiWorker) {
       this.aiWorker.onmessage = null;
@@ -534,11 +932,14 @@ export class ChessGameApp {
     dom.removeEventListener('pointerleave', this.handlePointerLeave);
 
     this.controls.removeEventListener('start', this.handleControlsStart);
+    this.controls.removeEventListener('end', this.handleControlsEnd);
     this.resizeObserver.disconnect();
 
     this.environment.dispose();
     this.board.dispose();
     this.pieceManager.dispose();
+    this.shatterSystem.dispose();
+    this.soundEngine.dispose();
 
     this.keyLight.shadow.map?.dispose();
     this.keyLight.dispose();
@@ -673,6 +1074,37 @@ export class ChessGameApp {
     this.pendingPromotion = null;
   }
 
+  private cancelEndgameTimer(): void {
+    if (this.endgameTimer !== null) {
+      window.clearTimeout(this.endgameTimer);
+      this.endgameTimer = null;
+    }
+  }
+
+  private scheduleEndgameOverlay(expectedSeq: number): void {
+    this.cancelEndgameTimer();
+    this.endgameTimer = window.setTimeout(() => {
+      this.endgameTimer = null;
+      if (this.disposed || expectedSeq !== this.actionSeq || this.inLobby) {
+        return;
+      }
+      if (!this.game.getStatus().isGameOver) return;
+      this.showEndgameOverlay = true;
+      this.clearSelection();
+      this.board.setHoverSquare(null);
+      this.pieceManager.setHoveredPiece(null);
+      this.hoveredPiece = null;
+      this.renderer.domElement.style.cursor = 'default';
+      this.emitState();
+    }, ENDGAME_OVERLAY_DELAY_MS);
+  }
+
+  private triggerCameraShake(duration: number, amplitude: number): void {
+    this.shakeDuration = Math.max(duration, 0.01);
+    this.shakeRemaining = this.shakeDuration;
+    this.shakeAmplitude = amplitude;
+  }
+
   private isBusy(): boolean {
     return (
       !this.templatesReady ||
@@ -698,6 +1130,7 @@ export class ChessGameApp {
     this.board.setSelectedSquare(square, color);
     this.board.setLegalMoves(moves);
     this.pieceManager.setSelectedPiece(pieceId);
+    this.soundEngine.playSelect();
   }
 
   private syncBoardStatusAndAtmosphere(): void {
@@ -738,12 +1171,29 @@ export class ChessGameApp {
     this.isAnimating = true;
     this.emitState();
 
+    const isCastle =
+      moveResult.record.isCastleKingside || moveResult.record.isCastleQueenside;
+    const isKnight = moveResult.record.piece === 'n';
+    const isPromotion = Boolean(
+      moveResult.promotedTo || moveResult.record.promotion,
+    );
+    let captureImpactFired = false;
+
     await this.pieceManager.animateMove(moveResult, {
       onLanding: (sq, color) => {
         this.board.triggerRipple(sq, color);
+        if (isCastle) {
+          this.soundEngine.playCastle();
+        } else if (!captureImpactFired) {
+          this.soundEngine.playMove(isKnight);
+        }
       },
       onCaptureImpact: (evt) => {
+        captureImpactFired = true;
         this.board.triggerRipple(evt.square, evt.attackerColor);
+        this.shatterSystem.triggerShatter(evt);
+        this.soundEngine.playCapture(evt.attackerColor);
+        this.triggerCameraShake(SHAKE_DURATION_SECONDS, SHAKE_AMPLITUDE);
       },
     });
 
@@ -751,10 +1201,28 @@ export class ChessGameApp {
 
     this.isAnimating = false;
     this.syncBoardStatusAndAtmosphere();
-    this.emitState();
 
     const status = this.game.getStatus();
-    if (!status.isGameOver && status.turn !== this.playerColor) {
+    if (isPromotion) {
+      this.soundEngine.playPromotion();
+    }
+    if (status.isGameOver) {
+      const outcome: 'win' | 'loss' | 'draw' =
+        status.winner === this.playerColor
+          ? 'win'
+          : status.winner
+            ? 'loss'
+            : 'draw';
+      this.recordMatchOutcomeIfNeeded(status);
+      this.soundEngine.playGameOver(outcome);
+      this.scheduleEndgameOverlay(expectedSeq);
+    } else if (status.inCheck) {
+      this.soundEngine.playCheck();
+    }
+
+    this.emitState();
+
+    if (!this.inLobby && !status.isGameOver && status.turn !== this.playerColor) {
       this.scheduleAIMove(AI_RESPONSE_DELAY_MS);
     }
   }
@@ -816,7 +1284,12 @@ export class ChessGameApp {
   }
 
   private handlePointerDown = (event: PointerEvent): void => {
+    this.soundEngine.unlock();
     if (event.button !== 0) return;
+    if (this.inLobby || this.showEndgameOverlay) {
+      this.pointerDown = null;
+      return;
+    }
     this.pointerDown = {
       x: event.clientX,
       y: event.clientY,
@@ -844,7 +1317,14 @@ export class ChessGameApp {
     if (this.disposed) return;
 
     const isDragging = (event.buttons & 1) !== 0;
-    if (!this.templatesReady || this.isLoading || this.isAnimating || isDragging) {
+    if (
+      !this.templatesReady ||
+      this.isLoading ||
+      this.isAnimating ||
+      isDragging ||
+      this.inLobby ||
+      this.showEndgameOverlay
+    ) {
       this.board.setHoverSquare(null);
       this.pieceManager.setHoveredPiece(null);
       this.setHoveredPieceInfo(null);
@@ -919,7 +1399,7 @@ export class ChessGameApp {
   };
 
   private handleBoardClick(event: PointerEvent): void {
-    if (this.isBusy()) return;
+    if (this.inLobby || this.showEndgameOverlay || this.isBusy()) return;
 
     const status = this.game.getStatus();
     if (status.isGameOver || status.turn !== this.playerColor) return;
@@ -962,7 +1442,18 @@ export class ChessGameApp {
 
   private handleControlsStart = (): void => {
     // User manual orbit immediately cancels any active preset glide
+    this.isUserDraggingCamera = true;
     this.cameraTransition = null;
+  };
+
+  private handleControlsEnd = (): void => {
+    this.isUserDraggingCamera = false;
+    if (this.inLobby) {
+      this.lobbyOrbitAngle = Math.atan2(
+        this.camera.position.x,
+        this.camera.position.z,
+      );
+    }
   };
 
   private startCameraTransition(preset: CameraPreset, duration: number): void {
@@ -1022,17 +1513,69 @@ export class ChessGameApp {
     const delta = Math.min(this.clock.getDelta(), 0.1);
     this.elapsedSeconds += delta;
 
-    this.updateCameraTransition(delta);
+    if (this.inLobby && !this.isUserDraggingCamera && !this.cameraTransition) {
+      this.lobbyOrbitAngle += delta * LOBBY_ORBIT_SPEED;
+      this.lobbyScratchPos.set(
+        Math.sin(this.lobbyOrbitAngle) * LOBBY_ORBIT_RADIUS,
+        LOBBY_ORBIT_HEIGHT,
+        Math.cos(this.lobbyOrbitAngle) * LOBBY_ORBIT_RADIUS,
+      );
+      const blend = 1 - Math.exp(-3.2 * delta);
+      this.camera.position.lerp(this.lobbyScratchPos, blend);
+      this.controls.target.lerp(LOBBY_ORBIT_TARGET, blend);
+    } else {
+      this.updateCameraTransition(delta);
+    }
     this.controls.update();
 
     this.environment.update(delta, this.elapsedSeconds);
     this.board.update(delta, this.elapsedSeconds);
     this.pieceManager.update(delta);
+    this.shatterSystem.update(delta);
 
-    if (this.bloomEnabled) {
-      this.composer.render();
-    } else {
-      this.renderer.render(this.scene, this.camera);
+    let appliedShake = false;
+    if (this.shakeRemaining > 0) {
+      this.shakeRemaining = Math.max(0, this.shakeRemaining - delta);
+      const progress = this.shakeRemaining / Math.max(0.001, this.shakeDuration);
+      const damped = this.shakeAmplitude * progress * progress;
+      const t = this.elapsedSeconds * 58;
+      this.shakeOffset.set(
+        Math.sin(t) * damped,
+        Math.cos(t * 1.37) * damped * 0.72,
+        Math.sin(t * 0.83 + 1.1) * damped * 0.65,
+      );
+      this.camera.position.add(this.shakeOffset);
+      appliedShake = true;
+    }
+
+    try {
+      if (this.bloomEnabled) {
+        this.composer.render();
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+    } finally {
+      if (appliedShake) {
+        this.camera.position.sub(this.shakeOffset);
+      }
+    }
+
+    let shouldEmit = false;
+
+    // Live match timer (1 Hz UI updates without 60 Hz DOM churn)
+    if (
+      !this.inLobby &&
+      !this.isLoading &&
+      this.templatesReady &&
+      !this.pendingPromotion &&
+      !this.game.getStatus().isGameOver
+    ) {
+      this.matchElapsedSeconds += delta;
+      const wholeSeconds = Math.floor(this.matchElapsedSeconds);
+      if (wholeSeconds !== this.lastEmittedMatchSecond) {
+        this.lastEmittedMatchSecond = wholeSeconds;
+        shouldEmit = true;
+      }
     }
 
     // Smooth FPS reporting (~2 Hz)
@@ -1044,8 +1587,12 @@ export class ChessGameApp {
       this.fpsAccumSeconds = 0;
       if (nextFps !== this.fps) {
         this.fps = nextFps;
-        this.emitState();
+        shouldEmit = true;
       }
+    }
+
+    if (shouldEmit) {
+      this.emitState();
     }
   };
 }

@@ -6,6 +6,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { resolveAssetUrl } from '../utils/assetUrl';
 import type {
   AnimationName,
   AssetManifest,
@@ -561,7 +562,9 @@ export class InspectorApp {
 
     const settled = await Promise.allSettled(
       piecesToLoad.map(async (item) => {
-        const gltf = await this.loadGltfAsync(item.piece.modelPath);
+        const gltf = await this.loadGltfAsync(
+          resolveAssetUrl(item.piece.modelPath),
+        );
         return { ...item, gltf };
       }),
     );

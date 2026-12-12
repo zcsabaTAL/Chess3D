@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
+import { resolveAssetUrl } from '../utils/assetUrl';
 import type { ArenaVisualState, VisualQuality } from './types';
 
 const AMBER_HEX = 0xffb84d;
@@ -395,7 +396,7 @@ export class SanctumEnvironment {
       repeatX: number,
       repeatY: number,
     ): THREE.Texture => {
-      const tex = loader.load(path);
+      const tex = loader.load(resolveAssetUrl(path));
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.RepeatWrapping;
       tex.repeat.set(repeatX, repeatY);
@@ -406,13 +407,13 @@ export class SanctumEnvironment {
     };
 
     return {
-      parchmentAlbedo: loadTex('/assets/textures/parchment_marble_albedo.png', true, 1.5, 4.0),
-      parchmentRoughness: loadTex('/assets/textures/parchment_marble_roughness.png', false, 1.5, 4.0),
-      parchmentNormal: loadTex('/assets/textures/parchment_marble_normal.png', false, 1.5, 4.0),
-      obsidianAlbedo: loadTex('/assets/textures/obsidian_stone_albedo.png', true, 5.0, 5.0),
-      obsidianRoughness: loadTex('/assets/textures/obsidian_stone_roughness.png', false, 5.0, 5.0),
-      obsidianNormal: loadTex('/assets/textures/obsidian_stone_normal.png', false, 5.0, 5.0),
-      goldRoughness: loadTex('/assets/textures/antique_gold_roughness.png', false, 2.0, 2.0),
+      parchmentAlbedo: loadTex('assets/textures/parchment_marble_albedo.png', true, 1.5, 4.0),
+      parchmentRoughness: loadTex('assets/textures/parchment_marble_roughness.png', false, 1.5, 4.0),
+      parchmentNormal: loadTex('assets/textures/parchment_marble_normal.png', false, 1.5, 4.0),
+      obsidianAlbedo: loadTex('assets/textures/obsidian_stone_albedo.png', true, 5.0, 5.0),
+      obsidianRoughness: loadTex('assets/textures/obsidian_stone_roughness.png', false, 5.0, 5.0),
+      obsidianNormal: loadTex('assets/textures/obsidian_stone_normal.png', false, 5.0, 5.0),
+      goldRoughness: loadTex('assets/textures/antique_gold_roughness.png', false, 2.0, 2.0),
     };
   }
 

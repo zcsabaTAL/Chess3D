@@ -1,3 +1,4 @@
+import { resolveAssetUrl } from '../utils/assetUrl';
 import {
   ANIMATION_ORDER,
   PIECE_ORDER,
@@ -438,8 +439,9 @@ export class InspectorUI {
     }
 
     if (piece) {
-      if (this.conceptImage.getAttribute('src') !== piece.conceptPath) {
-        this.conceptImage.src = piece.conceptPath;
+      const conceptUrl = resolveAssetUrl(piece.conceptPath);
+      if (this.conceptImage.getAttribute('src') !== conceptUrl) {
+        this.conceptImage.src = conceptUrl;
         this.conceptImage.alt = `${piece.label} 2D concept art pair`;
       }
       if (isPair) {
