@@ -43,6 +43,16 @@ export const GAME_PLAYLIST: readonly MusicTrack[] = [
     title: 'CB2',
     path: 'assets/audio/game_04_cb2.mp3',
   },
+  {
+    id: 'csond',
+    title: 'Csönd',
+    path: 'assets/audio/game_05_csond.mp3',
+  },
+  {
+    id: 'gang',
+    title: 'Gang',
+    path: 'assets/audio/game_06_gang.mp3',
+  },
 ];
 
 const DEFAULT_VOLUME = 0.36;
