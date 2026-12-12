@@ -1,0 +1,25 @@
+{
+  "name": "chess3d",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Chess3D PoC — Headless Blender 5.3 Procedural GLB Asset Pipeline + Three.js Rig & Asset Inspector",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node --test src/chess/chess.test.ts",
+    "build:assets": "/Applications/Blender.app/Contents/MacOS/Blender --background --python-exit-code 1 --python scripts/blender/build_all_pieces.py",
+    "verify:assets": "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3 scripts/blender/verify_glbs.py"
+  },
+  "dependencies": {
+    "chess.js": "^1.4.0",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/three": "^0.170.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7"
+  }
+}

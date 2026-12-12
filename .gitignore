@@ -1,0 +1,12 @@
+node_modules/
+dist/
+scratch/
+*.blend
+*.blend1
+__pycache__/
+*.py[cod]
+.DS_Store
+.vite/
+*.log
+.env
+.env.*
