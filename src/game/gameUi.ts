@@ -16,6 +16,16 @@ import {
   type OpeningStarCount,
 } from '../chess/openings';
 import {
+  PUZZLES_CATALOG,
+  PUZZLE_THEME_LABELS,
+  PUZZLE_TIER_LABELS,
+  type PuzzleMode,
+  type PuzzleProgressEntry,
+  type PuzzleStarCount,
+  type PuzzleTheme,
+  type PuzzleTier,
+} from '../chess/puzzles';
+import {
   MAX_PROFILE_NAME_LEN,
   type LeaderboardRow,
 } from '../chess/profileStore';
@@ -71,6 +81,15 @@ export interface GameUIHandlers {
   onRequestTrainerHint: () => void;
   onNextTrainerOpening: () => void;
   onPlayMiddlegameFromTrainer: () => void;
+  onOpenPuzzleTrainer: (mode?: PuzzleMode) => void;
+  onExitPuzzleToArena: () => void;
+  onSelectPuzzle: (puzzleId: string) => void;
+  onSetPuzzleMode: (mode: PuzzleMode) => void;
+  onRestartPuzzle: () => void;
+  onStartNewPuzzleRush: () => void;
+  onRequestPuzzleHint: () => void;
+  onNextLibraryPuzzle: () => void;
+  onPlayPositionFromPuzzle: () => void;
 }
 
 const CAMERA_PRESET_ITEMS: ReadonlyArray<{ preset: CameraPreset; label: string }> = [
@@ -131,14 +150,31 @@ function formatMatchTime(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+function formatPuzzleClock(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatSignedRating(delta: number): string {
+  if (delta > 0) return `+${delta}`;
+  if (delta < 0) return `${delta}`;
+  return '±0';
+}
+
 function formatSignedElo(delta: number): string {
   if (delta > 0) return `+${delta} Elo`;
   if (delta < 0) return `${delta} Elo`;
   return '±0 Elo';
 }
 
-function appendStarsDom(host: HTMLElement, stars: OpeningStarCount): void {
+function appendStarsDom(
+  host: HTMLElement,
+  stars: OpeningStarCount | PuzzleStarCount,
+): void {
   host.replaceChildren();
+  host.setAttribute('role', 'img');
   host.setAttribute('aria-label', `${stars} of 3 stars`);
   for (let i = 1; i <= 3; i++) {
     const isFilled = i <= stars;
@@ -151,6 +187,53 @@ function appendStarsDom(host: HTMLElement, stars: OpeningStarCount): void {
     host.append(span);
   }
 }
+
+function appendRushHeartsDom(
+  host: HTMLElement,
+  lives: number,
+  maxLives: number,
+): void {
+  host.replaceChildren();
+  host.setAttribute('role', 'img');
+  host.setAttribute('aria-label', `${lives} of ${maxLives} lives remaining`);
+  for (let i = 1; i <= maxLives; i++) {
+    const alive = i <= lives;
+    const span = el(
+      'span',
+      alive ? 'puzzle-rush-heart is-alive' : 'puzzle-rush-heart is-lost',
+      '♥',
+    );
+    span.setAttribute('aria-hidden', 'true');
+    host.append(span);
+  }
+}
+
+const PUZZLE_TIER_FILTERS: ReadonlyArray<{
+  id: 'all' | PuzzleTier;
+  label: string;
+}> = [
+  { id: 'all', label: 'All' },
+  { id: 'beginner', label: 'Beginner' },
+  { id: 'tactical', label: 'Tactical' },
+  { id: 'club', label: 'Club' },
+  { id: 'master', label: 'Master' },
+];
+
+const PUZZLE_THEME_FILTERS: ReadonlyArray<{
+  id: 'all' | PuzzleTheme;
+  label: string;
+}> = [
+  { id: 'all', label: 'All Themes' },
+  { id: 'mate_in_1', label: PUZZLE_THEME_LABELS.mate_in_1 },
+  { id: 'mate_in_2', label: PUZZLE_THEME_LABELS.mate_in_2 },
+  { id: 'mate_in_3', label: PUZZLE_THEME_LABELS.mate_in_3 },
+  { id: 'fork', label: PUZZLE_THEME_LABELS.fork },
+  { id: 'pin_skewer', label: 'Pin / Skewer' },
+  { id: 'sacrifice', label: PUZZLE_THEME_LABELS.sacrifice },
+  { id: 'discovered_attack', label: PUZZLE_THEME_LABELS.discovered_attack },
+  { id: 'deflection', label: PUZZLE_THEME_LABELS.deflection },
+  { id: 'promotion', label: PUZZLE_THEME_LABELS.promotion },
+];
 
 function formatAssistSummary(aiHintsUsed: number, undosUsed: number): string {
   const parts: string[] = [];
@@ -171,6 +254,7 @@ export class GameUI {
   private readonly topbar: HTMLElement;
   private readonly lobbyBtn: HTMLButtonElement;
   private readonly openingsModeBtn: HTMLButtonElement;
+  private readonly puzzlesModeBtn: HTMLButtonElement;
   private readonly trainerToArenaBtn: HTMLButtonElement;
   private readonly playSideBtn: HTMLButtonElement;
   private readonly playSideDot: HTMLElement;
@@ -259,6 +343,7 @@ export class GameUI {
   private readonly lobbyEnterBtn: HTMLButtonElement;
   private readonly lobbyNewMatchBtn: HTMLButtonElement;
   private readonly lobbyOpeningsBtn: HTMLButtonElement;
+  private readonly lobbyPuzzlesBtn: HTMLButtonElement;
   private readonly lobbyInspectorBtn: HTMLButtonElement;
   private readonly lobbyTrackLabel: HTMLElement;
   private readonly lobbyExportBtn: HTMLButtonElement;
@@ -322,11 +407,60 @@ export class GameUI {
   private readonly trainerRetryDrillBtn: HTMLButtonElement;
   private readonly trainerNextBtn: HTMLButtonElement;
 
+  // Tactics Puzzles & Puzzle Rush Overlay HUD (Left Picker/Rush + Right Coach)
+  private readonly puzzleHud: HTMLElement;
+  private readonly puzzleLibraryView: HTMLElement;
+  private readonly puzzleRatingBadge: HTMLElement;
+  private readonly puzzleBestRushBadge: HTMLElement;
+  private readonly puzzleMasterySummary: HTMLElement;
+  private readonly puzzleMasteryFill: HTMLElement;
+  private readonly puzzleTierButtons = new Map<'all' | PuzzleTier, HTMLButtonElement>();
+  private readonly puzzleThemeSelect: HTMLSelectElement;
+  private readonly puzzleList: HTMLElement;
+  private readonly puzzleRushCard: HTMLElement;
+  private readonly rushLivesHost: HTMLElement;
+  private readonly rushScoreValue: HTMLElement;
+  private readonly rushStreakValue: HTMLElement;
+  private readonly rushRatingValue: HTMLElement;
+  private readonly rushBestValue: HTMLElement;
+  private readonly puzzleModeLibraryBtn: HTMLButtonElement;
+  private readonly puzzleModeRushBtn: HTMLButtonElement;
+  private readonly puzzleTierRatingBadge: HTMLElement;
+  private readonly puzzleSideBadge: HTMLElement;
+  private readonly puzzleRushIndexBadge: HTMLElement;
+  private readonly puzzleTitleEl: HTMLElement;
+  private readonly puzzleThemeTags: HTMLElement;
+  private readonly puzzleProgressEl: HTMLElement;
+  private readonly puzzleTimerEl: HTMLElement;
+  private readonly puzzleStatsEl: HTMLElement;
+  private readonly puzzleFeedbackBox: HTMLElement;
+  private readonly puzzleHintBtn: HTMLButtonElement;
+  private readonly puzzleRestartBtn: HTMLButtonElement;
+  private readonly puzzleRestartRushBtn: HTMLButtonElement;
+  private readonly puzzleSolvedCard: HTMLElement;
+  private readonly puzzleSolvedStars: HTMLElement;
+  private readonly puzzleSolvedHeading: HTMLElement;
+  private readonly puzzleRatingDeltaBadge: HTMLElement;
+  private readonly puzzleSolvedExplanation: HTMLElement;
+  private readonly puzzleSolvedMeta: HTMLElement;
+  private readonly puzzleNextBtn: HTMLButtonElement;
+  private readonly puzzleReplayBtn: HTMLButtonElement;
+  private readonly puzzlePracticeAiBtn: HTMLButtonElement;
+  private readonly puzzleRushOverCard: HTMLElement;
+  private readonly puzzleRushOverHeading: HTMLElement;
+  private readonly puzzleRushOverScore: HTMLElement;
+  private readonly puzzleRushNewBestBadge: HTMLElement;
+  private readonly puzzleRushOverBest: HTMLElement;
+  private readonly puzzleRushOverRating: HTMLElement;
+  private readonly puzzleRushAgainBtn: HTMLButtonElement;
+  private readonly puzzleRushToLibraryBtn: HTMLButtonElement;
+
   private currentPlayerColor: ChessColor = 'w';
   private currentDifficulty: AIDifficulty = 'tactical';
   private currentQuality: VisualQuality = 'high';
   private currentInLobby = true;
   private currentInOpeningTrainer = false;
+  private currentInPuzzleTrainer = false;
   private currentShowEndgameOverlay = false;
   private currentActiveProfileId = 'profile_default';
   private currentActiveProfileName = 'Player 1';
@@ -341,6 +475,13 @@ export class GameUI {
   private lastTrainerListKey = '';
   private lastOpeningProgress: Record<string, OpeningProgressEntry> = {};
   private lastTrainerOpeningId: string = OPENINGS_CATALOG[0].id;
+  private puzzleTierFilter: 'all' | PuzzleTier = 'all';
+  private puzzleThemeFilter: 'all' | PuzzleTheme = 'all';
+  private lastPuzzleListKey = '';
+  private lastPuzzleProgress: Record<string, PuzzleProgressEntry> = {};
+  private lastActivePuzzleId: string = PUZZLES_CATALOG[0].id;
+  private lastPuzzleTagsId = '';
+  private lastRushLivesKey = '';
 
   // Two-step confirmation & feedback timers
   private resignArmed = false;
@@ -390,6 +531,15 @@ export class GameUI {
       this.handlers.onOpenOpeningTrainer();
     });
 
+    this.puzzlesModeBtn = el('button', 'game-btn game-btn-puzzles', 'Puzzles');
+    this.puzzlesModeBtn.type = 'button';
+    this.puzzlesModeBtn.dataset.testid = 'mode-puzzles';
+    this.puzzlesModeBtn.addEventListener('click', () => {
+      if (this.currentInPuzzleTrainer) return;
+      this.disarmResign();
+      this.handlers.onOpenPuzzleTrainer();
+    });
+
     const inspectorModeBtn = el('button', 'game-btn game-btn-inspector', 'Rig Inspector');
     inspectorModeBtn.type = 'button';
     inspectorModeBtn.dataset.testid = 'mode-inspector';
@@ -398,7 +548,13 @@ export class GameUI {
       this.handlers.onSwitchToInspector();
     });
 
-    leftCluster.append(brand, this.lobbyBtn, this.openingsModeBtn, inspectorModeBtn);
+    leftCluster.append(
+      brand,
+      this.lobbyBtn,
+      this.openingsModeBtn,
+      this.puzzlesModeBtn,
+      inspectorModeBtn,
+    );
 
     const actionsCluster = el('div', 'topbar-cluster topbar-actions');
 
@@ -407,7 +563,11 @@ export class GameUI {
     this.trainerToArenaBtn.dataset.testid = 'btn-trainer-to-arena';
     this.trainerToArenaBtn.hidden = true;
     this.trainerToArenaBtn.addEventListener('click', () => {
-      this.handlers.onExitTrainerToArena();
+      if (this.currentInPuzzleTrainer) {
+        this.handlers.onExitPuzzleToArena();
+      } else {
+        this.handlers.onExitTrainerToArena();
+      }
     });
 
     // Play as White / Black toggle
@@ -1321,6 +1481,19 @@ export class GameUI {
       this.handlers.onOpenOpeningTrainer();
     });
 
+    this.lobbyPuzzlesBtn = el(
+      'button',
+      'lobby-cta lobby-cta-puzzles',
+      `Tactics Puzzles (0/${PUZZLES_CATALOG.length * 3} ★)`,
+    );
+    this.lobbyPuzzlesBtn.type = 'button';
+    this.lobbyPuzzlesBtn.dataset.testid = 'lobby-puzzles';
+    this.lobbyPuzzlesBtn.disabled = true;
+    this.lobbyPuzzlesBtn.addEventListener('click', () => {
+      this.disarmResetElo();
+      this.handlers.onOpenPuzzleTrainer();
+    });
+
     this.lobbyInspectorBtn = el('button', 'lobby-cta lobby-cta-ghost', 'Rig Inspector');
     this.lobbyInspectorBtn.type = 'button';
     this.lobbyInspectorBtn.dataset.testid = 'lobby-inspector';
@@ -1333,6 +1506,7 @@ export class GameUI {
       this.lobbyEnterBtn,
       this.lobbyNewMatchBtn,
       this.lobbyOpeningsBtn,
+      this.lobbyPuzzlesBtn,
       this.lobbyInspectorBtn,
     );
 
@@ -1630,6 +1804,416 @@ export class GameUI {
     this.trainerHud.append(trainerPicker, trainerCoachCard);
     rootOverlayHost.append(this.trainerHud);
 
+    // 11. Tactics Puzzles & Puzzle Rush Overlay HUD (Left Picker/Rush + Right Coach)
+    this.puzzleHud = el('div', 'puzzle-hud');
+    this.puzzleHud.dataset.testid = 'puzzle-hud';
+    this.puzzleHud.hidden = true;
+
+    const puzzlePicker = el('aside', 'puzzle-picker');
+    puzzlePicker.dataset.testid = 'puzzle-picker';
+    puzzlePicker.setAttribute('aria-label', 'Tactics Puzzle Library and Rush Status');
+
+    // 11a. Library Picker View inside Left Panel
+    this.puzzleLibraryView = el('div', 'puzzle-library-view');
+
+    const puzzlePickerHeader = el('div', 'puzzle-picker-header');
+    const puzzlePickerTitle = el('div', 'puzzle-picker-title', 'TACTICS PUZZLES');
+
+    const puzzlePickerStats = el('div', 'puzzle-picker-stats-row');
+    this.puzzleRatingBadge = el('span', 'puzzle-rating-badge', 'Rating: 0');
+    this.puzzleRatingBadge.dataset.testid = 'puzzle-rating-badge';
+    this.puzzleBestRushBadge = el('span', 'puzzle-best-rush-badge', 'Best Rush: 0');
+    this.puzzleBestRushBadge.dataset.testid = 'puzzle-best-rush-badge';
+    puzzlePickerStats.append(this.puzzleRatingBadge, this.puzzleBestRushBadge);
+
+    this.puzzleMasterySummary = el(
+      'div',
+      'puzzle-mastery-summary',
+      `0 / ${PUZZLES_CATALOG.length * 3} ★ · 0 / ${PUZZLES_CATALOG.length} Solved`,
+    );
+    this.puzzleMasterySummary.dataset.testid = 'puzzle-mastery-summary';
+
+    const puzzleMasteryTrack = el('div', 'puzzle-mastery-track');
+    this.puzzleMasteryFill = el('div', 'puzzle-mastery-fill');
+    puzzleMasteryTrack.append(this.puzzleMasteryFill);
+
+    const puzzleTierRow = el('div', 'puzzle-tier-row');
+    puzzleTierRow.setAttribute('role', 'group');
+    puzzleTierRow.setAttribute('aria-label', 'Filter puzzles by tier');
+
+    for (const item of PUZZLE_TIER_FILTERS) {
+      const btn = el(
+        'button',
+        item.id === 'all' ? 'puzzle-tier-btn is-active' : 'puzzle-tier-btn',
+        item.label,
+      );
+      btn.type = 'button';
+      btn.dataset.testid = `puzzle-tier-${item.id}`;
+      btn.setAttribute('aria-pressed', String(item.id === 'all'));
+      btn.addEventListener('click', () => {
+        this.setPuzzleTierFilter(item.id);
+      });
+      this.puzzleTierButtons.set(item.id, btn);
+      puzzleTierRow.append(btn);
+    }
+
+    this.puzzleThemeSelect = el('select', 'puzzle-theme-select');
+    this.puzzleThemeSelect.dataset.testid = 'puzzle-theme-select';
+    this.puzzleThemeSelect.setAttribute('aria-label', 'Filter puzzles by theme');
+    for (const themeItem of PUZZLE_THEME_FILTERS) {
+      const optionEl = document.createElement('option');
+      optionEl.value = themeItem.id;
+      optionEl.textContent = themeItem.label;
+      this.puzzleThemeSelect.append(optionEl);
+    }
+    this.puzzleThemeSelect.value = 'all';
+    this.puzzleThemeSelect.addEventListener('change', () => {
+      this.setPuzzleThemeFilter(
+        this.puzzleThemeSelect.value as 'all' | PuzzleTheme,
+      );
+    });
+
+    puzzlePickerHeader.append(
+      puzzlePickerTitle,
+      puzzlePickerStats,
+      this.puzzleMasterySummary,
+      puzzleMasteryTrack,
+      puzzleTierRow,
+      this.puzzleThemeSelect,
+    );
+
+    this.puzzleList = el('div', 'puzzle-list');
+    this.puzzleLibraryView.append(puzzlePickerHeader, this.puzzleList);
+
+    // 11b. Compact Rush Status Card inside Left Panel (shown in Puzzle Rush Mode)
+    this.puzzleRushCard = el('div', 'puzzle-rush-card');
+    this.puzzleRushCard.dataset.testid = 'puzzle-rush-card';
+    this.puzzleRushCard.hidden = true;
+
+    const rushEyebrow = el('div', 'puzzle-rush-eyebrow', 'PUZZLE RUSH');
+    this.rushLivesHost = el('div', 'puzzle-rush-lives');
+    this.rushLivesHost.dataset.testid = 'rush-lives';
+    appendRushHeartsDom(this.rushLivesHost, 3, 3);
+
+    const rushStatsGrid = el('div', 'puzzle-rush-grid');
+
+    const rushScoreCell = el('div', 'puzzle-rush-stat');
+    rushScoreCell.append(el('span', 'puzzle-rush-stat-label', 'Rush Score'));
+    this.rushScoreValue = el('span', 'puzzle-rush-stat-value is-accent', '0');
+    this.rushScoreValue.dataset.testid = 'rush-score';
+    rushScoreCell.append(this.rushScoreValue);
+
+    const rushStreakCell = el('div', 'puzzle-rush-stat');
+    rushStreakCell.append(el('span', 'puzzle-rush-stat-label', 'Streak'));
+    this.rushStreakValue = el('span', 'puzzle-rush-stat-value', '0');
+    this.rushStreakValue.dataset.testid = 'rush-streak';
+    rushStreakCell.append(this.rushStreakValue);
+
+    const rushRatingCell = el('div', 'puzzle-rush-stat');
+    rushRatingCell.append(el('span', 'puzzle-rush-stat-label', 'Puzzle Rating'));
+    this.rushRatingValue = el('span', 'puzzle-rush-stat-value', '0');
+    this.rushRatingValue.dataset.testid = 'rush-rating';
+    rushRatingCell.append(this.rushRatingValue);
+
+    const rushBestCell = el('div', 'puzzle-rush-stat');
+    rushBestCell.append(el('span', 'puzzle-rush-stat-label', 'Best Rush'));
+    this.rushBestValue = el('span', 'puzzle-rush-stat-value', '0');
+    this.rushBestValue.dataset.testid = 'rush-best';
+    rushBestCell.append(this.rushBestValue);
+
+    rushStatsGrid.append(
+      rushScoreCell,
+      rushStreakCell,
+      rushRatingCell,
+      rushBestCell,
+    );
+
+    const exitRushBtn = el(
+      'button',
+      'puzzle-action-btn puzzle-exit-rush-btn',
+      'Exit Rush to Library',
+    );
+    exitRushBtn.type = 'button';
+    exitRushBtn.dataset.testid = 'puzzle-btn-exit-rush';
+    exitRushBtn.addEventListener('click', () => {
+      this.handlers.onSetPuzzleMode('library');
+    });
+
+    this.puzzleRushCard.append(
+      rushEyebrow,
+      this.rushLivesHost,
+      rushStatsGrid,
+      exitRushBtn,
+    );
+
+    puzzlePicker.append(this.puzzleLibraryView, this.puzzleRushCard);
+
+    // 11c. Right Coach Card
+    const puzzleCoachCard = el('aside', 'puzzle-coach-card');
+    puzzleCoachCard.dataset.testid = 'puzzle-coach-card';
+    puzzleCoachCard.setAttribute('aria-label', 'Tactics Puzzle Coach');
+
+    const puzzleModeSwitch = el('div', 'puzzle-mode-switch');
+    puzzleModeSwitch.setAttribute('role', 'group');
+    puzzleModeSwitch.setAttribute('aria-label', 'Puzzle mode');
+
+    this.puzzleModeLibraryBtn = el(
+      'button',
+      'puzzle-mode-btn is-active',
+      'Library',
+    );
+    this.puzzleModeLibraryBtn.type = 'button';
+    this.puzzleModeLibraryBtn.dataset.testid = 'puzzle-mode-library';
+    this.puzzleModeLibraryBtn.setAttribute('aria-pressed', 'true');
+    this.puzzleModeLibraryBtn.addEventListener('click', () => {
+      this.handlers.onSetPuzzleMode('library');
+    });
+
+    this.puzzleModeRushBtn = el('button', 'puzzle-mode-btn', 'Puzzle Rush');
+    this.puzzleModeRushBtn.type = 'button';
+    this.puzzleModeRushBtn.dataset.testid = 'puzzle-mode-rush';
+    this.puzzleModeRushBtn.setAttribute('aria-pressed', 'false');
+    this.puzzleModeRushBtn.addEventListener('click', () => {
+      this.handlers.onSetPuzzleMode('rush');
+    });
+    puzzleModeSwitch.append(this.puzzleModeLibraryBtn, this.puzzleModeRushBtn);
+
+    const puzzleIdentity = el('div', 'puzzle-coach-identity');
+    const puzzleBadges = el('div', 'puzzle-coach-badges');
+    this.puzzleTierRatingBadge = el(
+      'span',
+      'puzzle-tier-pill',
+      'BEGINNER · 420',
+    );
+    this.puzzleSideBadge = el('span', 'trainer-side-pill is-white', 'White');
+    this.puzzleRushIndexBadge = el('span', 'puzzle-rush-index-pill', '#1 / 48');
+    this.puzzleRushIndexBadge.hidden = true;
+    puzzleBadges.append(
+      this.puzzleTierRatingBadge,
+      this.puzzleSideBadge,
+      this.puzzleRushIndexBadge,
+    );
+
+    this.puzzleTitleEl = el(
+      'h2',
+      'puzzle-title',
+      PUZZLES_CATALOG[0].title,
+    );
+    this.puzzleThemeTags = el('div', 'puzzle-theme-tags');
+    puzzleIdentity.append(
+      puzzleBadges,
+      this.puzzleTitleEl,
+      this.puzzleThemeTags,
+    );
+
+    const puzzleMetrics = el('div', 'puzzle-metrics-row');
+    this.puzzleProgressEl = el('div', 'puzzle-progress-pill', 'Move 0 of 1');
+    this.puzzleProgressEl.dataset.testid = 'puzzle-progress';
+
+    this.puzzleTimerEl = el('div', 'puzzle-timer-pill', '0:00 / 0:15 par');
+    this.puzzleTimerEl.dataset.testid = 'puzzle-timer';
+
+    this.puzzleStatsEl = el(
+      'div',
+      'puzzle-stats-pill',
+      'Hints: 0 · Mistakes: 0',
+    );
+    this.puzzleStatsEl.dataset.testid = 'puzzle-stats';
+    puzzleMetrics.append(
+      this.puzzleProgressEl,
+      this.puzzleTimerEl,
+      this.puzzleStatsEl,
+    );
+
+    this.puzzleFeedbackBox = el('div', 'puzzle-feedback-box', '');
+    this.puzzleFeedbackBox.dataset.testid = 'puzzle-feedback';
+    this.puzzleFeedbackBox.dataset.kind = 'info';
+    this.puzzleFeedbackBox.setAttribute('role', 'status');
+    this.puzzleFeedbackBox.setAttribute('aria-live', 'polite');
+
+    const puzzleActions = el('div', 'puzzle-coach-actions');
+    this.puzzleHintBtn = el('button', 'puzzle-action-btn is-hint', 'Hint');
+    this.puzzleHintBtn.type = 'button';
+    this.puzzleHintBtn.dataset.testid = 'puzzle-btn-hint';
+    this.puzzleHintBtn.addEventListener('click', () => {
+      this.handlers.onRequestPuzzleHint();
+    });
+
+    this.puzzleRestartBtn = el('button', 'puzzle-action-btn', 'Restart');
+    this.puzzleRestartBtn.type = 'button';
+    this.puzzleRestartBtn.dataset.testid = 'puzzle-btn-restart';
+    this.puzzleRestartBtn.addEventListener('click', () => {
+      this.handlers.onRestartPuzzle();
+    });
+
+    this.puzzleRestartRushBtn = el(
+      'button',
+      'puzzle-action-btn is-rush-restart',
+      'Restart Rush',
+    );
+    this.puzzleRestartRushBtn.type = 'button';
+    this.puzzleRestartRushBtn.dataset.testid = 'puzzle-btn-restart-rush';
+    this.puzzleRestartRushBtn.hidden = true;
+    this.puzzleRestartRushBtn.addEventListener('click', () => {
+      this.handlers.onStartNewPuzzleRush();
+    });
+
+    puzzleActions.append(
+      this.puzzleHintBtn,
+      this.puzzleRestartBtn,
+      this.puzzleRestartRushBtn,
+    );
+
+    // 11d. Solved Card (Library Mode)
+    this.puzzleSolvedCard = el('div', 'puzzle-solved-card');
+    this.puzzleSolvedCard.dataset.testid = 'puzzle-solved-card';
+    this.puzzleSolvedCard.hidden = true;
+
+    this.puzzleSolvedStars = el('div', 'puzzle-solved-stars');
+    this.puzzleSolvedStars.dataset.testid = 'puzzle-solved-stars';
+
+    const solvedHeadRow = el('div', 'puzzle-solved-head-row');
+    this.puzzleSolvedHeading = el(
+      'div',
+      'puzzle-solved-heading',
+      'Puzzle Solved!',
+    );
+    this.puzzleRatingDeltaBadge = el(
+      'span',
+      'puzzle-rating-delta-badge',
+      '+20 Rating',
+    );
+    this.puzzleRatingDeltaBadge.dataset.testid = 'puzzle-rating-delta';
+    this.puzzleRatingDeltaBadge.hidden = true;
+    solvedHeadRow.append(this.puzzleSolvedHeading, this.puzzleRatingDeltaBadge);
+
+    this.puzzleSolvedExplanation = el('p', 'puzzle-solved-explanation', '');
+    this.puzzleSolvedMeta = el('div', 'puzzle-solved-meta', '');
+
+    const solvedActions = el('div', 'puzzle-solved-actions');
+    this.puzzleNextBtn = el(
+      'button',
+      'puzzle-complete-btn is-primary',
+      'Next Puzzle',
+    );
+    this.puzzleNextBtn.type = 'button';
+    this.puzzleNextBtn.dataset.testid = 'puzzle-btn-next';
+    this.puzzleNextBtn.addEventListener('click', () => {
+      this.handlers.onNextLibraryPuzzle();
+    });
+
+    this.puzzleReplayBtn = el(
+      'button',
+      'puzzle-complete-btn is-accent',
+      'Replay',
+    );
+    this.puzzleReplayBtn.type = 'button';
+    this.puzzleReplayBtn.dataset.testid = 'puzzle-btn-replay';
+    this.puzzleReplayBtn.addEventListener('click', () => {
+      this.handlers.onRestartPuzzle();
+    });
+
+    this.puzzlePracticeAiBtn = el(
+      'button',
+      'puzzle-complete-btn',
+      'Practice vs AI',
+    );
+    this.puzzlePracticeAiBtn.type = 'button';
+    this.puzzlePracticeAiBtn.dataset.testid = 'puzzle-btn-practice-ai';
+    this.puzzlePracticeAiBtn.addEventListener('click', () => {
+      this.handlers.onPlayPositionFromPuzzle();
+    });
+
+    solvedActions.append(
+      this.puzzleNextBtn,
+      this.puzzleReplayBtn,
+      this.puzzlePracticeAiBtn,
+    );
+
+    this.puzzleSolvedCard.append(
+      this.puzzleSolvedStars,
+      solvedHeadRow,
+      this.puzzleSolvedExplanation,
+      this.puzzleSolvedMeta,
+      solvedActions,
+    );
+
+    // 11e. Rush Over Card (Puzzle Rush Mode)
+    this.puzzleRushOverCard = el('div', 'puzzle-rush-over');
+    this.puzzleRushOverCard.dataset.testid = 'puzzle-rush-over';
+    this.puzzleRushOverCard.hidden = true;
+
+    this.puzzleRushOverHeading = el(
+      'div',
+      'puzzle-rush-over-heading',
+      'PUZZLE RUSH OVER',
+    );
+    const rushScoreRow = el('div', 'puzzle-rush-over-score-row');
+    this.puzzleRushOverScore = el('div', 'puzzle-rush-over-score', '0');
+    this.puzzleRushNewBestBadge = el(
+      'span',
+      'puzzle-rush-new-best',
+      'NEW BEST!',
+    );
+    this.puzzleRushNewBestBadge.hidden = true;
+    rushScoreRow.append(this.puzzleRushOverScore, this.puzzleRushNewBestBadge);
+
+    this.puzzleRushOverBest = el('div', 'puzzle-rush-over-meta', 'Best Rush: 0');
+    this.puzzleRushOverRating = el(
+      'div',
+      'puzzle-rush-over-meta',
+      'Puzzle Rating: 0 (±0)',
+    );
+
+    const rushOverActions = el('div', 'puzzle-solved-actions');
+    this.puzzleRushAgainBtn = el(
+      'button',
+      'puzzle-complete-btn is-primary',
+      'Play Rush Again',
+    );
+    this.puzzleRushAgainBtn.type = 'button';
+    this.puzzleRushAgainBtn.dataset.testid = 'puzzle-btn-rush-again';
+    this.puzzleRushAgainBtn.addEventListener('click', () => {
+      this.handlers.onStartNewPuzzleRush();
+    });
+
+    this.puzzleRushToLibraryBtn = el(
+      'button',
+      'puzzle-complete-btn',
+      'Back to Library',
+    );
+    this.puzzleRushToLibraryBtn.type = 'button';
+    this.puzzleRushToLibraryBtn.dataset.testid = 'puzzle-btn-rush-to-library';
+    this.puzzleRushToLibraryBtn.addEventListener('click', () => {
+      this.handlers.onSetPuzzleMode('library');
+    });
+
+    rushOverActions.append(
+      this.puzzleRushAgainBtn,
+      this.puzzleRushToLibraryBtn,
+    );
+
+    this.puzzleRushOverCard.append(
+      this.puzzleRushOverHeading,
+      rushScoreRow,
+      this.puzzleRushOverBest,
+      this.puzzleRushOverRating,
+      rushOverActions,
+    );
+
+    puzzleCoachCard.append(
+      puzzleModeSwitch,
+      puzzleIdentity,
+      puzzleMetrics,
+      this.puzzleFeedbackBox,
+      puzzleActions,
+      this.puzzleSolvedCard,
+      this.puzzleRushOverCard,
+    );
+
+    this.puzzleHud.append(puzzlePicker, puzzleCoachCard);
+    rootOverlayHost.append(this.puzzleHud);
+
     window.addEventListener('keydown', this.handleKeyDown);
   }
 
@@ -1666,6 +2250,7 @@ export class GameUI {
     this.currentQuality = state.quality;
     this.currentInLobby = state.inLobby;
     this.currentInOpeningTrainer = state.inOpeningTrainer;
+    this.currentInPuzzleTrainer = state.inPuzzleTrainer;
     this.currentShowEndgameOverlay = state.showEndgameOverlay;
 
     const shouldSyncLobbyDraft =
@@ -1688,7 +2273,8 @@ export class GameUI {
     }
 
     const hideArenaHud = state.inLobby;
-    const hideMatchHud = state.inLobby || state.inOpeningTrainer;
+    const inAnyTrainer = state.inOpeningTrainer || state.inPuzzleTrainer;
+    const hideMatchHud = state.inLobby || inAnyTrainer;
     this.hudRoot.classList.toggle('is-hud-hidden', hideArenaHud);
     this.hudRoot.setAttribute('aria-hidden', String(hideArenaHud));
     this.topbar.classList.toggle('is-hud-hidden', hideArenaHud);
@@ -1698,18 +2284,22 @@ export class GameUI {
     this.capturedTray.classList.toggle('is-hud-hidden', hideMatchHud);
     this.cameraBar.classList.toggle('is-hud-hidden', hideArenaHud);
 
-    // 1. Topbar controls (Opening Trainer vs Live Match)
+    // 1. Topbar controls (Opening Trainer / Puzzles vs Live Match)
     this.openingsModeBtn.classList.toggle('is-active', state.inOpeningTrainer);
     this.openingsModeBtn.setAttribute('aria-pressed', String(state.inOpeningTrainer));
     this.openingsModeBtn.disabled = state.isLoading;
 
-    this.trainerToArenaBtn.hidden = !state.inOpeningTrainer;
-    this.playSideBtn.hidden = state.inOpeningTrainer;
-    this.difficultySelect.hidden = state.inOpeningTrainer;
-    this.aiMoveBtn.hidden = state.inOpeningTrainer;
-    this.undoBtn.hidden = state.inOpeningTrainer;
-    this.resignBtn.hidden = state.inOpeningTrainer;
-    this.newGameBtn.hidden = state.inOpeningTrainer;
+    this.puzzlesModeBtn.classList.toggle('is-active', state.inPuzzleTrainer);
+    this.puzzlesModeBtn.setAttribute('aria-pressed', String(state.inPuzzleTrainer));
+    this.puzzlesModeBtn.disabled = state.isLoading;
+
+    this.trainerToArenaBtn.hidden = !inAnyTrainer;
+    this.playSideBtn.hidden = inAnyTrainer;
+    this.difficultySelect.hidden = inAnyTrainer;
+    this.aiMoveBtn.hidden = inAnyTrainer;
+    this.undoBtn.hidden = inAnyTrainer;
+    this.resignBtn.hidden = inAnyTrainer;
+    this.newGameBtn.hidden = inAnyTrainer;
 
     const isWhite = state.playerColor === 'w';
     this.playSideText.textContent = isWhite ? 'Play as White' : 'Play as Black';
@@ -1925,6 +2515,9 @@ export class GameUI {
 
     // 9. Opening Trainer Overlay HUD
     this.syncTrainerHud(state);
+
+    // 10. Tactics Puzzles & Puzzle Rush Overlay HUD
+    this.syncPuzzleHud(state);
   }
 
   public destroy(): void {
@@ -2353,6 +2946,13 @@ export class GameUI {
     this.lobbyOpeningsBtn.textContent = `Opening Trainer (${state.openingMastery.totalStars}/${state.openingMastery.maxStars} ★)`;
     this.lobbyOpeningsBtn.disabled = state.isLoading || Boolean(state.loadError);
 
+    const puzzleSummarySuffix =
+      state.puzzleStats.rating > 0
+        ? `${state.puzzleMastery.totalStars}/${state.puzzleMastery.maxStars} ★ · ${state.puzzleStats.rating}`
+        : `${state.puzzleMastery.totalStars}/${state.puzzleMastery.maxStars} ★`;
+    this.lobbyPuzzlesBtn.textContent = `Tactics Puzzles (${puzzleSummarySuffix})`;
+    this.lobbyPuzzlesBtn.disabled = state.isLoading || Boolean(state.loadError);
+
     // Lobby Audio Track Label
     const lobbyMusicAudible = state.musicEnabled && !state.isMuted;
     const trackTitle = state.currentTrackTitle || 'Sanctum Dichotomy';
@@ -2649,27 +3249,327 @@ export class GameUI {
       trainerState.stepHintLevel >= 2;
     this.trainerRestartBtn.disabled = state.isLoading;
 
-    this.trainerCompleteCard.hidden = !trainerState.completed;
-    if (trainerState.completed) {
-      if (isDrill && trainerState.evaluation) {
-        this.trainerCompleteStars.hidden = false;
-        appendStarsDom(this.trainerCompleteStars, trainerState.evaluation.stars);
-        this.trainerCompleteHeading.textContent = trainerState.evaluation.isMastered
-          ? 'Opening Mastered!'
-          : 'Drill Complete';
-        this.trainerCompleteSummary.textContent = trainerState.evaluation.summary;
-        this.trainerCompleteMeta.hidden = false;
-        this.trainerCompleteMeta.textContent = `Think: ${trainerState.evaluation.thinkTimeSec.toFixed(1)}s / ${trainerState.evaluation.parSeconds}s par · Hints: ${trainerState.evaluation.hintsUsed} · Mistakes: ${trainerState.evaluation.mistakes}`;
-        this.trainerRetryDrillBtn.textContent = 'Retry Drill';
-      } else {
-        this.trainerCompleteStars.hidden = true;
-        this.trainerCompleteHeading.textContent = 'Guided Line Complete';
-        this.trainerCompleteSummary.textContent =
-          'Nice work! Switch to Drill mode to play from memory and earn ★★★.';
-        this.trainerCompleteMeta.hidden = true;
-        this.trainerCompleteMeta.textContent = '';
-        this.trainerRetryDrillBtn.textContent = 'Try Drill';
+      this.trainerCompleteCard.hidden = !trainerState.completed;
+      if (trainerState.completed) {
+        if (isDrill && trainerState.evaluation) {
+          this.trainerCompleteStars.hidden = false;
+          appendStarsDom(this.trainerCompleteStars, trainerState.evaluation.stars);
+          this.trainerCompleteHeading.textContent = trainerState.evaluation.isMastered
+            ? 'Opening Mastered!'
+            : 'Drill Complete';
+          this.trainerCompleteSummary.textContent = trainerState.evaluation.summary;
+          this.trainerCompleteMeta.hidden = false;
+          this.trainerCompleteMeta.textContent = `Think: ${trainerState.evaluation.thinkTimeSec.toFixed(1)}s / ${trainerState.evaluation.parSeconds}s par · Hints: ${trainerState.evaluation.hintsUsed} · Mistakes: ${trainerState.evaluation.mistakes}`;
+          this.trainerRetryDrillBtn.textContent = 'Retry Drill';
+        } else {
+          this.trainerCompleteStars.hidden = true;
+          this.trainerCompleteHeading.textContent = 'Guided Line Complete';
+          this.trainerCompleteSummary.textContent =
+            'Nice work! Switch to Drill mode to play from memory and earn ★★★.';
+          this.trainerCompleteMeta.hidden = true;
+          this.trainerCompleteMeta.textContent = '';
+          this.trainerRetryDrillBtn.textContent = 'Try Drill';
+        }
       }
+  }
+
+  private setPuzzleTierFilter(filter: 'all' | PuzzleTier): void {
+    if (this.puzzleTierFilter === filter) return;
+    this.puzzleTierFilter = filter;
+    for (const [id, btn] of this.puzzleTierButtons) {
+      const active = id === filter;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    this.lastPuzzleListKey = '';
+    this.renderPuzzleList(this.lastPuzzleProgress, this.lastActivePuzzleId);
+  }
+
+  private setPuzzleThemeFilter(filter: 'all' | PuzzleTheme): void {
+    if (this.puzzleThemeFilter === filter) return;
+    this.puzzleThemeFilter = filter;
+    this.lastPuzzleListKey = '';
+    this.renderPuzzleList(this.lastPuzzleProgress, this.lastActivePuzzleId);
+  }
+
+  private renderPuzzleList(
+    progress: Readonly<Record<string, PuzzleProgressEntry>>,
+    activePuzzleId: string,
+  ): void {
+    const filtered = PUZZLES_CATALOG.filter((puzzle) => {
+      if (
+        this.puzzleTierFilter !== 'all' &&
+        puzzle.tier !== this.puzzleTierFilter
+      ) {
+        return false;
+      }
+      if (
+        this.puzzleThemeFilter !== 'all' &&
+        !puzzle.themes.includes(this.puzzleThemeFilter)
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const key =
+      this.puzzleTierFilter +
+      '\x1f' +
+      this.puzzleThemeFilter +
+      '\x1f' +
+      activePuzzleId +
+      '\x1f' +
+      filtered
+        .map((puzzle) => {
+          const entry = Object.prototype.hasOwnProperty.call(
+            progress,
+            puzzle.id,
+          )
+            ? progress[puzzle.id]
+            : undefined;
+          return [
+            puzzle.id,
+            String(entry?.stars ?? 0),
+            entry?.bestTimeSec !== null && entry?.bestTimeSec !== undefined
+              ? entry.bestTimeSec.toFixed(1)
+              : '',
+          ].join(':');
+        })
+        .join('\x1e');
+
+    if (key === this.lastPuzzleListKey) return;
+    this.lastPuzzleListKey = key;
+
+    this.puzzleList.replaceChildren();
+    if (filtered.length === 0) {
+      const emptyEl = el(
+        'div',
+        'puzzle-list-empty',
+        'No puzzles match these filters.',
+      );
+      this.puzzleList.append(emptyEl);
+      return;
+    }
+
+    for (const puzzle of filtered) {
+      const entry = Object.prototype.hasOwnProperty.call(progress, puzzle.id)
+        ? progress[puzzle.id]
+        : undefined;
+      const stars: PuzzleStarCount = entry ? entry.stars : 0;
+      const isActive = puzzle.id === activePuzzleId;
+
+      const btn = el('button', 'puzzle-list-item');
+      btn.type = 'button';
+      btn.dataset.testid = `puzzle-item-${puzzle.id}`;
+      btn.classList.toggle('is-active', isActive);
+      btn.classList.toggle('is-mastered', stars === 3);
+      btn.setAttribute('aria-pressed', String(isActive));
+
+      const topRow = el('div', 'trainer-item-top');
+      const leftMeta = el('div', 'trainer-item-meta');
+      const sideDot = el(
+        'span',
+        puzzle.side === 'w'
+          ? 'side-dot side-dot-white'
+          : 'side-dot side-dot-black',
+      );
+      sideDot.setAttribute('aria-hidden', 'true');
+      const tierTag = el(
+        'span',
+        `puzzle-item-tier is-${puzzle.tier}`,
+        `${PUZZLE_TIER_LABELS[puzzle.tier]} · ${puzzle.rating}`,
+      );
+      leftMeta.append(sideDot, tierTag);
+
+      const rightMeta = el('div', 'trainer-item-right');
+      const starsWrap = el('span', 'trainer-item-stars');
+      appendStarsDom(starsWrap, stars);
+      rightMeta.append(starsWrap);
+
+      if (entry && entry.bestTimeSec !== null) {
+        const timeSpan = el(
+          'span',
+          'puzzle-item-time',
+          `${entry.bestTimeSec.toFixed(1)}s`,
+        );
+        rightMeta.append(timeSpan);
+      }
+
+      topRow.append(leftMeta, rightMeta);
+      const titleDiv = el('div', 'trainer-item-name', puzzle.title);
+      btn.append(topRow, titleDiv);
+
+      btn.addEventListener('click', () => {
+        this.handlers.onSelectPuzzle(puzzle.id);
+      });
+
+      this.puzzleList.append(btn);
+    }
+  }
+
+  private syncPuzzleHud(state: GameUIState): void {
+    const ps = state.puzzleState;
+    const visible = state.inPuzzleTrainer && !state.inLobby && ps !== null;
+    this.puzzleHud.hidden = !visible;
+    if (!visible || !ps) return;
+
+    const { puzzleMastery, puzzleProgress, puzzleStats } = state;
+    this.lastPuzzleProgress = puzzleProgress;
+    this.lastActivePuzzleId = ps.puzzleId;
+
+    const isRush = ps.mode === 'rush';
+    const isLibrary = !isRush;
+
+    // 1. Left Panel: Library Picker vs Compact Rush Status Card
+    this.puzzleLibraryView.hidden = isRush;
+    this.puzzleRushCard.hidden = isLibrary;
+
+    if (isLibrary) {
+      this.puzzleRatingBadge.textContent = `Rating: ${puzzleStats.rating}`;
+      this.puzzleBestRushBadge.textContent = `Best Rush: ${puzzleStats.bestRushScore}`;
+      this.puzzleMasterySummary.textContent = `${puzzleMastery.totalStars} / ${puzzleMastery.maxStars} ★ · ${puzzleMastery.solvedCount} / ${puzzleMastery.totalPuzzles} Solved`;
+      const pct =
+        puzzleMastery.maxStars > 0
+          ? Math.round((puzzleMastery.totalStars / puzzleMastery.maxStars) * 100)
+          : 0;
+      this.puzzleMasteryFill.style.width = `${pct}%`;
+      this.renderPuzzleList(puzzleProgress, ps.puzzleId);
+    } else {
+      const livesKey = `${ps.rushLives}/${ps.rushMaxLives}`;
+      if (livesKey !== this.lastRushLivesKey) {
+        this.lastRushLivesKey = livesKey;
+        appendRushHeartsDom(this.rushLivesHost, ps.rushLives, ps.rushMaxLives);
+      }
+      this.rushScoreValue.textContent = String(ps.rushScore);
+      this.rushStreakValue.textContent = String(puzzleStats.currentStreak);
+      this.rushRatingValue.textContent = String(puzzleStats.rating);
+      this.rushBestValue.textContent = String(puzzleStats.bestRushScore);
+    }
+
+    // 2. Right Coach Card: Mode switcher
+    this.puzzleModeLibraryBtn.classList.toggle('is-active', isLibrary);
+    this.puzzleModeLibraryBtn.setAttribute('aria-pressed', String(isLibrary));
+    this.puzzleModeRushBtn.classList.toggle('is-active', isRush);
+    this.puzzleModeRushBtn.setAttribute('aria-pressed', String(isRush));
+
+    // Identity
+    const { puzzle } = ps;
+    this.puzzleTierRatingBadge.textContent = `${PUZZLE_TIER_LABELS[puzzle.tier].toUpperCase()} · ${puzzle.rating}`;
+    this.puzzleTierRatingBadge.className = `puzzle-tier-pill is-${puzzle.tier}`;
+
+    const isWhiteSide = puzzle.side === 'w';
+    this.puzzleSideBadge.textContent = isWhiteSide
+      ? 'White to Move'
+      : 'Black to Move';
+    this.puzzleSideBadge.className = isWhiteSide
+      ? 'trainer-side-pill is-white'
+      : 'trainer-side-pill is-black';
+
+    this.puzzleRushIndexBadge.hidden = !isRush;
+    if (isRush) {
+      this.puzzleRushIndexBadge.textContent = `#${Math.min(ps.rushIndex + 1, PUZZLES_CATALOG.length)} / ${PUZZLES_CATALOG.length}`;
+    }
+
+    this.puzzleTitleEl.textContent = puzzle.title;
+
+    if (this.lastPuzzleTagsId !== puzzle.id) {
+      this.lastPuzzleTagsId = puzzle.id;
+      this.puzzleThemeTags.replaceChildren();
+      for (const theme of puzzle.themes) {
+        const tag = el('span', 'puzzle-theme-tag', PUZZLE_THEME_LABELS[theme]);
+        this.puzzleThemeTags.append(tag);
+      }
+    }
+
+    // Metrics
+    this.puzzleProgressEl.textContent = `Move ${ps.completedPlayerMoves} of ${ps.totalPlayerMoves}`;
+    const clockStr = formatPuzzleClock(ps.thinkSeconds);
+    if (isLibrary) {
+      const parStr = formatPuzzleClock(ps.parSeconds);
+      this.puzzleTimerEl.textContent = `${clockStr} / ${parStr} par`;
+      this.puzzleTimerEl.classList.toggle(
+        'is-over-par',
+        ps.thinkSeconds > ps.parSeconds,
+      );
+      this.puzzleStatsEl.textContent = `Hints: ${ps.hintsUsed} · Mistakes: ${ps.mistakes}`;
+    } else {
+      this.puzzleTimerEl.textContent = clockStr;
+      this.puzzleTimerEl.classList.remove('is-over-par');
+      this.puzzleStatsEl.textContent = `Score: ${ps.rushScore} · Lives: ${ps.rushLives}/${ps.rushMaxLives}`;
+    }
+
+    // Feedback box
+    if (ps.feedbackText) {
+      this.puzzleFeedbackBox.hidden = false;
+      this.puzzleFeedbackBox.dataset.kind = ps.feedbackKind;
+      this.puzzleFeedbackBox.textContent = ps.feedbackText;
+    } else {
+      this.puzzleFeedbackBox.hidden = true;
+      this.puzzleFeedbackBox.textContent = '';
+    }
+
+    // Action buttons
+    this.puzzleHintBtn.hidden = isRush;
+    this.puzzleRestartBtn.hidden = isRush;
+    this.puzzleRestartRushBtn.hidden = isLibrary;
+
+    if (isLibrary) {
+      if (ps.stepHintLevel >= 2) {
+        this.puzzleHintBtn.textContent = 'Revealed';
+      } else if (ps.stepHintLevel === 1) {
+        this.puzzleHintBtn.textContent = 'Reveal Move';
+      } else {
+        this.puzzleHintBtn.textContent = 'Hint';
+      }
+      this.puzzleHintBtn.disabled =
+        ps.status !== 'playing' ||
+        state.isAnimating ||
+        state.pendingPromotion !== null ||
+        ps.stepHintLevel >= 2;
+      this.puzzleRestartBtn.disabled = state.isLoading;
+    } else {
+      this.puzzleRestartRushBtn.disabled = state.isLoading;
+    }
+
+    // Solved Card (Library only)
+    const showSolvedCard = isLibrary && ps.status === 'solved';
+    this.puzzleSolvedCard.hidden = !showSolvedCard;
+    if (showSolvedCard && ps.lastEvaluation) {
+      appendStarsDom(this.puzzleSolvedStars, ps.lastEvaluation.stars);
+      this.puzzleSolvedHeading.textContent = ps.lastEvaluation.isMastered
+        ? 'Puzzle Mastered!'
+        : 'Puzzle Solved!';
+      if (ps.lastRatingDelta !== null && ps.lastRatingDelta !== 0) {
+        this.puzzleRatingDeltaBadge.hidden = false;
+        this.puzzleRatingDeltaBadge.textContent = `${formatSignedRating(ps.lastRatingDelta)} Rating`;
+        this.puzzleRatingDeltaBadge.classList.toggle(
+          'is-positive',
+          ps.lastRatingDelta > 0,
+        );
+        this.puzzleRatingDeltaBadge.classList.toggle(
+          'is-negative',
+          ps.lastRatingDelta < 0,
+        );
+      } else {
+        this.puzzleRatingDeltaBadge.hidden = true;
+      }
+      this.puzzleSolvedExplanation.textContent = puzzle.explanation;
+      this.puzzleSolvedMeta.textContent = `Time: ${ps.lastEvaluation.thinkTimeSec.toFixed(1)}s / ${ps.lastEvaluation.parSeconds}s par · Hints: ${ps.lastEvaluation.hintsUsed} · Mistakes: ${ps.lastEvaluation.mistakes}`;
+      this.puzzlePracticeAiBtn.hidden = !ps.canPracticePosition;
+    }
+
+    // Rush Over Card (Rush only)
+    const showRushOver = isRush && ps.status === 'rush_over';
+    this.puzzleRushOverCard.hidden = !showRushOver;
+    if (showRushOver) {
+      const isPerfect = ps.rushScore >= PUZZLES_CATALOG.length;
+      this.puzzleRushOverHeading.textContent = isPerfect
+        ? 'PERFECT RUSH!'
+        : 'PUZZLE RUSH OVER';
+      this.puzzleRushOverScore.textContent = `${ps.rushScore} Solved`;
+      this.puzzleRushNewBestBadge.hidden = !ps.isNewBestRush;
+      this.puzzleRushOverBest.textContent = `Best Rush: ${ps.rushBestScore}`;
+      this.puzzleRushOverRating.textContent = `Puzzle Rating: ${puzzleStats.rating} (${formatSignedRating(ps.rushRatingDeltaTotal)} this run)`;
     }
   }
 

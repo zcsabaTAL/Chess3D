@@ -165,6 +165,15 @@ function mountArena(
     onRequestTrainerHint: () => app.requestTrainerHint(),
     onNextTrainerOpening: () => app.nextTrainerOpening(),
     onPlayMiddlegameFromTrainer: () => app.playMiddlegameFromTrainer(),
+    onOpenPuzzleTrainer: (mode) => app.openPuzzleTrainer(mode),
+    onExitPuzzleToArena: () => app.exitPuzzleTrainerToArena(),
+    onSelectPuzzle: (puzzleId) => app.selectPuzzle(puzzleId),
+    onSetPuzzleMode: (mode) => app.setPuzzleMode(mode),
+    onRestartPuzzle: () => app.restartCurrentPuzzle(),
+    onStartNewPuzzleRush: () => app.startNewPuzzleRush(),
+    onRequestPuzzleHint: () => app.requestPuzzleHint(),
+    onNextLibraryPuzzle: () => app.nextLibraryPuzzle(),
+    onPlayPositionFromPuzzle: () => app.playPositionFromPuzzle(),
   });
 
   ui.syncState(app.getState());

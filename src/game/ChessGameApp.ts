@@ -31,6 +31,21 @@ import {
   type OpeningProgressEntry,
 } from '../chess/openings';
 import {
+  PUZZLES_CATALOG,
+  PUZZLE_RUSH_MAX_LIVES,
+  buildPuzzleRushQueue,
+  evaluatePuzzleStars,
+  getPuzzleById,
+  summarizePuzzleMastery,
+  type PuzzleDefinition,
+  type PuzzleMasterySummary,
+  type PuzzleMode,
+  type PuzzleProgressEntry,
+  type PuzzleStarEvaluation,
+  type PuzzleStats,
+} from '../chess/puzzles';
+import {
+  createDefaultPuzzleStats,
   createProfileInStore,
   deleteProfileInStore,
   exportProfileStoreJson,
@@ -39,6 +54,9 @@ import {
   importProfileStoreJson,
   loadProfileStore,
   recordOpeningResultInStore,
+  recordPuzzleMissInStore,
+  recordPuzzleRushRunInStore,
+  recordPuzzleSolveInStore,
   renameProfileInStore,
   saveActiveMatchInStore,
   saveProfileStore,
@@ -164,6 +182,43 @@ export interface TrainerUIState {
   waitingForOpponent: boolean;
 }
 
+export type PuzzleStatus =
+  | 'setup'
+  | 'playing'
+  | 'awaiting_reply'
+  | 'solved'
+  | 'failed_step'
+  | 'rush_over';
+
+export type PuzzleFeedbackKind = 'info' | 'success' | 'error' | 'hint';
+
+export interface PuzzleUIState {
+  puzzleId: string;
+  puzzle: PuzzleDefinition;
+  mode: PuzzleMode;
+  stepIndex: number;
+  totalPlayerMoves: number;
+  completedPlayerMoves: number;
+  thinkSeconds: number;
+  parSeconds: number;
+  hintsUsed: number;
+  mistakes: number;
+  stepHintLevel: 0 | 1 | 2;
+  status: PuzzleStatus;
+  feedbackKind: PuzzleFeedbackKind;
+  feedbackText: string;
+  lastEvaluation: PuzzleStarEvaluation | null;
+  lastRatingDelta: number | null;
+  rushLives: number;
+  rushMaxLives: number;
+  rushScore: number;
+  rushIndex: number;
+  rushBestScore: number;
+  rushRatingDeltaTotal: number;
+  isNewBestRush: boolean;
+  canPracticePosition: boolean;
+}
+
 export interface GameUIState {
   status: GameStatus;
   playerColor: ChessColor;
@@ -210,10 +265,15 @@ export interface GameUIState {
   hasSavedMatch: boolean;
   savedMatchFullMoves: number;
   inOpeningTrainer: boolean;
+  inPuzzleTrainer: boolean;
   isPracticeMatch: boolean;
   openingProgress: Record<string, OpeningProgressEntry>;
   openingMastery: OpeningMasterySummary;
   trainerState: TrainerUIState;
+  puzzleProgress: Record<string, PuzzleProgressEntry>;
+  puzzleStats: PuzzleStats;
+  puzzleMastery: PuzzleMasterySummary;
+  puzzleState: PuzzleUIState | null;
 }
 
 export interface ChessGameAppCallbacks {
@@ -355,6 +415,32 @@ export class ChessGameApp {
   private trainerFeedback: TrainerFeedback | null = null;
   private trainerReplyTimer: number | null = null;
   private trainerOpponentPending = false;
+
+  // 3D Tactics Puzzles & Puzzle Rush state
+  private inPuzzleTrainer = false;
+  private puzzleMode: PuzzleMode = 'library';
+  private activePuzzleId: string = PUZZLES_CATALOG[0].id;
+  private puzzleStepIndex = 0;
+  private puzzleThinkSec = 0;
+  private puzzleLastEmittedFifths = -1;
+  private puzzleHintsUsed = 0;
+  private puzzleMistakes = 0;
+  private puzzleStepHintLevel: 0 | 1 | 2 = 0;
+  private puzzleStatus: PuzzleStatus = 'setup';
+  private puzzleFeedbackKind: PuzzleFeedbackKind = 'info';
+  private puzzleFeedbackText = '';
+  private puzzleLastEvaluation: PuzzleStarEvaluation | null = null;
+  private puzzleLastRatingDelta: number | null = null;
+  private puzzleRatingUpdatedForCurrent = false;
+  private puzzleTimer: number | null = null;
+  private puzzlePending = false;
+  private rushQueue: PuzzleDefinition[] = [];
+  private rushIndex = 0;
+  private rushLives = PUZZLE_RUSH_MAX_LIVES;
+  private rushScore = 0;
+  private rushRatingDeltaTotal = 0;
+  private rushBestBeforeRun = 0;
+  private rushIsNewBest = false;
 
   constructor(
     container: HTMLElement,
@@ -519,6 +605,7 @@ export class ChessGameApp {
       if (
         !this.inLobby &&
         !this.inOpeningTrainer &&
+        !this.inPuzzleTrainer &&
         !status.isGameOver &&
         status.turn !== this.playerColor
       ) {
@@ -559,11 +646,11 @@ export class ChessGameApp {
     const musicState = this.musicPlayer.getState();
     const activeProfile = getActiveProfile(this.profileStore);
     const hasSavedMatch =
-      this.inOpeningTrainer || this.isPracticeMatch
+      this.inOpeningTrainer || this.inPuzzleTrainer || this.isPracticeMatch
         ? activeProfile.activeMatch !== null
         : !status.isGameOver && status.moveCount > 0;
     const savedMatchFullMoves =
-      this.inOpeningTrainer || this.isPracticeMatch
+      this.inOpeningTrainer || this.inPuzzleTrainer || this.isPracticeMatch
         ? activeProfile.activeMatch
           ? Math.ceil(activeProfile.activeMatch.movesSan.length / 2)
           : 0
@@ -575,6 +662,13 @@ export class ChessGameApp {
     };
     const openingMastery = summarizeOpeningMastery(openingProgress);
     const trainerOpening = this.getActiveTrainerOpening();
+    const puzzleProgress: Record<string, PuzzleProgressEntry> = {
+      ...activeProfile.puzzleProgress,
+    };
+    const puzzleStats: PuzzleStats = {
+      ...(activeProfile.puzzleStats ?? createDefaultPuzzleStats()),
+    };
+    const puzzleMastery = summarizePuzzleMastery(puzzleProgress);
 
     return {
       status,
@@ -594,6 +688,7 @@ export class ChessGameApp {
       canUndo:
         this.templatesReady &&
         !this.inOpeningTrainer &&
+        !this.inPuzzleTrainer &&
         status.moveCount > 0 &&
         !this.isAnimating &&
         !status.isResigned &&
@@ -641,6 +736,7 @@ export class ChessGameApp {
       hasSavedMatch,
       savedMatchFullMoves,
       inOpeningTrainer: this.inOpeningTrainer,
+      inPuzzleTrainer: this.inPuzzleTrainer,
       isPracticeMatch: this.isPracticeMatch,
       openingProgress,
       openingMastery,
@@ -659,6 +755,12 @@ export class ChessGameApp {
         feedback: this.trainerFeedback ? { ...this.trainerFeedback } : null,
         waitingForOpponent: this.trainerOpponentPending,
       },
+      puzzleProgress,
+      puzzleStats,
+      puzzleMastery,
+      puzzleState: this.inPuzzleTrainer
+        ? this.buildPuzzleUIState(puzzleStats, status)
+        : null,
     };
   }
 
@@ -702,13 +804,15 @@ export class ChessGameApp {
   public openLobby(): void {
     if (this.disposed) return;
     const leavingTrainerOrPractice =
-      this.inOpeningTrainer || this.isPracticeMatch;
+      this.inOpeningTrainer || this.inPuzzleTrainer || this.isPracticeMatch;
     const savedPreTrainerColor = this.preTrainerPlayerColor;
     this.preTrainerPlayerColor = null;
     this.musicPlayer.setMode('menu');
     this.unlockAudio();
     this.cancelTrainerReplyTimer();
+    this.cancelPuzzleTimer();
     this.inOpeningTrainer = false;
+    this.inPuzzleTrainer = false;
     this.isPracticeMatch = false;
     this.board.clearTrainerHint();
     this.inLobby = true;
@@ -751,7 +855,9 @@ export class ChessGameApp {
     this.musicPlayer.setMode('game');
     this.unlockAudio();
     this.cancelTrainerReplyTimer();
+    this.cancelPuzzleTimer();
     this.inOpeningTrainer = false;
+    this.inPuzzleTrainer = false;
     this.isPracticeMatch = false;
     this.board.clearTrainerHint();
     this.inLobby = false;
@@ -783,14 +889,20 @@ export class ChessGameApp {
 
   public openOpeningTrainer(openingId?: string, mode?: OpeningMode): void {
     if (this.disposed || !this.templatesReady) return;
-    if (!this.inOpeningTrainer && !this.isPracticeMatch) {
+    if (
+      !this.inOpeningTrainer &&
+      !this.inPuzzleTrainer &&
+      !this.isPracticeMatch
+    ) {
       this.preTrainerPlayerColor = this.playerColor;
       this.persistActiveMatchSnapshot();
     }
     this.unlockAudio();
+    this.cancelPuzzleTimer();
     this.inLobby = false;
     this.hasEnteredArenaOnce = true;
     this.inOpeningTrainer = true;
+    this.inPuzzleTrainer = false;
     this.isPracticeMatch = false;
     this.showEndgameOverlay = false;
     this.cancelEndgameTimer();
@@ -917,17 +1029,202 @@ export class ChessGameApp {
     }
   }
 
+  public openPuzzleTrainer(mode?: PuzzleMode): void {
+    if (this.disposed || !this.templatesReady) return;
+    if (
+      !this.inOpeningTrainer &&
+      !this.inPuzzleTrainer &&
+      !this.isPracticeMatch
+    ) {
+      this.preTrainerPlayerColor = this.playerColor;
+      this.persistActiveMatchSnapshot();
+    }
+    this.unlockAudio();
+    this.cancelTrainerReplyTimer();
+    this.cancelPuzzleTimer();
+    this.cancelEndgameTimer();
+    this.cancelPendingAI();
+    this.cancelPendingPromotion();
+    this.board.clearTrainerHint();
+
+    this.inLobby = false;
+    this.hasEnteredArenaOnce = true;
+    this.inOpeningTrainer = false;
+    this.inPuzzleTrainer = true;
+    this.isPracticeMatch = false;
+    this.showEndgameOverlay = false;
+    this.musicPlayer.setMode('game');
+
+    const targetMode = mode ?? this.puzzleMode;
+    if (targetMode === 'rush') {
+      this.beginPuzzleRushRun();
+    } else {
+      this.puzzleMode = 'library';
+      this.startPuzzle(this.getActivePuzzle());
+    }
+  }
+
+  public exitPuzzleTrainerToLobby(): void {
+    this.openLobby();
+  }
+
+  public exitPuzzleTrainerToArena(): void {
+    this.exitOpeningTrainerToArena();
+  }
+
+  public selectPuzzle(puzzleId: string): void {
+    if (this.disposed || !this.inPuzzleTrainer) return;
+    const puzzle = getPuzzleById(puzzleId);
+    if (!puzzle) return;
+    this.unlockAudio();
+    this.puzzleMode = 'library';
+    this.startPuzzle(puzzle);
+  }
+
+  public setPuzzleMode(mode: PuzzleMode): void {
+    if (this.disposed || !this.inPuzzleTrainer) return;
+    this.unlockAudio();
+    if (mode === 'rush') {
+      this.beginPuzzleRushRun();
+    } else {
+      this.puzzleMode = 'library';
+      this.startPuzzle(this.getActivePuzzle());
+    }
+  }
+
+  public restartCurrentPuzzle(): void {
+    if (this.disposed || !this.inPuzzleTrainer) return;
+    this.unlockAudio();
+    if (this.puzzleMode === 'rush') {
+      this.beginPuzzleRushRun();
+    } else {
+      this.startPuzzle(this.getActivePuzzle());
+    }
+  }
+
+  public startNewPuzzleRush(): void {
+    if (this.disposed || !this.inPuzzleTrainer) return;
+    this.unlockAudio();
+    this.beginPuzzleRushRun();
+  }
+
+  public requestPuzzleHint(): void {
+    if (
+      this.disposed ||
+      !this.inPuzzleTrainer ||
+      this.puzzleMode !== 'library'
+    ) {
+      return;
+    }
+    if (
+      this.puzzleStatus !== 'playing' ||
+      this.puzzlePending ||
+      this.isAnimating ||
+      this.pendingPromotion !== null
+    ) {
+      return;
+    }
+    const puzzle = this.getActivePuzzle();
+    const expected = puzzle.solution[this.puzzleStepIndex];
+    if (!expected) return;
+
+    this.unlockAudio();
+    if (this.puzzleStepHintLevel === 0) {
+      this.puzzleStepHintLevel = 1;
+      this.puzzleHintsUsed += 1;
+      this.board.setTrainerHint(expected.from, null);
+      this.puzzleFeedbackKind = 'hint';
+      this.puzzleFeedbackText = `Hint: look closely at the piece on ${expected.from.toUpperCase()}.`;
+      this.soundEngine.playSelect();
+    } else if (this.puzzleStepHintLevel === 1) {
+      this.puzzleStepHintLevel = 2;
+      this.puzzleHintsUsed += 1;
+      this.board.setTrainerHint(expected.from, expected.to);
+      this.puzzleFeedbackKind = 'hint';
+      this.puzzleFeedbackText = `Reveal: play ${expected.san} (${expected.from} to ${expected.to}).`;
+      this.soundEngine.playSelect();
+    } else {
+      this.board.setTrainerHint(expected.from, expected.to);
+    }
+    this.emitState();
+  }
+
+  public nextLibraryPuzzle(): void {
+    if (this.disposed || !this.inPuzzleTrainer) return;
+    const idx = PUZZLES_CATALOG.findIndex((p) => p.id === this.activePuzzleId);
+    const nextIdx = idx >= 0 ? (idx + 1) % PUZZLES_CATALOG.length : 0;
+    this.unlockAudio();
+    this.puzzleMode = 'library';
+    this.startPuzzle(PUZZLES_CATALOG[nextIdx]);
+  }
+
+  public playPositionFromPuzzle(): void {
+    if (this.disposed || !this.inPuzzleTrainer) return;
+    const currentStatus = this.game.getStatus();
+    if (currentStatus.isGameOver) return;
+
+    this.unlockAudio();
+    this.actionSeq += 1;
+    this.cancelPuzzleTimer();
+    this.cancelTrainerReplyTimer();
+    this.cancelPendingAI();
+    this.cancelPendingPromotion();
+    this.cancelEndgameTimer();
+
+    this.inPuzzleTrainer = false;
+    this.inOpeningTrainer = false;
+    this.isPracticeMatch = true;
+    this.isAnimating = false;
+    this.puzzlePending = false;
+    this.shakeRemaining = 0;
+    this.shatterSystem.reset();
+    this.showEndgameOverlay = false;
+    this.board.clearTrainerHint();
+    this.clearSelection();
+    this.board.setHoverSquare(null);
+    this.pieceManager.setHoveredPiece(null);
+    this.hoveredPiece = null;
+
+    this.matchMinDifficulty = this.difficulty;
+    this.matchSideSwitched = false;
+    this.matchElapsedSeconds = 0;
+    this.lastEmittedMatchSecond = 0;
+    this.aiHintsUsed = 0;
+    this.undosUsed = 0;
+    this.matchScoreRecorded = false;
+    this.lastMatchElo = null;
+
+    if (this.templatesReady) {
+      this.pieceManager.syncBoard(this.game.getPieces());
+    }
+    this.syncBoardStatusAndAtmosphere();
+    this.emitState();
+
+    const status = this.game.getStatus();
+    if (
+      this.templatesReady &&
+      !this.isAnimating &&
+      !status.isGameOver &&
+      status.turn !== this.playerColor
+    ) {
+      this.scheduleAIMove(320);
+    }
+  }
+
   public enterArena(config?: EnterArenaConfig): void {
     if (this.disposed) return;
     this.musicPlayer.setMode('game');
     this.unlockAudio();
 
-    const wasTrainerOrPractice = this.inOpeningTrainer || this.isPracticeMatch;
+    const wasTrainerOrPractice =
+      this.inOpeningTrainer || this.inPuzzleTrainer || this.isPracticeMatch;
     const savedPreTrainerColor = this.preTrainerPlayerColor;
     this.preTrainerPlayerColor = null;
     if (wasTrainerOrPractice) {
       this.cancelTrainerReplyTimer();
+      this.cancelPuzzleTimer();
       this.inOpeningTrainer = false;
+      this.inPuzzleTrainer = false;
       this.isPracticeMatch = false;
       this.board.clearTrainerHint();
       if (!config?.startFresh) {
@@ -1004,7 +1301,9 @@ export class ChessGameApp {
 
     const stayingInPractice = this.isPracticeMatch;
     this.cancelTrainerReplyTimer();
+    this.cancelPuzzleTimer();
     this.inOpeningTrainer = false;
+    this.inPuzzleTrainer = false;
     this.isPracticeMatch = stayingInPractice;
     if (!stayingInPractice) {
       this.preTrainerPlayerColor = null;
@@ -1038,7 +1337,12 @@ export class ChessGameApp {
   }
 
   public setPlayerColor(color: ChessColor): void {
-    if (this.disposed || this.playerColor === color || this.inOpeningTrainer) {
+    if (
+      this.disposed ||
+      this.playerColor === color ||
+      this.inOpeningTrainer ||
+      this.inPuzzleTrainer
+    ) {
       return;
     }
     this.unlockAudio();
@@ -1084,7 +1388,12 @@ export class ChessGameApp {
   }
 
   public setDifficulty(diff: AIDifficulty): void {
-    if (this.disposed || this.difficulty === diff || this.inOpeningTrainer) {
+    if (
+      this.disposed ||
+      this.difficulty === diff ||
+      this.inOpeningTrainer ||
+      this.inPuzzleTrainer
+    ) {
       return;
     }
     if (this.inLobby) {
@@ -1146,7 +1455,13 @@ export class ChessGameApp {
   }
 
   public triggerAIMoveNow(): void {
-    if (this.disposed || !this.templatesReady || this.inLobby || this.inOpeningTrainer) {
+    if (
+      this.disposed ||
+      !this.templatesReady ||
+      this.inLobby ||
+      this.inOpeningTrainer ||
+      this.inPuzzleTrainer
+    ) {
       return;
     }
     if (this.isAnimating || this.isAIThinking || this.pendingPromotion) return;
@@ -1171,7 +1486,8 @@ export class ChessGameApp {
       this.disposed ||
       !this.templatesReady ||
       this.isAnimating ||
-      this.inOpeningTrainer
+      this.inOpeningTrainer ||
+      this.inPuzzleTrainer
     ) {
       return;
     }
@@ -1229,7 +1545,13 @@ export class ChessGameApp {
   }
 
   public resignMatch(): void {
-    if (this.disposed || !this.templatesReady || this.inLobby || this.inOpeningTrainer) {
+    if (
+      this.disposed ||
+      !this.templatesReady ||
+      this.inLobby ||
+      this.inOpeningTrainer ||
+      this.inPuzzleTrainer
+    ) {
       return;
     }
     const currentStatus = this.game.getStatus();
@@ -1278,6 +1600,7 @@ export class ChessGameApp {
     this.persistActiveMatchSnapshot();
     this.profileStore = selectProfileInStore(this.profileStore, profileId);
     saveProfileStore(this.profileStore);
+    this.resetTrainerModesForProfileSwitch();
     this.restoreActiveProfileMatch();
     this.emitState();
   }
@@ -1293,6 +1616,7 @@ export class ChessGameApp {
     }
     this.profileStore = selectProfileInStore(created.state, created.profile.id);
     saveProfileStore(this.profileStore);
+    this.resetTrainerModesForProfileSwitch();
     this.restoreActiveProfileMatch();
     this.emitState();
     return { ok: true };
@@ -1334,6 +1658,7 @@ export class ChessGameApp {
     saveProfileStore(this.profileStore);
     const activeAfter = getActiveProfile(this.profileStore).id;
     if (activeAfter !== activeBefore) {
+      this.resetTrainerModesForProfileSwitch();
       this.restoreActiveProfileMatch();
     } else {
       this.eloLedger = getActiveProfile(this.profileStore).ledger;
@@ -1373,13 +1698,29 @@ export class ChessGameApp {
     }
     this.profileStore = imported.state;
     saveProfileStore(this.profileStore);
+    this.resetTrainerModesForProfileSwitch();
     this.restoreActiveProfileMatch();
     this.emitState();
     return { ok: true, count: this.profileStore.profiles.length };
   }
 
+  private resetTrainerModesForProfileSwitch(): void {
+    this.cancelTrainerReplyTimer();
+    this.cancelPuzzleTimer();
+    this.board.clearTrainerHint();
+    this.inOpeningTrainer = false;
+    this.inPuzzleTrainer = false;
+    this.isPracticeMatch = false;
+    this.preTrainerPlayerColor = null;
+  }
+
   private persistActiveMatchSnapshot(): void {
-    if (!this.profileHydrated || this.inOpeningTrainer || this.isPracticeMatch) {
+    if (
+      !this.profileHydrated ||
+      this.inOpeningTrainer ||
+      this.inPuzzleTrainer ||
+      this.isPracticeMatch
+    ) {
       return;
     }
     const status = this.game.getStatus();
@@ -1412,6 +1753,7 @@ export class ChessGameApp {
     this.cancelPendingPromotion();
     this.cancelEndgameTimer();
     this.cancelTrainerReplyTimer();
+    this.cancelPuzzleTimer();
     this.board.clearTrainerHint();
     this.isAnimating = false;
     this.shakeRemaining = 0;
@@ -1473,6 +1815,7 @@ export class ChessGameApp {
       this.matchScoreRecorded ||
       !status.isGameOver ||
       this.inOpeningTrainer ||
+      this.inPuzzleTrainer ||
       this.isPracticeMatch
     ) {
       return;
@@ -1531,7 +1874,9 @@ export class ChessGameApp {
 
     const stayingInPractice = this.isPracticeMatch;
     this.cancelTrainerReplyTimer();
+    this.cancelPuzzleTimer();
     this.inOpeningTrainer = false;
+    this.inPuzzleTrainer = false;
     this.isPracticeMatch = stayingInPractice;
     if (!stayingInPractice) {
       this.preTrainerPlayerColor = null;
@@ -1570,7 +1915,11 @@ export class ChessGameApp {
     this.game.reset();
     this.board.clearHighlights();
 
-    if (!this.isPracticeMatch && !this.inOpeningTrainer) {
+    if (
+      !this.isPracticeMatch &&
+      !this.inOpeningTrainer &&
+      !this.inPuzzleTrainer
+    ) {
       this.profileStore = saveActiveMatchInStore(this.profileStore, null);
       saveProfileStore(this.profileStore);
       this.eloLedger = getActiveProfile(this.profileStore).ledger;
@@ -1605,6 +1954,7 @@ export class ChessGameApp {
     this.cancelPendingPromotion();
     this.cancelEndgameTimer();
     this.cancelTrainerReplyTimer();
+    this.cancelPuzzleTimer();
     this.board.clearTrainerHint();
 
     if (this.aiWorker) {
@@ -2066,6 +2416,602 @@ export class ChessGameApp {
     }
   }
 
+  private getActivePuzzle(): PuzzleDefinition {
+    return getPuzzleById(this.activePuzzleId) ?? PUZZLES_CATALOG[0];
+  }
+
+  private buildPuzzleUIState(
+    puzzleStats: PuzzleStats,
+    gameStatus: GameStatus,
+  ): PuzzleUIState {
+    const puzzle = this.getActivePuzzle();
+    const totalPlayerMoves = Math.ceil(puzzle.solution.length / 2);
+    const clampedStep = Math.min(this.puzzleStepIndex, puzzle.solution.length);
+    const completedPlayerMoves = Math.min(
+      totalPlayerMoves,
+      Math.ceil(clampedStep / 2),
+    );
+    return {
+      puzzleId: puzzle.id,
+      puzzle,
+      mode: this.puzzleMode,
+      stepIndex: this.puzzleStepIndex,
+      totalPlayerMoves,
+      completedPlayerMoves,
+      thinkSeconds: Math.round(this.puzzleThinkSec * 10) / 10,
+      parSeconds: puzzle.parSeconds,
+      hintsUsed: this.puzzleHintsUsed,
+      mistakes: this.puzzleMistakes,
+      stepHintLevel: this.puzzleStepHintLevel,
+      status: this.puzzleStatus,
+      feedbackKind: this.puzzleFeedbackKind,
+      feedbackText: this.puzzleFeedbackText,
+      lastEvaluation: this.puzzleLastEvaluation
+        ? { ...this.puzzleLastEvaluation }
+        : null,
+      lastRatingDelta: this.puzzleLastRatingDelta,
+      rushLives: this.rushLives,
+      rushMaxLives: PUZZLE_RUSH_MAX_LIVES,
+      rushScore: this.rushScore,
+      rushIndex: this.rushIndex,
+      rushBestScore: puzzleStats.bestRushScore,
+      rushRatingDeltaTotal: this.rushRatingDeltaTotal,
+      isNewBestRush: this.rushIsNewBest,
+      canPracticePosition: !gameStatus.isGameOver && !gameStatus.isCheckmate,
+    };
+  }
+
+  private cancelPuzzleTimer(): void {
+    if (this.puzzleTimer !== null) {
+      window.clearTimeout(this.puzzleTimer);
+      this.puzzleTimer = null;
+    }
+    this.puzzlePending = false;
+  }
+
+  private beginPuzzleRushRun(): void {
+    this.puzzleMode = 'rush';
+    const activeStats =
+      getActiveProfile(this.profileStore).puzzleStats ??
+      createDefaultPuzzleStats();
+    this.rushBestBeforeRun = activeStats.bestRushScore;
+    this.rushIsNewBest = false;
+    this.rushQueue = buildPuzzleRushQueue();
+    this.rushIndex = 0;
+    this.rushLives = PUZZLE_RUSH_MAX_LIVES;
+    this.rushScore = 0;
+    this.rushRatingDeltaTotal = 0;
+    const first = this.rushQueue[0] ?? PUZZLES_CATALOG[0];
+    this.startPuzzle(first);
+  }
+
+  private finishPuzzleRushQueue(): void {
+    this.rushIsNewBest =
+      this.rushScore > this.rushBestBeforeRun && this.rushScore > 0;
+    this.profileStore = recordPuzzleRushRunInStore(
+      this.profileStore,
+      this.rushScore,
+    );
+    saveProfileStore(this.profileStore);
+    const isPerfect = this.rushScore >= this.rushQueue.length;
+    this.puzzleStatus = 'rush_over';
+    this.puzzlePending = false;
+    this.puzzleFeedbackKind = isPerfect ? 'success' : 'info';
+    this.puzzleFeedbackText = isPerfect
+      ? `PERFECT RUSH! ${this.rushScore}/${this.rushQueue.length} puzzles solved!`
+      : `Rush Complete! ${this.rushScore}/${this.rushQueue.length} puzzles solved.`;
+    this.soundEngine.playGameOver(isPerfect ? 'win' : 'draw');
+    this.emitState();
+  }
+
+  private advancePuzzleRush(): void {
+    if (this.disposed || !this.inPuzzleTrainer || this.puzzleMode !== 'rush') {
+      return;
+    }
+    if (this.rushIndex + 1 >= this.rushQueue.length) {
+      this.finishPuzzleRushQueue();
+      return;
+    }
+    this.rushIndex += 1;
+    this.startPuzzle(this.rushQueue[this.rushIndex]);
+  }
+
+  private startPuzzle(puzzle: PuzzleDefinition): void {
+    this.activePuzzleId = puzzle.id;
+    this.cancelPuzzleTimer();
+    this.actionSeq += 1;
+    const seq = this.actionSeq;
+    this.cancelPendingAI();
+    this.cancelPendingPromotion();
+    this.cancelEndgameTimer();
+
+    this.showEndgameOverlay = false;
+    this.isAnimating = false;
+    this.puzzlePending = true;
+    this.shakeRemaining = 0;
+    this.shatterSystem.reset();
+    this.clearSelection();
+    this.board.setHoverSquare(null);
+    this.pieceManager.setHoveredPiece(null);
+    this.hoveredPiece = null;
+    this.renderer.domElement.style.cursor = 'default';
+
+    this.game.reset(puzzle.fen);
+    this.board.clearHighlights();
+    this.board.clearTrainerHint();
+
+    if (this.templatesReady) {
+      this.pieceManager.syncBoard(this.game.getPieces());
+    }
+    this.syncBoardStatusAndAtmosphere();
+
+    this.playerColor = puzzle.side;
+    const preset: CameraPreset = puzzle.side === 'w' ? 'white' : 'black';
+    this.cameraPreset = preset;
+    this.startCameraTransition(preset, CAMERA_TRANSITION_SECONDS);
+    this.musicPlayer.setMode('game');
+
+    this.puzzleStepIndex = 0;
+    this.puzzleThinkSec = 0;
+    this.puzzleLastEmittedFifths = 0;
+    this.puzzleHintsUsed = 0;
+    this.puzzleMistakes = 0;
+    this.puzzleStepHintLevel = 0;
+    this.puzzleStatus = 'setup';
+    this.puzzleFeedbackKind = 'info';
+    this.puzzleFeedbackText = 'Setting up tactical position...';
+    this.puzzleLastEvaluation = null;
+    this.puzzleLastRatingDelta = null;
+    this.puzzleRatingUpdatedForCurrent = false;
+
+    this.emitState();
+
+    this.puzzleTimer = window.setTimeout(() => {
+      this.puzzleTimer = null;
+      if (this.disposed || seq !== this.actionSeq || !this.inPuzzleTrainer) {
+        return;
+      }
+      void this.executePuzzleSetupMove(puzzle, seq);
+    }, 380);
+  }
+
+  private async executePuzzleSetupMove(
+    puzzle: PuzzleDefinition,
+    expectedSeq: number,
+  ): Promise<void> {
+    if (
+      this.disposed ||
+      expectedSeq !== this.actionSeq ||
+      !this.inPuzzleTrainer
+    ) {
+      return;
+    }
+
+    const moveResult = this.game.makeMove(
+      puzzle.setupMove.from,
+      puzzle.setupMove.to,
+      puzzle.setupMove.promotion,
+    );
+    if (!moveResult) {
+      this.puzzleStatus = 'playing';
+      this.puzzlePending = false;
+      const sideLabel = puzzle.side === 'w' ? 'White' : 'Black';
+      this.puzzleFeedbackKind = 'info';
+      this.puzzleFeedbackText = `${sideLabel} to move. Find the best tactic!`;
+      this.emitState();
+      return;
+    }
+
+    this.clearSelection();
+    this.board.setLastMove(moveResult.record.from, moveResult.record.to);
+    this.isAnimating = true;
+    this.emitState();
+
+    try {
+      await this.animateMoveWithEffects(moveResult);
+    } catch {
+      if (!this.disposed && expectedSeq === this.actionSeq) {
+        if (this.templatesReady) {
+          this.pieceManager.syncBoard(this.game.getPieces());
+        }
+        this.isAnimating = false;
+        this.puzzlePending = false;
+        this.syncBoardStatusAndAtmosphere();
+        this.puzzleStatus = 'playing';
+        const sideLabel = puzzle.side === 'w' ? 'White' : 'Black';
+        this.puzzleFeedbackKind = 'info';
+        this.puzzleFeedbackText = `${sideLabel} to move. Find the best tactic!`;
+        this.emitState();
+      }
+      return;
+    }
+
+    if (
+      this.disposed ||
+      expectedSeq !== this.actionSeq ||
+      !this.inPuzzleTrainer
+    ) {
+      return;
+    }
+
+    this.isAnimating = false;
+    this.syncBoardStatusAndAtmosphere();
+
+    if (this.game.getStatus().inCheck) {
+      this.soundEngine.playCheck();
+    }
+
+    this.puzzleStatus = 'playing';
+    this.puzzlePending = false;
+    const sideLabel = puzzle.side === 'w' ? 'White' : 'Black';
+    this.puzzleFeedbackKind = 'info';
+    this.puzzleFeedbackText = `${sideLabel} to move. Find the best tactic!`;
+    this.emitState();
+  }
+
+  private async handlePuzzlePlayerMove(
+    from: SquareName,
+    to: SquareName,
+    promotion: PromotionPiece | undefined,
+    expectedSeq: number,
+  ): Promise<void> {
+    if (
+      this.disposed ||
+      expectedSeq !== this.actionSeq ||
+      !this.inPuzzleTrainer
+    ) {
+      return;
+    }
+    if (this.puzzleStatus !== 'playing' || this.puzzlePending) {
+      return;
+    }
+
+    const puzzle = this.getActivePuzzle();
+    const expected = puzzle.solution[this.puzzleStepIndex];
+    if (!expected) {
+      this.clearSelection();
+      return;
+    }
+
+    const isExactMatch =
+      from === expected.from &&
+      to === expected.to &&
+      (!expected.promotion || promotion === expected.promotion);
+
+    let isAltImmediateMate = false;
+    if (
+      !isExactMatch &&
+      puzzle.acceptAnyImmediateMate &&
+      this.puzzleStepIndex === puzzle.solution.length - 1
+    ) {
+      const probe = new ChessGame(this.game.getFen());
+      const probeRes = probe.makeMove(from, to, promotion);
+      if (probeRes && probe.getStatus().isCheckmate) {
+        isAltImmediateMate = true;
+      }
+    }
+
+    if (!isExactMatch && !isAltImmediateMate) {
+      this.clearSelection();
+      this.puzzleMistakes += 1;
+
+      if (this.puzzleMode === 'library') {
+        this.soundEngine.playSelect();
+        this.puzzleFeedbackKind = 'error';
+        this.puzzleFeedbackText = 'Not quite. Try another move or use Hint.';
+        this.emitState();
+        return;
+      }
+
+      // Puzzle Rush miss handling
+      this.soundEngine.playCheck();
+      this.rushLives = Math.max(0, this.rushLives - 1);
+      const miss = recordPuzzleMissInStore(this.profileStore, puzzle.rating);
+      this.profileStore = miss.store;
+      saveProfileStore(this.profileStore);
+      this.puzzleLastRatingDelta = miss.ratingDelta;
+      this.rushRatingDeltaTotal += miss.ratingDelta;
+      this.board.setTrainerHint(expected.from, expected.to);
+      this.puzzleFeedbackKind = 'error';
+      this.puzzleFeedbackText = `Missed! Best was ${expected.san}.`;
+
+      if (this.rushLives <= 0) {
+        this.rushIsNewBest =
+          this.rushScore > this.rushBestBeforeRun && this.rushScore > 0;
+        this.profileStore = recordPuzzleRushRunInStore(
+          this.profileStore,
+          this.rushScore,
+        );
+        saveProfileStore(this.profileStore);
+        this.puzzleStatus = 'rush_over';
+        this.puzzlePending = false;
+        this.soundEngine.playGameOver('loss');
+        this.emitState();
+        return;
+      }
+
+      this.puzzleStatus = 'failed_step';
+      this.puzzlePending = true;
+      this.emitState();
+
+      this.puzzleTimer = window.setTimeout(() => {
+        this.puzzleTimer = null;
+        if (
+          this.disposed ||
+          expectedSeq !== this.actionSeq ||
+          !this.inPuzzleTrainer
+        ) {
+          return;
+        }
+        this.advancePuzzleRush();
+      }, 1450);
+      return;
+    }
+
+    const moveResult = this.game.makeMove(
+      from,
+      to,
+      promotion ?? expected.promotion,
+    );
+    if (!moveResult) {
+      this.clearSelection();
+      return;
+    }
+
+    this.clearSelection();
+    this.board.clearTrainerHint();
+    this.board.setHoverSquare(null);
+    this.pieceManager.setHoveredPiece(null);
+    this.hoveredPiece = null;
+    this.renderer.domElement.style.cursor = 'default';
+    this.board.setLastMove(moveResult.record.from, moveResult.record.to);
+
+    this.puzzleStepIndex += 1;
+    this.puzzleStepHintLevel = 0;
+
+    const isPromotion = Boolean(
+      moveResult.promotedTo || moveResult.record.promotion,
+    );
+
+    this.isAnimating = true;
+    this.emitState();
+
+    try {
+      await this.animateMoveWithEffects(moveResult);
+    } catch {
+      if (!this.disposed && expectedSeq === this.actionSeq) {
+        this.isAnimating = false;
+        this.emitState();
+      }
+      return;
+    }
+
+    if (
+      this.disposed ||
+      expectedSeq !== this.actionSeq ||
+      !this.inPuzzleTrainer
+    ) {
+      return;
+    }
+
+    this.isAnimating = false;
+    this.syncBoardStatusAndAtmosphere();
+
+    const status = this.game.getStatus();
+    if (isPromotion) {
+      this.soundEngine.playPromotion();
+    }
+    if (status.inCheck && !status.isCheckmate) {
+      this.soundEngine.playCheck();
+    }
+
+    if (this.puzzleStepIndex >= puzzle.solution.length || status.isCheckmate) {
+      this.completeCurrentPuzzle(puzzle, expectedSeq);
+      return;
+    }
+
+    this.puzzleStatus = 'awaiting_reply';
+    this.puzzlePending = true;
+    this.puzzleFeedbackKind = 'success';
+    this.puzzleFeedbackText = `${expected.san}: ${expected.note}`;
+    this.emitState();
+
+    this.puzzleTimer = window.setTimeout(() => {
+      this.puzzleTimer = null;
+      if (
+        this.disposed ||
+        expectedSeq !== this.actionSeq ||
+        !this.inPuzzleTrainer
+      ) {
+        return;
+      }
+      void this.executePuzzleOpponentReply(puzzle, expectedSeq);
+    }, 420);
+  }
+
+  private async executePuzzleOpponentReply(
+    puzzle: PuzzleDefinition,
+    expectedSeq: number,
+  ): Promise<void> {
+    if (
+      this.disposed ||
+      expectedSeq !== this.actionSeq ||
+      !this.inPuzzleTrainer
+    ) {
+      return;
+    }
+
+    const replyStep = puzzle.solution[this.puzzleStepIndex];
+    if (!replyStep) {
+      this.puzzlePending = false;
+      this.puzzleStatus = 'playing';
+      this.emitState();
+      return;
+    }
+
+    const moveResult = this.game.makeMove(
+      replyStep.from,
+      replyStep.to,
+      replyStep.promotion,
+    );
+    if (!moveResult) {
+      this.puzzlePending = false;
+      this.puzzleStatus = 'playing';
+      this.emitState();
+      return;
+    }
+
+    this.clearSelection();
+    this.board.setLastMove(moveResult.record.from, moveResult.record.to);
+    this.isAnimating = true;
+    this.emitState();
+
+    try {
+      await this.animateMoveWithEffects(moveResult);
+    } catch {
+      if (!this.disposed && expectedSeq === this.actionSeq) {
+        if (this.templatesReady) {
+          this.pieceManager.syncBoard(this.game.getPieces());
+        }
+        this.isAnimating = false;
+        this.puzzlePending = false;
+        this.syncBoardStatusAndAtmosphere();
+        this.puzzleStatus = 'playing';
+        const sideLabel = puzzle.side === 'w' ? 'White' : 'Black';
+        this.puzzleFeedbackKind = 'info';
+        this.puzzleFeedbackText = `${sideLabel} to move. Find the best tactic!`;
+        this.emitState();
+      }
+      return;
+    }
+
+    if (
+      this.disposed ||
+      expectedSeq !== this.actionSeq ||
+      !this.inPuzzleTrainer
+    ) {
+      return;
+    }
+
+    this.isAnimating = false;
+    this.puzzlePending = false;
+    this.puzzleStepIndex += 1;
+    this.puzzleStepHintLevel = 0;
+    this.syncBoardStatusAndAtmosphere();
+
+    const status = this.game.getStatus();
+    if (status.inCheck) {
+      this.soundEngine.playCheck();
+    }
+
+    if (this.puzzleStepIndex >= puzzle.solution.length || status.isGameOver) {
+      this.completeCurrentPuzzle(puzzle, expectedSeq);
+      return;
+    }
+
+    this.puzzleStatus = 'playing';
+    this.puzzleFeedbackKind = 'info';
+    this.puzzleFeedbackText = replyStep.note
+      ? `${replyStep.san}: ${replyStep.note} Find the continuation!`
+      : 'Find the winning continuation!';
+    this.emitState();
+  }
+
+  private completeCurrentPuzzle(
+    puzzle: PuzzleDefinition,
+    expectedSeq: number,
+  ): void {
+    const thinkTimeSec = Math.round(this.puzzleThinkSec * 10) / 10;
+    const evaluation = evaluatePuzzleStars({
+      thinkTimeSec,
+      parSeconds: puzzle.parSeconds,
+      hintsUsed: this.puzzleHintsUsed,
+      mistakes: this.puzzleMistakes,
+    });
+    this.puzzleLastEvaluation = evaluation;
+    this.board.clearTrainerHint();
+
+    if (this.puzzleMode === 'library') {
+      const solvedClean =
+        this.puzzleHintsUsed === 0 && this.puzzleMistakes === 0;
+      const prevEntry = getActiveProfile(this.profileStore).puzzleProgress[
+        puzzle.id
+      ];
+      const hasPriorCleanSolve = Boolean(
+        prevEntry && prevEntry.bestTimeSec !== null,
+      );
+      const shouldUpdateRating =
+        !this.puzzleRatingUpdatedForCurrent &&
+        solvedClean &&
+        !hasPriorCleanSolve;
+      const result = recordPuzzleSolveInStore(
+        this.profileStore,
+        puzzle.id,
+        evaluation,
+        {
+          updateRating: shouldUpdateRating,
+          solvedClean,
+          puzzleRating: puzzle.rating,
+        },
+      );
+      this.profileStore = result.store;
+      saveProfileStore(this.profileStore);
+      this.puzzleRatingUpdatedForCurrent = true;
+      this.puzzleLastRatingDelta = shouldUpdateRating
+        ? result.ratingDelta
+        : null;
+      this.puzzleStatus = 'solved';
+      this.puzzlePending = false;
+      this.puzzleFeedbackKind = 'success';
+      this.puzzleFeedbackText = puzzle.explanation;
+      this.soundEngine.playPromotion();
+      this.emitState();
+      return;
+    }
+
+    // Puzzle Rush solve
+    this.rushScore += 1;
+    const result = recordPuzzleSolveInStore(
+      this.profileStore,
+      puzzle.id,
+      evaluation,
+      {
+        updateRating: true,
+        solvedClean: true,
+        puzzleRating: puzzle.rating,
+      },
+    );
+    this.profileStore = result.store;
+    saveProfileStore(this.profileStore);
+    this.puzzleRatingUpdatedForCurrent = true;
+    this.puzzleLastRatingDelta = result.ratingDelta;
+    this.rushRatingDeltaTotal += result.ratingDelta;
+    this.soundEngine.playPromotion();
+
+    if (this.rushIndex + 1 >= this.rushQueue.length) {
+      this.finishPuzzleRushQueue();
+      return;
+    }
+
+    this.puzzleStatus = 'solved';
+    this.puzzlePending = true;
+    this.puzzleFeedbackKind = 'success';
+    this.puzzleFeedbackText = `Correct! +1 (Score: ${this.rushScore})`;
+    this.emitState();
+
+    this.puzzleTimer = window.setTimeout(() => {
+      this.puzzleTimer = null;
+      if (
+        this.disposed ||
+        expectedSeq !== this.actionSeq ||
+        !this.inPuzzleTrainer
+      ) {
+        return;
+      }
+      this.advancePuzzleRush();
+    }, 900);
+  }
+
   private scheduleEndgameOverlay(expectedSeq: number): void {
     this.cancelEndgameTimer();
     this.endgameTimer = window.setTimeout(() => {
@@ -2209,6 +3155,7 @@ export class ChessGameApp {
   ): Promise<void> {
     const seq = this.actionSeq;
     const pSeq = ++this.promotionSeq;
+    const forPuzzle = this.inPuzzleTrainer;
     const request: PromotionRequest = { from, to, color };
     this.pendingPromotion = request;
     this.emitState();
@@ -2232,7 +3179,11 @@ export class ChessGameApp {
       return;
     }
 
-    await this.commitAndAnimateMove(from, to, choice, seq);
+    if (forPuzzle) {
+      await this.handlePuzzlePlayerMove(from, to, choice, seq);
+    } else {
+      await this.commitAndAnimateMove(from, to, choice, seq);
+    }
   }
 
   private pickSquareFromEvent(event: PointerEvent): SquareName | null {
@@ -2351,7 +3302,11 @@ export class ChessGameApp {
         !this.trainerCompleted &&
         !this.trainerOpponentPending &&
         this.isTrainerPlayersTurn()
-      : !this.isBusy() && !status.isGameOver && status.turn === this.playerColor;
+      : this.inPuzzleTrainer
+        ? !this.isBusy() &&
+          this.puzzleStatus === 'playing' &&
+          !this.puzzlePending
+        : !this.isBusy() && !status.isGameOver && status.turn === this.playerColor;
 
     if (!canInteract) {
       this.board.setHoverSquare(null);
@@ -2448,6 +3403,48 @@ export class ChessGameApp {
                   : 'Not the book move. Try again or press Hint.',
             };
             this.emitState();
+          }
+          return;
+        }
+      }
+
+      const clickedPiece = this.game.getPieceAt(clickedSq);
+      if (clickedPiece && clickedPiece.color === this.playerColor) {
+        this.selectSquare(clickedSq, clickedPiece.color, clickedPiece.id);
+      } else {
+        this.clearSelection();
+      }
+      return;
+    }
+
+    if (this.inPuzzleTrainer) {
+      if (this.puzzleStatus !== 'playing' || this.puzzlePending) {
+        return;
+      }
+
+      const clickedSq = this.pickSquareFromEvent(event);
+      if (!clickedSq) {
+        this.clearSelection();
+        return;
+      }
+
+      if (this.selectedSquare) {
+        if (clickedSq === this.selectedSquare) {
+          this.clearSelection();
+          return;
+        }
+
+        if (this.selectedLegalTargets.has(clickedSq)) {
+          const from = this.selectedSquare;
+          if (this.game.isPromotionMove(from, clickedSq)) {
+            void this.handlePromotionFlow(from, clickedSq, this.playerColor);
+          } else {
+            void this.handlePuzzlePlayerMove(
+              from,
+              clickedSq,
+              undefined,
+              this.actionSeq,
+            );
           }
           return;
         }
@@ -2627,6 +3624,7 @@ export class ChessGameApp {
     if (
       !this.inLobby &&
       !this.inOpeningTrainer &&
+      !this.inPuzzleTrainer &&
       !this.isLoading &&
       this.templatesReady &&
       !this.pendingPromotion &&
@@ -2656,6 +3654,25 @@ export class ChessGameApp {
       const fifths = Math.floor(this.trainerThinkSec * 5);
       if (fifths !== this.trainerLastEmittedFifths) {
         this.trainerLastEmittedFifths = fifths;
+        shouldEmit = true;
+      }
+    }
+
+    // Puzzle Trainer think timer (~5 Hz UI updates, paused during setup, animations, replies & promotion)
+    if (
+      !this.inLobby &&
+      this.inPuzzleTrainer &&
+      this.puzzleStatus === 'playing' &&
+      !this.isLoading &&
+      this.templatesReady &&
+      !this.isAnimating &&
+      !this.puzzlePending &&
+      !this.pendingPromotion
+    ) {
+      this.puzzleThinkSec += delta;
+      const fifths = Math.floor(this.puzzleThinkSec * 5);
+      if (fifths !== this.puzzleLastEmittedFifths) {
+        this.puzzleLastEmittedFifths = fifths;
         shouldEmit = true;
       }
     }

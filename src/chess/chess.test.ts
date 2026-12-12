@@ -33,6 +33,7 @@ import {
   MAX_PROFILE_NAME_LEN,
   PROFILES_STORAGE_KEY,
   createDefaultProfileStore,
+  createDefaultPuzzleStats,
   createProfileInStore,
   deleteProfileInStore,
   exportProfileStoreJson,
@@ -41,9 +42,14 @@ import {
   importProfileStoreJson,
   loadProfileStore,
   recordOpeningResultInStore,
+  recordPuzzleMissInStore,
+  recordPuzzleRushRunInStore,
+  recordPuzzleSolveInStore,
   renameProfileInStore,
   sanitizeOpeningProgress,
   sanitizeProfileName,
+  sanitizePuzzleProgress,
+  sanitizePuzzleStats,
   saveActiveMatchInStore,
   saveProfileStore,
   selectProfileInStore,
@@ -58,6 +64,21 @@ import {
   getOpeningById,
   summarizeOpeningMastery,
 } from './openings.ts';
+import {
+  MIN_PUZZLE_RATING,
+  PUZZLES_BY_ID,
+  PUZZLES_CATALOG,
+  PUZZLE_RUSH_MAX_LIVES,
+  PUZZLE_THEME_LABELS,
+  PUZZLE_TIER_LABELS,
+  STARTING_PUZZLE_RATING,
+  buildPuzzleRushQueue,
+  calculatePuzzleRatingDelta,
+  evaluatePuzzleStars,
+  getPuzzleById,
+  summarizePuzzleMastery,
+  type PuzzleTier,
+} from './puzzles.ts';
 import type { AIDifficulty } from './types.ts';
 
 test('initializes 32 pieces with stable IDs across moves and undo', () => {
@@ -1974,4 +1995,610 @@ test('profile backup JSON round-trips openingProgress, stays backward-compatible
   assert.equal(sanitized.scotch_game.bestTimeSec, 17.5);
   assert.equal(sanitized.scotch_game.completions, 0);
   assert.ok(sanitized.scotch_game.updatedAt.length > 0);
+});
+
+// =========================================================================
+// Phase 8 WP1: 48 Engine-Verified Puzzles, Puzzle Rating & P2d Persistence
+// =========================================================================
+
+function computeMaterialBalanceForSide(chess: Chess, side: 'w' | 'b'): number {
+  const values: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+  let total = 0;
+  for (const row of chess.board()) {
+    for (const sq of row) {
+      if (!sq) continue;
+      const val = values[sq.type] ?? 0;
+      total += sq.color === side ? val : -val;
+    }
+  }
+  return total;
+}
+
+function hasImmediateMateIn1(chess: Chess): boolean {
+  for (const move of chess.moves({ verbose: true })) {
+    chess.move(move);
+    const isMate = chess.isCheckmate();
+    chess.undo();
+    if (isMate) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasForcedMateWithinPlies(chess: Chess, maxPlayerPlies: number): boolean {
+  if (maxPlayerPlies <= 0) {
+    return false;
+  }
+  for (const move of chess.moves({ verbose: true })) {
+    chess.move(move);
+    if (chess.isCheckmate()) {
+      chess.undo();
+      return true;
+    }
+    if (maxPlayerPlies >= 3) {
+      const oppReplies = chess.moves({ verbose: true });
+      if (oppReplies.length > 0) {
+        let allRepliesMated = true;
+        for (const reply of oppReplies) {
+          chess.move(reply);
+          if (!hasForcedMateWithinPlies(chess, maxPlayerPlies - 2)) {
+            allRepliesMated = false;
+            chess.undo();
+            break;
+          }
+          chess.undo();
+        }
+        if (allRepliesMated) {
+          chess.undo();
+          return true;
+        }
+      }
+    }
+    chess.undo();
+  }
+  return false;
+}
+
+test('PUZZLES_CATALOG contains 48 unique, em-dash-free, exhaustively engine-verified classical chess puzzles', () => {
+  assert.equal(PUZZLES_CATALOG.length, 48);
+  assert.equal(PUZZLES_BY_ID.size, 48);
+  assert.equal(PUZZLE_RUSH_MAX_LIVES, 3);
+  assert.equal(Object.keys(PUZZLE_TIER_LABELS).length, 4);
+  assert.equal(Object.keys(PUZZLE_THEME_LABELS).length, 9);
+
+  const tierCounts: Record<PuzzleTier, number> = {
+    beginner: 0,
+    tactical: 0,
+    club: 0,
+    master: 0,
+  };
+  const tierSideCounts: Record<PuzzleTier, { w: number; b: number }> = {
+    beginner: { w: 0, b: 0 },
+    tactical: { w: 0, b: 0 },
+    club: { w: 0, b: 0 },
+    master: { w: 0, b: 0 },
+  };
+  const seenIds = new Set<string>();
+  let prevRating = 0;
+
+  for (const puzzle of PUZZLES_CATALOG) {
+    assert.ok(!seenIds.has(puzzle.id), `Duplicate puzzle ID: ${puzzle.id}`);
+    seenIds.add(puzzle.id);
+    assert.equal(getPuzzleById(puzzle.id), puzzle);
+    assert.ok(puzzle.themes.length >= 1, `${puzzle.id} must have >= 1 theme`);
+    assert.ok(
+      puzzle.rating >= 400 && puzzle.rating <= 1850,
+      `${puzzle.id} rating ${puzzle.rating} out of 400..1850`,
+    );
+    assert.ok(
+      puzzle.rating > prevRating,
+      `${puzzle.id} rating (${puzzle.rating}) must strictly ascend above ${prevRating}`,
+    );
+    prevRating = puzzle.rating;
+
+    // Zero em-dashes allowed in titles, explanations, or step notes
+    assert.equal(
+      puzzle.title.includes('\u2014'),
+      false,
+      `${puzzle.id} title contains em-dash`,
+    );
+    assert.equal(
+      puzzle.explanation.includes('\u2014'),
+      false,
+      `${puzzle.id} explanation contains em-dash`,
+    );
+    for (const step of puzzle.solution) {
+      assert.equal(
+        step.note.includes('\u2014'),
+        false,
+        `${puzzle.id} step ${step.san} note contains em-dash`,
+      );
+    }
+
+    tierCounts[puzzle.tier] += 1;
+    tierSideCounts[puzzle.tier][puzzle.side] += 1;
+
+    // Verify FEN + setupMove + full solution through ChessGame
+    const game = new ChessGame();
+    game.reset(puzzle.fen);
+
+    const setupResult = game.makeMove(
+      puzzle.setupMove.from,
+      puzzle.setupMove.to,
+      puzzle.setupMove.promotion,
+    );
+    assert.ok(setupResult, `${puzzle.id}: setupMove ${puzzle.setupMove.san} is illegal`);
+    assert.equal(
+      setupResult.record.san,
+      puzzle.setupMove.san,
+      `${puzzle.id}: setupMove SAN mismatch`,
+    );
+    assert.equal(
+      setupResult.statusAfter.isGameOver,
+      false,
+      `${puzzle.id}: setupMove must not end the game`,
+    );
+    assert.equal(
+      setupResult.statusAfter.turn,
+      puzzle.side,
+      `${puzzle.id}: turn after setupMove must equal puzzle.side`,
+    );
+
+    const fenAfterSetup = setupResult.statusAfter.fen;
+    const chessAfterSetup = new Chess(fenAfterSetup);
+    const matAfterSetup = computeMaterialBalanceForSide(
+      chessAfterSetup,
+      puzzle.side,
+    );
+
+    assert.equal(
+      puzzle.solution.length % 2,
+      1,
+      `${puzzle.id}: solution length must be odd`,
+    );
+
+    for (let idx = 0; idx < puzzle.solution.length; idx++) {
+      const step = puzzle.solution[idx];
+      const moveResult = game.makeMove(step.from, step.to, step.promotion);
+      assert.ok(
+        moveResult,
+        `${puzzle.id}: solution[${idx}] (${step.san}) is illegal`,
+      );
+      assert.equal(
+        moveResult.record.san,
+        step.san,
+        `${puzzle.id}: solution[${idx}] SAN mismatch`,
+      );
+      if (idx < puzzle.solution.length - 1) {
+        assert.equal(
+          moveResult.statusAfter.isCheckmate,
+          false,
+          `${puzzle.id}: premature checkmate at solution[${idx}]`,
+        );
+      }
+    }
+
+    const finalStatus = game.getStatus();
+    const finalChess = new Chess(finalStatus.fen);
+
+    if (puzzle.tier === 'beginner') {
+      assert.equal(puzzle.solution.length, 1, `${puzzle.id}: beginner must be Mate in 1`);
+      assert.equal(
+        finalStatus.isCheckmate,
+        true,
+        `${puzzle.id}: beginner final position must be checkmate`,
+      );
+    } else if (puzzle.tier === 'tactical') {
+      assert.ok(
+        puzzle.solution.length === 1 || puzzle.solution.length === 3,
+        `${puzzle.id}: tactical solution length must be 1 or 3`,
+      );
+      if (!finalStatus.isCheckmate) {
+        const rawGain =
+          computeMaterialBalanceForSide(finalChess, puzzle.side) - matAfterSetup;
+        const lastSquare = puzzle.solution[puzzle.solution.length - 1].to;
+        let netGainAfterBestRecapture = rawGain;
+        for (const oppMove of finalChess.moves({ verbose: true })) {
+          if (oppMove.to === lastSquare) {
+            finalChess.move(oppMove);
+            const gainAfter =
+              computeMaterialBalanceForSide(finalChess, puzzle.side) -
+              matAfterSetup;
+            if (gainAfter < netGainAfterBestRecapture) {
+              netGainAfterBestRecapture = gainAfter;
+            }
+            finalChess.undo();
+          }
+        }
+        assert.ok(
+          netGainAfterBestRecapture >= 2,
+          `${puzzle.id}: expected net material gain >= +2 after best recapture, got ${netGainAfterBestRecapture}`,
+        );
+      }
+    } else if (puzzle.tier === 'club') {
+      assert.equal(puzzle.solution.length, 3, `${puzzle.id}: club must be Mate in 2`);
+      assert.equal(
+        finalStatus.isCheckmate,
+        true,
+        `${puzzle.id}: club main line must end in checkmate`,
+      );
+      assert.equal(
+        hasImmediateMateIn1(chessAfterSetup),
+        false,
+        `${puzzle.id}: club Mate-in-2 must not have an accidental Mate-in-1 shortcut`,
+      );
+
+      chessAfterSetup.move({
+        from: puzzle.solution[0].from,
+        to: puzzle.solution[0].to,
+        promotion: puzzle.solution[0].promotion,
+      });
+      assert.equal(chessAfterSetup.isCheckmate(), false);
+      const oppReplies = chessAfterSetup.moves({ verbose: true });
+      assert.ok(oppReplies.length > 0, `${puzzle.id}: expected opponent replies after move 1`);
+      for (const reply of oppReplies) {
+        chessAfterSetup.move(reply);
+        assert.equal(
+          hasImmediateMateIn1(chessAfterSetup),
+          true,
+          `${puzzle.id}: after ${puzzle.solution[0].san} ${reply.san}, player must have Mate in 1`,
+        );
+        chessAfterSetup.undo();
+      }
+    } else if (puzzle.tier === 'master') {
+      assert.equal(puzzle.solution.length, 5, `${puzzle.id}: master must be Mate in 3`);
+      assert.equal(
+        finalStatus.isCheckmate,
+        true,
+        `${puzzle.id}: master main line must end in checkmate`,
+      );
+      assert.equal(
+        hasImmediateMateIn1(chessAfterSetup),
+        false,
+        `${puzzle.id}: master Mate-in-3 must not have an accidental Mate-in-1`,
+      );
+      assert.equal(
+        hasForcedMateWithinPlies(chessAfterSetup, 3),
+        false,
+        `${puzzle.id}: master Mate-in-3 must not have an accidental Mate-in-2`,
+      );
+
+      chessAfterSetup.move({
+        from: puzzle.solution[0].from,
+        to: puzzle.solution[0].to,
+        promotion: puzzle.solution[0].promotion,
+      });
+      assert.equal(chessAfterSetup.isCheckmate(), false);
+      const oppReplies = chessAfterSetup.moves({ verbose: true });
+      assert.ok(oppReplies.length > 0, `${puzzle.id}: expected opponent replies after move 1`);
+      for (const reply of oppReplies) {
+        chessAfterSetup.move(reply);
+        assert.equal(
+          hasForcedMateWithinPlies(chessAfterSetup, 3),
+          true,
+          `${puzzle.id}: after ${puzzle.solution[0].san} ${reply.san}, player must have forced mate in <= 2`,
+        );
+        chessAfterSetup.undo();
+      }
+    }
+  }
+
+  assert.deepEqual(tierCounts, {
+    beginner: 12,
+    tactical: 12,
+    club: 12,
+    master: 12,
+  });
+  assert.deepEqual(tierSideCounts, {
+    beginner: { w: 6, b: 6 },
+    tactical: { w: 6, b: 6 },
+    club: { w: 6, b: 6 },
+    master: { w: 6, b: 6 },
+  });
+});
+
+test('evaluatePuzzleStars, 0-start calculatePuzzleRatingDelta, summarizePuzzleMastery, and buildPuzzleRushQueue behave accurately', () => {
+  // 3★: 0 hints, 0 mistakes, <= par
+  const three = evaluatePuzzleStars({
+    thinkTimeSec: 15,
+    parSeconds: 15,
+    hintsUsed: 0,
+    mistakes: 0,
+  });
+  assert.equal(three.stars, 3);
+  assert.equal(three.isMastered, true);
+
+  // 2★: clean overtime
+  const twoOvertime = evaluatePuzzleStars({
+    thinkTimeSec: 21.5,
+    parSeconds: 15,
+    hintsUsed: 0,
+    mistakes: 0,
+  });
+  assert.equal(twoOvertime.stars, 2);
+  assert.equal(twoOvertime.isMastered, false);
+
+  // 2★: <= 1 hint and <= 1 mistake
+  const twoOneEach = evaluatePuzzleStars({
+    thinkTimeSec: 10,
+    parSeconds: 22,
+    hintsUsed: 1,
+    mistakes: 1,
+  });
+  assert.equal(twoOneEach.stars, 2);
+
+  // 1★: solved with more hints or mistakes (always >= 1★ once solved)
+  const oneManyHints = evaluatePuzzleStars({
+    thinkTimeSec: 50,
+    parSeconds: 22,
+    hintsUsed: 4,
+    mistakes: 3,
+  });
+  assert.equal(oneManyHints.stars, 1);
+  assert.equal(oneManyHints.isMastered, false);
+
+  // 0-start puzzle rating & floor at 0
+  assert.equal(STARTING_PUZZLE_RATING, 0);
+  assert.equal(MIN_PUZZLE_RATING, 0);
+
+  const missFromZero = calculatePuzzleRatingDelta(0, 600, false, 0);
+  assert.equal(missFromZero.ratingAfter, 0);
+  assert.equal(missFromZero.delta, 0);
+
+  const solveFromZero = calculatePuzzleRatingDelta(0, 600, true, 0);
+  assert.ok(solveFromZero.delta >= 34, `Expected provisional gain >= 34, got ${solveFromZero.delta}`);
+  assert.equal(solveFromZero.ratingAfter, solveFromZero.delta);
+
+  // K drops from 36 (<15 solved) to 24 (>=15 solved)
+  const kHigh = calculatePuzzleRatingDelta(1000, 1000, true, 5);
+  const kNormal = calculatePuzzleRatingDelta(1000, 1000, true, 15);
+  assert.equal(kHigh.delta, 18);
+  assert.equal(kNormal.delta, 12);
+
+  // Clean solve when far stronger than puzzle still grants >= +1
+  const tinyGain = calculatePuzzleRatingDelta(2200, 420, true, 50);
+  assert.equal(tinyGain.delta, 1);
+  assert.equal(tinyGain.ratingAfter, 2201);
+
+  // Miss at higher rating deducts authentically
+  const missAt1200 = calculatePuzzleRatingDelta(1200, 800, false, 20);
+  assert.ok(missAt1200.delta <= -18, `Expected authentic deduction, got ${missAt1200.delta}`);
+  assert.equal(missAt1200.ratingAfter, 1200 + missAt1200.delta);
+
+  // Mastery summary empty
+  assert.deepEqual(summarizePuzzleMastery({}), {
+    totalStars: 0,
+    maxStars: 144,
+    solvedCount: 0,
+    masteredCount: 0,
+    totalPuzzles: 48,
+  });
+
+  // Rush queue ramps beginner -> tactical -> club -> master and honors excludeIds
+  const fullQueue = buildPuzzleRushQueue();
+  assert.equal(fullQueue.length, 48);
+  const tierRank: Record<PuzzleTier, number> = {
+    beginner: 0,
+    tactical: 1,
+    club: 2,
+    master: 3,
+  };
+  for (let i = 1; i < fullQueue.length; i++) {
+    assert.ok(
+      tierRank[fullQueue[i].tier] >= tierRank[fullQueue[i - 1].tier],
+      `Rush queue regressed from ${fullQueue[i - 1].tier} to ${fullQueue[i].tier}`,
+    );
+  }
+
+  const excluded = new Set(['beg_01_back_rank', 'mst_12_queenside_grand_sac']);
+  const filteredQueue = buildPuzzleRushQueue(excluded);
+  assert.equal(filteredQueue.length, 46);
+  assert.equal(filteredQueue.some((p) => excluded.has(p.id)), false);
+});
+
+test('ProfileStore P2d puzzle persistence tracks stars, clean bestTimeSec, rating, streaks, rush runs, and legacy backup compatibility', () => {
+  let store = createDefaultProfileStore();
+  const profileAId = getActiveProfile(store).id;
+  assert.deepEqual(getActiveProfile(store).puzzleProgress, {});
+  assert.deepEqual(getActiveProfile(store).puzzleStats, createDefaultPuzzleStats());
+
+  // 1st solve: dirty (1 hint, 2 mistakes -> 1★), updateRating: false -> stats unchanged, bestTimeSec stays null
+  const dirtyEval = evaluatePuzzleStars({
+    thinkTimeSec: 8.4,
+    parSeconds: 15,
+    hintsUsed: 1,
+    mistakes: 2,
+  });
+  const res1 = recordPuzzleSolveInStore(store, 'beg_01_back_rank', dirtyEval, {
+    updateRating: false,
+    solvedClean: false,
+    puzzleRating: 420,
+  });
+  assert.equal(res1.ratingDelta, 0);
+  assert.equal(res1.ratingAfter, 0);
+  // Original store stays immutable
+  assert.deepEqual(getActiveProfile(store).puzzleProgress, {});
+  store = res1.store;
+
+  const entry1 = getActiveProfile(store).puzzleProgress.beg_01_back_rank;
+  assert.equal(entry1.stars, 1);
+  assert.equal(entry1.bestTimeSec, null);
+  assert.equal(entry1.solvedCount, 1);
+  assert.equal(getActiveProfile(store).puzzleStats.solvedTotal, 0);
+
+  // 2nd solve: clean 3★ in 9.46s, updateRating: true -> stars upgrade to 3, bestTimeSec = 9.5, rating/streak increase
+  const cleanEval = evaluatePuzzleStars({
+    thinkTimeSec: 9.46,
+    parSeconds: 15,
+    hintsUsed: 0,
+    mistakes: 0,
+  });
+  const res2 = recordPuzzleSolveInStore(store, 'beg_01_back_rank', cleanEval, {
+    updateRating: true,
+    solvedClean: true,
+    puzzleRating: 420,
+  });
+  assert.ok(res2.ratingDelta > 0);
+  assert.equal(res2.ratingAfter, res2.ratingDelta);
+  store = res2.store;
+
+  const entry2 = getActiveProfile(store).puzzleProgress.beg_01_back_rank;
+  assert.equal(entry2.stars, 3);
+  assert.equal(entry2.bestTimeSec, 9.5);
+  assert.equal(entry2.solvedCount, 2);
+  assert.equal(getActiveProfile(store).puzzleStats.rating, res2.ratingAfter);
+  assert.equal(getActiveProfile(store).puzzleStats.peakRating, res2.ratingAfter);
+  assert.equal(getActiveProfile(store).puzzleStats.solvedTotal, 1);
+  assert.equal(getActiveProfile(store).puzzleStats.currentStreak, 1);
+  assert.equal(getActiveProfile(store).puzzleStats.bestStreak, 1);
+
+  // 3rd solve: faster dirty run (3.0s, 1★) -> stars NEVER downgrade, bestTimeSec untouched
+  const fastDirty = evaluatePuzzleStars({
+    thinkTimeSec: 3.0,
+    parSeconds: 15,
+    hintsUsed: 2,
+    mistakes: 0,
+  });
+  const res3 = recordPuzzleSolveInStore(store, 'beg_01_back_rank', fastDirty, {
+    updateRating: false,
+    solvedClean: false,
+    puzzleRating: 420,
+  });
+  store = res3.store;
+  assert.equal(getActiveProfile(store).puzzleProgress.beg_01_back_rank.stars, 3);
+  assert.equal(getActiveProfile(store).puzzleProgress.beg_01_back_rank.bestTimeSec, 9.5);
+  assert.equal(getActiveProfile(store).puzzleProgress.beg_01_back_rank.solvedCount, 3);
+
+  // Solve a second puzzle cleanly -> streak becomes 2
+  const res4 = recordPuzzleSolveInStore(
+    store,
+    'clb_01_back_rank_sac',
+    evaluatePuzzleStars({
+      thinkTimeSec: 18.2,
+      parSeconds: 30,
+      hintsUsed: 0,
+      mistakes: 0,
+    }),
+    {
+      updateRating: true,
+      solvedClean: true,
+      puzzleRating: 1150,
+    },
+  );
+  store = res4.store;
+  assert.equal(getActiveProfile(store).puzzleStats.currentStreak, 2);
+  assert.equal(getActiveProfile(store).puzzleStats.bestStreak, 2);
+  const peakBeforeMiss = getActiveProfile(store).puzzleStats.peakRating;
+
+  // Record a miss -> streak resets to 0, peakRating preserved, rating >= 0
+  const missRes = recordPuzzleMissInStore(store, 420);
+  store = missRes.store;
+  assert.equal(getActiveProfile(store).puzzleStats.currentStreak, 0);
+  assert.equal(getActiveProfile(store).puzzleStats.bestStreak, 2);
+  assert.equal(getActiveProfile(store).puzzleStats.peakRating, peakBeforeMiss);
+  assert.ok(getActiveProfile(store).puzzleStats.rating >= 0);
+
+  // Record Puzzle Rush runs -> rushRuns increments, bestRushScore preserves maximum
+  store = recordPuzzleRushRunInStore(store, 11);
+  store = recordPuzzleRushRunInStore(store, 7);
+  store = recordPuzzleRushRunInStore(store, 14);
+  assert.equal(getActiveProfile(store).puzzleStats.rushRuns, 3);
+  assert.equal(getActiveProfile(store).puzzleStats.bestRushScore, 14);
+
+  // Unknown puzzle ID leaves store unchanged
+  const unknownRes = recordPuzzleSolveInStore(store, 'unknown_puzzle', cleanEval, {
+    updateRating: true,
+    solvedClean: true,
+    puzzleRating: 1000,
+  });
+  assert.equal(unknownRes.store, store);
+  assert.equal(unknownRes.ratingDelta, 0);
+
+  // Mastery summary reflects solved & mastered puzzles
+  const mastery = summarizePuzzleMastery(getActiveProfile(store).puzzleProgress);
+  assert.deepEqual(mastery, {
+    totalStars: 6,
+    maxStars: 144,
+    solvedCount: 2,
+    masteredCount: 2,
+    totalPuzzles: 48,
+  });
+
+  // Full JSON backup export/import round-trip preserves puzzleProgress & puzzleStats
+  const exported = exportProfileStoreJson(store);
+  const imported = importProfileStoreJson(exported);
+  assert.ok('state' in imported);
+  assert.deepEqual(imported.state, store);
+
+  // Isolation: new profile starts with empty puzzleProgress and default puzzleStats
+  const createdB = createProfileInStore(store, 'Zorka');
+  assert.ok('state' in createdB);
+  const storeB = selectProfileInStore(createdB.state, createdB.profile.id);
+  assert.deepEqual(getActiveProfile(storeB).puzzleProgress, {});
+  assert.deepEqual(getActiveProfile(storeB).puzzleStats, createDefaultPuzzleStats());
+  assert.equal(
+    storeB.profiles.find((p) => p.id === profileAId)?.puzzleStats.bestRushScore,
+    14,
+  );
+
+  // Backward compatibility: legacy v1 backup without puzzleProgress/puzzleStats imports cleanly
+  const legacyV1WithoutPuzzles = JSON.stringify({
+    version: 1,
+    eloOrigin: 0,
+    activeProfileId: 'legacy_no_puzzles',
+    profiles: [
+      {
+        id: 'legacy_no_puzzles',
+        name: 'Classic Player',
+        createdAt: '2026-12-01T10:00:00.000Z',
+        updatedAt: '2026-12-01T10:00:00.000Z',
+        ledger: createDefaultLedger(),
+        activeMatch: null,
+        openingProgress: {},
+      },
+    ],
+  });
+  const importedLegacy = importProfileStoreJson(legacyV1WithoutPuzzles);
+  assert.ok('state' in importedLegacy);
+  assert.deepEqual(importedLegacy.state.profiles[0].puzzleProgress, {});
+  assert.deepEqual(
+    importedLegacy.state.profiles[0].puzzleStats,
+    createDefaultPuzzleStats(),
+  );
+
+  // Prototype-safe sanitization for puzzleProgress & puzzleStats
+  const badProgress = JSON.parse(
+    '{"__proto__":{"stars":3},"constructor":{"stars":3},"toString":{"stars":3},"bogus_id":{"stars":3},"beg_01_back_rank":{"stars":99,"bestTimeSec":-5,"solvedCount":3.8,"updatedAt":"2026-12-12T10:00:00.000Z"},"tac_01_royal_knight_fork":{"stars":-2,"bestTimeSec":12.4,"solvedCount":-1,"updatedAt":""}}',
+  );
+  const cleanProgress = sanitizePuzzleProgress(badProgress);
+  assert.deepEqual(Object.keys(cleanProgress).sort(), [
+    'beg_01_back_rank',
+    'tac_01_royal_knight_fork',
+  ]);
+  assert.equal(cleanProgress.beg_01_back_rank.stars, 3);
+  assert.equal(cleanProgress.beg_01_back_rank.bestTimeSec, null);
+  assert.equal(cleanProgress.beg_01_back_rank.solvedCount, 3);
+  assert.equal(cleanProgress.tac_01_royal_knight_fork.stars, 0);
+  assert.equal(cleanProgress.tac_01_royal_knight_fork.bestTimeSec, 12.4);
+  assert.equal(cleanProgress.tac_01_royal_knight_fork.solvedCount, 0);
+
+  const cleanStats = sanitizePuzzleStats({
+    rating: 620.9,
+    peakRating: 400,
+    solvedTotal: -5,
+    currentStreak: 4.7,
+    bestStreak: 2,
+    bestRushScore: 9.9,
+    rushRuns: 'bad',
+  });
+  assert.deepEqual(cleanStats, {
+    rating: 620,
+    peakRating: 620,
+    solvedTotal: 0,
+    currentStreak: 4,
+    bestStreak: 4,
+    bestRushScore: 9,
+    rushRuns: 0,
+  });
 });

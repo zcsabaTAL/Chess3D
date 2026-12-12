@@ -6,6 +6,16 @@ import {
   type OpeningStarCount,
 } from './openings.ts';
 import {
+  MIN_PUZZLE_RATING,
+  PUZZLES_BY_ID,
+  STARTING_PUZZLE_RATING,
+  calculatePuzzleRatingDelta,
+  type PuzzleProgressEntry,
+  type PuzzleStarCount,
+  type PuzzleStarEvaluation,
+  type PuzzleStats,
+} from './puzzles.ts';
+import {
   AI_DIFFICULTY_LIST,
   createDefaultLedger,
   sanitizeEloLedger,
@@ -40,6 +50,8 @@ export interface PlayerProfile {
   ledger: EloLedger;
   activeMatch: SavedMatchSnapshot | null;
   openingProgress: Record<string, OpeningProgressEntry>;
+  puzzleProgress: Record<string, PuzzleProgressEntry>;
+  puzzleStats: PuzzleStats;
 }
 
 export interface ProfileStoreState {
@@ -64,6 +76,19 @@ export interface LeaderboardRow {
 }
 
 export { sanitizeEloLedger as sanitizeLedger } from './scoring.ts';
+export type { PuzzleProgressEntry, PuzzleStats } from './puzzles.ts';
+
+export function createDefaultPuzzleStats(): PuzzleStats {
+  return {
+    rating: STARTING_PUZZLE_RATING,
+    peakRating: STARTING_PUZZLE_RATING,
+    solvedTotal: 0,
+    currentStreak: 0,
+    bestStreak: 0,
+    bestRushScore: 0,
+    rushRuns: 0,
+  };
+}
 
 const VALID_DIFFICULTIES = new Set<string>(
   AI_DIFFICULTY_LIST.map((info) => info.id),
@@ -159,6 +184,103 @@ export function sanitizeOpeningProgress(
   return out;
 }
 
+export function sanitizePuzzleProgress(
+  raw: unknown,
+): Record<string, PuzzleProgressEntry> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+
+  const now = new Date().toISOString();
+  const out: Record<string, PuzzleProgressEntry> = {};
+
+  for (const [puzzleId, item] of Object.entries(
+    raw as Record<string, unknown>,
+  )) {
+    if (!PUZZLES_BY_ID.has(puzzleId)) {
+      continue;
+    }
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      continue;
+    }
+    const r = item as Record<string, unknown>;
+
+    const rawStars =
+      typeof r.stars === 'number' && Number.isFinite(r.stars)
+        ? Math.floor(r.stars)
+        : 0;
+    const stars = Math.min(3, Math.max(0, rawStars)) as PuzzleStarCount;
+
+    const bestTimeSec =
+      r.bestTimeSec === null || r.bestTimeSec === undefined
+        ? null
+        : isFiniteNonNegNumber(r.bestTimeSec)
+          ? r.bestTimeSec
+          : null;
+
+    const solvedCount = isFiniteNonNegNumber(r.solvedCount)
+      ? Math.floor(r.solvedCount)
+      : 0;
+
+    const updatedAt =
+      typeof r.updatedAt === 'string' && r.updatedAt.trim().length > 0
+        ? r.updatedAt.trim()
+        : now;
+
+    out[puzzleId] = {
+      stars,
+      bestTimeSec,
+      solvedCount,
+      updatedAt,
+    };
+  }
+
+  return out;
+}
+
+export function sanitizePuzzleStats(raw: unknown): PuzzleStats {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return createDefaultPuzzleStats();
+  }
+  const r = raw as Record<string, unknown>;
+
+  const rating = isFiniteNonNegNumber(r.rating)
+    ? Math.max(MIN_PUZZLE_RATING, Math.floor(r.rating))
+    : STARTING_PUZZLE_RATING;
+  const rawPeak = isFiniteNonNegNumber(r.peakRating)
+    ? Math.max(MIN_PUZZLE_RATING, Math.floor(r.peakRating))
+    : rating;
+  const peakRating = Math.max(rating, rawPeak);
+
+  const solvedTotal = isFiniteNonNegNumber(r.solvedTotal)
+    ? Math.floor(r.solvedTotal)
+    : 0;
+  const currentStreak = isFiniteNonNegNumber(r.currentStreak)
+    ? Math.floor(r.currentStreak)
+    : 0;
+  const rawBestStreak = isFiniteNonNegNumber(r.bestStreak)
+    ? Math.floor(r.bestStreak)
+    : currentStreak;
+  const bestStreak = Math.max(currentStreak, rawBestStreak);
+
+  const bestRushScore = isFiniteNonNegNumber(r.bestRushScore)
+    ? Math.floor(r.bestRushScore)
+    : 0;
+  const rushRuns = isFiniteNonNegNumber(r.rushRuns)
+    ? Math.floor(r.rushRuns)
+    : 0;
+
+  return {
+    rating,
+    peakRating,
+    solvedTotal,
+    currentStreak,
+    bestStreak,
+    bestRushScore,
+    rushRuns,
+  };
+}
+
 function sanitizeSavedMatchSnapshot(raw: unknown): SavedMatchSnapshot | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return null;
@@ -241,6 +363,8 @@ export function createDefaultProfileStore(): ProfileStoreState {
     ledger: createDefaultLedger(),
     activeMatch: null,
     openingProgress: {},
+    puzzleProgress: {},
+    puzzleStats: createDefaultPuzzleStats(),
   };
   return {
     version: 1,
@@ -285,6 +409,8 @@ export function createProfileInStore(
     ledger: createDefaultLedger(),
     activeMatch: null,
     openingProgress: {},
+    puzzleProgress: {},
+    puzzleStats: createDefaultPuzzleStats(),
   };
 
   return {
@@ -472,6 +598,186 @@ export function recordOpeningResultInStore(
   };
 }
 
+export interface RecordPuzzleSolveOptions {
+  updateRating: boolean;
+  solvedClean: boolean;
+  puzzleRating: number;
+}
+
+export interface RecordPuzzleRatingResult {
+  store: ProfileStoreState;
+  ratingDelta: number;
+  ratingAfter: number;
+}
+
+export function recordPuzzleSolveInStore(
+  store: ProfileStoreState,
+  puzzleId: string,
+  evaluation: PuzzleStarEvaluation,
+  options: RecordPuzzleSolveOptions,
+): RecordPuzzleRatingResult {
+  const active = getActiveProfile(store);
+  const prevStats = active.puzzleStats ?? createDefaultPuzzleStats();
+
+  if (!PUZZLES_BY_ID.has(puzzleId)) {
+    return {
+      store,
+      ratingDelta: 0,
+      ratingAfter: prevStats.rating,
+    };
+  }
+
+  const prev = active.puzzleProgress[puzzleId];
+  const prevStars: PuzzleStarCount = prev ? prev.stars : 0;
+  const rawEvalStars =
+    typeof evaluation.stars === 'number' && Number.isFinite(evaluation.stars)
+      ? Math.floor(evaluation.stars)
+      : 0;
+  const clampedEvalStars = Math.min(
+    3,
+    Math.max(0, rawEvalStars),
+  ) as PuzzleStarCount;
+  const stars = Math.max(prevStars, clampedEvalStars) as PuzzleStarCount;
+
+  const solvedCount = (prev ? prev.solvedCount : 0) + 1;
+  const isCleanRun = evaluation.hintsUsed === 0 && evaluation.mistakes === 0;
+  const cleanSec =
+    isCleanRun && isFiniteNonNegNumber(evaluation.thinkTimeSec)
+      ? Math.round(evaluation.thinkTimeSec * 10) / 10
+      : null;
+
+  let bestTimeSec: number | null = prev ? prev.bestTimeSec : null;
+  if (cleanSec !== null) {
+    bestTimeSec =
+      bestTimeSec === null ? cleanSec : Math.min(bestTimeSec, cleanSec);
+  }
+
+  const now = new Date().toISOString();
+  const nextEntry: PuzzleProgressEntry = {
+    stars,
+    bestTimeSec,
+    solvedCount,
+    updatedAt: now,
+  };
+
+  let ratingDelta = 0;
+  let ratingAfter = prevStats.rating;
+  let nextStats: PuzzleStats = prevStats;
+
+  if (options.updateRating) {
+    const ratingUpdate = calculatePuzzleRatingDelta(
+      prevStats.rating,
+      options.puzzleRating,
+      options.solvedClean,
+      prevStats.solvedTotal,
+    );
+    ratingDelta = ratingUpdate.delta;
+    ratingAfter = ratingUpdate.ratingAfter;
+    const nextStreak = options.solvedClean ? prevStats.currentStreak + 1 : 0;
+    nextStats = {
+      ...prevStats,
+      rating: ratingAfter,
+      peakRating: Math.max(prevStats.peakRating, ratingAfter),
+      solvedTotal: prevStats.solvedTotal + 1,
+      currentStreak: nextStreak,
+      bestStreak: Math.max(prevStats.bestStreak, nextStreak),
+    };
+  }
+
+  const nextStore: ProfileStoreState = {
+    ...store,
+    activeProfileId: active.id,
+    profiles: store.profiles.map((p) =>
+      p.id === active.id
+        ? {
+            ...p,
+            puzzleProgress: {
+              ...p.puzzleProgress,
+              [puzzleId]: nextEntry,
+            },
+            puzzleStats: nextStats,
+            updatedAt: now,
+          }
+        : p,
+    ),
+  };
+
+  return {
+    store: nextStore,
+    ratingDelta,
+    ratingAfter,
+  };
+}
+
+export function recordPuzzleMissInStore(
+  store: ProfileStoreState,
+  puzzleRating: number,
+): RecordPuzzleRatingResult {
+  const active = getActiveProfile(store);
+  const prevStats = active.puzzleStats ?? createDefaultPuzzleStats();
+  const { ratingAfter, delta } = calculatePuzzleRatingDelta(
+    prevStats.rating,
+    puzzleRating,
+    false,
+    prevStats.solvedTotal,
+  );
+  const now = new Date().toISOString();
+  const nextStats: PuzzleStats = {
+    ...prevStats,
+    rating: ratingAfter,
+    currentStreak: 0,
+  };
+
+  const nextStore: ProfileStoreState = {
+    ...store,
+    activeProfileId: active.id,
+    profiles: store.profiles.map((p) =>
+      p.id === active.id
+        ? {
+            ...p,
+            puzzleStats: nextStats,
+            updatedAt: now,
+          }
+        : p,
+    ),
+  };
+
+  return {
+    store: nextStore,
+    ratingDelta: delta,
+    ratingAfter,
+  };
+}
+
+export function recordPuzzleRushRunInStore(
+  store: ProfileStoreState,
+  rushScore: number,
+): ProfileStoreState {
+  const active = getActiveProfile(store);
+  const prevStats = active.puzzleStats ?? createDefaultPuzzleStats();
+  const safeScore = isFiniteNonNegNumber(rushScore) ? Math.floor(rushScore) : 0;
+  const now = new Date().toISOString();
+  const nextStats: PuzzleStats = {
+    ...prevStats,
+    rushRuns: prevStats.rushRuns + 1,
+    bestRushScore: Math.max(prevStats.bestRushScore, safeScore),
+  };
+
+  return {
+    ...store,
+    activeProfileId: active.id,
+    profiles: store.profiles.map((p) =>
+      p.id === active.id
+        ? {
+            ...p,
+            puzzleStats: nextStats,
+            updatedAt: now,
+          }
+        : p,
+    ),
+  };
+}
+
 export function getLeaderboard(state: ProfileStoreState): LeaderboardRow[] {
   const sorted = [...state.profiles].sort((a, b) => {
     if (b.ledger.currentElo !== a.ledger.currentElo) {
@@ -590,6 +896,8 @@ function sanitizeProfileStoreState(
         ? null
         : sanitizeSavedMatchSnapshot(p.activeMatch);
     const openingProgress = sanitizeOpeningProgress(p.openingProgress);
+    const puzzleProgress = sanitizePuzzleProgress(p.puzzleProgress);
+    const puzzleStats = sanitizePuzzleStats(p.puzzleStats);
 
     profiles.push({
       id,
@@ -599,6 +907,8 @@ function sanitizeProfileStoreState(
       ledger,
       activeMatch,
       openingProgress,
+      puzzleProgress,
+      puzzleStats,
     });
   }
 
