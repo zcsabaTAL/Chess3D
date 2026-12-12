@@ -20,6 +20,7 @@ import {
   type MaxWinGainPreview,
 } from '../chess/scoring';
 import { SoundEngine } from '../audio/SoundEngine';
+import { MusicPlayer } from '../audio/MusicPlayer';
 import type {
   AIDifficulty,
   AIWorkerRequest,
@@ -136,6 +137,9 @@ export interface GameUIState {
   hasEnteredArenaOnce: boolean;
   showEndgameOverlay: boolean;
   isMuted: boolean;
+  musicEnabled: boolean;
+  currentTrackTitle: string;
+  musicVolume: number;
   capturedSummary: CapturedSummary;
   recentMoves: string[];
   matchElapsedSeconds: number;
@@ -191,6 +195,8 @@ export class ChessGameApp {
   private readonly pieceManager: PieceManager;
   private readonly shatterSystem: ShatterSystem;
   private readonly soundEngine: SoundEngine;
+  private readonly musicPlayer: MusicPlayer;
+  private windowUnlockAttached = false;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
@@ -359,6 +365,9 @@ export class ChessGameApp {
     this.pieceManager = new PieceManager();
     this.shatterSystem = new ShatterSystem();
     this.soundEngine = new SoundEngine();
+    this.musicPlayer = new MusicPlayer(() => this.emitState());
+    this.musicPlayer.setMode('menu');
+    this.soundEngine.setAmbientEnabled(!this.musicPlayer.isMusicEnabled());
     this.scene.add(this.environment.group);
     this.scene.add(this.board.group);
     this.scene.add(this.pieceManager.group);
@@ -367,12 +376,20 @@ export class ChessGameApp {
     // 7. Web Worker for Minimax AI
     this.initAIWorker();
 
-    // 8. Input & Resize Listeners
+    // 8. Input, First-Gesture Audio Unlock & Resize Listeners
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', this.handlePointerDown);
     dom.addEventListener('pointermove', this.handlePointerMove);
     dom.addEventListener('pointerup', this.handlePointerUp);
     dom.addEventListener('pointerleave', this.handlePointerLeave);
+
+    window.addEventListener('pointerdown', this.handleWindowGestureUnlock, {
+      passive: true,
+    });
+    window.addEventListener('keydown', this.handleWindowGestureUnlock, {
+      passive: true,
+    });
+    this.windowUnlockAttached = true;
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.container);
@@ -447,6 +464,7 @@ export class ChessGameApp {
     const maxWinPreview: MaxWinGainPreview = this.matchSideSwitched
       ? { ...rawPreview, cappedMaxWinElo: 0, gainCapPct: 0 }
       : rawPreview;
+    const musicState = this.musicPlayer.getState();
 
     return {
       status,
@@ -479,6 +497,9 @@ export class ChessGameApp {
       hasEnteredArenaOnce: this.hasEnteredArenaOnce,
       showEndgameOverlay: this.showEndgameOverlay,
       isMuted: this.soundEngine.isMuted(),
+      musicEnabled: musicState.enabled,
+      currentTrackTitle: musicState.currentTrackTitle,
+      musicVolume: musicState.volume,
       capturedSummary: computeCapturedSummary(history, livePieces),
       recentMoves: formatRecentMoves(history, 8),
       matchElapsedSeconds: Math.floor(this.matchElapsedSeconds),
@@ -497,8 +518,9 @@ export class ChessGameApp {
 
   public setMuted(muted: boolean): void {
     if (this.disposed) return;
-    this.soundEngine.unlock();
+    this.unlockAudio();
     this.soundEngine.setMuted(muted);
+    this.musicPlayer.setGlobalMuted(muted);
     this.emitState();
   }
 
@@ -506,9 +528,35 @@ export class ChessGameApp {
     this.setMuted(!this.soundEngine.isMuted());
   }
 
+  public setMusicEnabled(enabled: boolean): void {
+    if (this.disposed) return;
+    this.unlockAudio();
+    this.musicPlayer.setMusicEnabled(enabled);
+    this.soundEngine.setAmbientEnabled(!this.musicPlayer.isMusicEnabled());
+    this.emitState();
+  }
+
+  public toggleMusic(): void {
+    this.setMusicEnabled(!this.musicPlayer.isMusicEnabled());
+  }
+
+  public nextMusicTrack(): void {
+    if (this.disposed) return;
+    this.unlockAudio();
+    this.musicPlayer.nextTrack();
+    this.emitState();
+  }
+
+  public setMusicVolume(volume: number): void {
+    if (this.disposed) return;
+    this.musicPlayer.setVolume(volume);
+    this.emitState();
+  }
+
   public openLobby(): void {
     if (this.disposed) return;
-    this.soundEngine.unlock();
+    this.musicPlayer.setMode('menu');
+    this.unlockAudio();
     this.inLobby = true;
     this.showEndgameOverlay = false;
     this.cancelEndgameTimer();
@@ -529,7 +577,8 @@ export class ChessGameApp {
 
   public enterArena(config?: EnterArenaConfig): void {
     if (this.disposed) return;
-    this.soundEngine.unlock();
+    this.musicPlayer.setMode('game');
+    this.unlockAudio();
 
     if (config?.difficulty) {
       this.difficulty = config.difficulty;
@@ -584,7 +633,8 @@ export class ChessGameApp {
 
   public switchSidesAndRematch(): void {
     if (this.disposed) return;
-    this.soundEngine.unlock();
+    this.musicPlayer.setMode('game');
+    this.unlockAudio();
 
     const nextColor: ChessColor = this.playerColor === 'w' ? 'b' : 'w';
     this.playerColor = nextColor;
@@ -614,7 +664,7 @@ export class ChessGameApp {
 
   public setPlayerColor(color: ChessColor): void {
     if (this.disposed || this.playerColor === color) return;
-    this.soundEngine.unlock();
+    this.unlockAudio();
 
     const statusBefore = this.game.getStatus();
     if (statusBefore.moveCount > 0 && !statusBefore.isGameOver) {
@@ -700,7 +750,7 @@ export class ChessGameApp {
     if (this.isAnimating || this.isAIThinking || this.pendingPromotion) return;
     const status = this.game.getStatus();
     if (status.isGameOver) return;
-    this.soundEngine.unlock();
+    this.unlockAudio();
 
     if (status.turn === this.playerColor) {
       this.aiHintsUsed += 1;
@@ -715,7 +765,7 @@ export class ChessGameApp {
     if (this.disposed || !this.templatesReady || this.isAnimating) return;
     const statusBefore = this.game.getStatus();
     if (statusBefore.isResigned || this.matchScoreRecorded) return;
-    this.soundEngine.unlock();
+    this.unlockAudio();
 
     const wasAIThinking = this.isAIThinking;
     if (statusBefore.moveCount === 0 && !wasAIThinking) return;
@@ -768,7 +818,7 @@ export class ChessGameApp {
     const currentStatus = this.game.getStatus();
     if (currentStatus.isGameOver || currentStatus.moveCount === 0) return;
 
-    this.soundEngine.unlock();
+    this.unlockAudio();
     this.actionSeq += 1;
     this.cancelPendingAI();
     this.cancelPendingPromotion();
@@ -856,7 +906,7 @@ export class ChessGameApp {
 
   public newGame(): void {
     if (this.disposed) return;
-    this.soundEngine.unlock();
+    this.unlockAudio();
 
     this.cancelEndgameTimer();
     this.showEndgameOverlay = false;
@@ -930,6 +980,7 @@ export class ChessGameApp {
     dom.removeEventListener('pointermove', this.handlePointerMove);
     dom.removeEventListener('pointerup', this.handlePointerUp);
     dom.removeEventListener('pointerleave', this.handlePointerLeave);
+    this.detachWindowUnlock();
 
     this.controls.removeEventListener('start', this.handleControlsStart);
     this.controls.removeEventListener('end', this.handleControlsEnd);
@@ -940,6 +991,7 @@ export class ChessGameApp {
     this.pieceManager.dispose();
     this.shatterSystem.dispose();
     this.soundEngine.dispose();
+    this.musicPlayer.dispose();
 
     this.keyLight.shadow.map?.dispose();
     this.keyLight.dispose();
@@ -1283,8 +1335,25 @@ export class ChessGameApp {
     return null;
   }
 
-  private handlePointerDown = (event: PointerEvent): void => {
+  private handleWindowGestureUnlock = (): void => {
+    this.detachWindowUnlock();
+    this.unlockAudio();
+  };
+
+  private detachWindowUnlock(): void {
+    if (!this.windowUnlockAttached) return;
+    this.windowUnlockAttached = false;
+    window.removeEventListener('pointerdown', this.handleWindowGestureUnlock);
+    window.removeEventListener('keydown', this.handleWindowGestureUnlock);
+  }
+
+  private unlockAudio(): void {
     this.soundEngine.unlock();
+    this.musicPlayer.unlock();
+  }
+
+  private handlePointerDown = (event: PointerEvent): void => {
+    this.unlockAudio();
     if (event.button !== 0) return;
     if (this.inLobby || this.showEndgameOverlay) {
       this.pointerDown = null;

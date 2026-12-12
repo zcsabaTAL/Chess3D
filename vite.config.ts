@@ -12,7 +12,59 @@ const MIME_TYPES: Record<string, string> = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
 };
+
+function parseByteRange(
+  rangeHeader: string,
+  fileSize: number,
+): { start: number; end: number } | 'unsatisfiable' | null {
+  if (!rangeHeader.startsWith('bytes=')) {
+    return null;
+  }
+  if (fileSize <= 0) {
+    return 'unsatisfiable';
+  }
+
+  const firstSpec = rangeHeader.slice('bytes='.length).split(',')[0]?.trim() ?? '';
+  const match = /^(\d*)-(\d*)$/.exec(firstSpec);
+  if (!match) {
+    return 'unsatisfiable';
+  }
+
+  const [, startStr, endStr] = match;
+  if (startStr === '' && endStr === '') {
+    return 'unsatisfiable';
+  }
+
+  let start: number;
+  let end: number;
+
+  if (startStr === '') {
+    const suffixLength = Number(endStr);
+    if (!Number.isFinite(suffixLength) || suffixLength <= 0) {
+      return 'unsatisfiable';
+    }
+    start = Math.max(0, fileSize - suffixLength);
+    end = fileSize - 1;
+  } else {
+    start = Number(startStr);
+    end = endStr === '' ? fileSize - 1 : Math.min(Number(endStr), fileSize - 1);
+    if (
+      !Number.isFinite(start) ||
+      !Number.isFinite(end) ||
+      start < 0 ||
+      start >= fileSize ||
+      end < start
+    ) {
+      return 'unsatisfiable';
+    }
+  }
+
+  return { start, end };
+}
 
 function createAssetsMiddleware(assetsRoot: string) {
   const resolvedRoot = path.resolve(assetsRoot);
@@ -83,22 +135,57 @@ function createAssetsMiddleware(assetsRoot: string) {
 
     const ext = path.extname(realCandidate).toLowerCase();
     res.setHeader('Content-Type', MIME_TYPES[ext] ?? 'application/octet-stream');
-    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'no-cache');
 
-    if (method === 'HEAD') {
-      res.statusCode = 200;
+    const rawRange = req.headers.range;
+    const rangeHeader = Array.isArray(rawRange) ? rawRange[0] : rawRange;
+    const parsedRange =
+      typeof rangeHeader === 'string' && rangeHeader.length > 0
+        ? parseByteRange(rangeHeader, stat.size)
+        : null;
+
+    if (parsedRange === 'unsatisfiable') {
+      res.statusCode = 416;
+      res.setHeader('Content-Range', `bytes */${stat.size}`);
       res.end();
       return;
     }
 
-    const stream = fs.createReadStream(realCandidate);
+    let streamOptions: { start: number; end: number } | undefined;
+    if (parsedRange) {
+      const chunkLength = parsedRange.end - parsedRange.start + 1;
+      res.statusCode = 206;
+      res.setHeader(
+        'Content-Range',
+        `bytes ${parsedRange.start}-${parsedRange.end}/${stat.size}`,
+      );
+      res.setHeader('Content-Length', String(chunkLength));
+      streamOptions = parsedRange;
+    } else {
+      res.statusCode = 200;
+      res.setHeader('Content-Length', String(stat.size));
+    }
+
+    if (method === 'HEAD') {
+      res.end();
+      return;
+    }
+
+    const stream = streamOptions
+      ? fs.createReadStream(realCandidate, streamOptions)
+      : fs.createReadStream(realCandidate);
     stream.on('error', () => {
       if (!res.headersSent) {
         res.statusCode = 500;
         res.end('Internal Server Error');
       } else {
         res.destroy();
+      }
+    });
+    res.on('close', () => {
+      if (!stream.destroyed) {
+        stream.destroy();
       }
     });
     stream.pipe(res);

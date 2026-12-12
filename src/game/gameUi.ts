@@ -35,6 +35,8 @@ export interface GameUIHandlers {
   onSelectCamera: (preset: CameraPreset) => void;
   onToggleQuality: (nextQuality: VisualQuality) => void;
   onToggleMute: () => void;
+  onToggleMusic: () => void;
+  onNextTrack: () => void;
   onDismissEndgame: () => void;
   onSwitchSidesRematch: () => void;
 }
@@ -131,6 +133,9 @@ export class GameUI {
   private readonly muteBtn: HTMLButtonElement;
   private readonly muteIcon: HTMLElement;
   private readonly muteLabel: HTMLElement;
+  private readonly musicBtn: HTMLButtonElement;
+  private readonly musicLabel: HTMLElement;
+  private readonly nextTrackBtn: HTMLButtonElement;
 
   // Turn / status pill & live telemetry strip
   private readonly statusPill: HTMLElement;
@@ -157,6 +162,7 @@ export class GameUI {
   private readonly cameraButtons = new Map<CameraPreset, HTMLButtonElement>();
   private readonly qualityBtn: HTMLButtonElement;
   private readonly fpsBadge: HTMLElement;
+  private readonly nowPlayingBadge: HTMLElement;
 
   // Bottom-Right hover badge
   private readonly hoverPieceBadge: HTMLElement;
@@ -188,6 +194,8 @@ export class GameUI {
   private readonly lobbyEnterBtn: HTMLButtonElement;
   private readonly lobbyNewMatchBtn: HTMLButtonElement;
   private readonly lobbyInspectorBtn: HTMLButtonElement;
+  private readonly lobbyTrackLabel: HTMLElement;
+  private readonly lobbyMusicBtn: HTMLButtonElement;
 
   // Dramatic "Sanctum Judgment" End-Game overlay
   private readonly endgameOverlay: HTMLElement;
@@ -345,6 +353,26 @@ export class GameUI {
     this.muteBtn.append(this.muteIcon, this.muteLabel, muteKey);
     this.muteBtn.addEventListener('click', () => this.handlers.onToggleMute());
 
+    // Soundtrack Music On / Off toggle + Next Track button
+    this.musicBtn = el('button', 'game-btn game-btn-music is-active');
+    this.musicBtn.type = 'button';
+    this.musicBtn.dataset.testid = 'btn-music';
+    this.musicBtn.setAttribute('aria-pressed', 'true');
+    this.musicBtn.setAttribute('aria-label', 'Turn music off');
+    this.musicBtn.title = 'Toggle Soundtrack Music';
+    const musicIcon = el('span', 'music-icon', '♪');
+    musicIcon.setAttribute('aria-hidden', 'true');
+    this.musicLabel = el('span', 'music-label', 'Music On');
+    this.musicBtn.append(musicIcon, this.musicLabel);
+    this.musicBtn.addEventListener('click', () => this.handlers.onToggleMusic());
+
+    this.nextTrackBtn = el('button', 'game-btn game-btn-next-track', '⏭');
+    this.nextTrackBtn.type = 'button';
+    this.nextTrackBtn.dataset.testid = 'btn-next-track';
+    this.nextTrackBtn.setAttribute('aria-label', 'Next music track');
+    this.nextTrackBtn.title = 'Next music track';
+    this.nextTrackBtn.addEventListener('click', () => this.handlers.onNextTrack());
+
     actionsCluster.append(
       this.playSideBtn,
       this.difficultySelect,
@@ -353,6 +381,8 @@ export class GameUI {
       this.resignBtn,
       this.newGameBtn,
       this.muteBtn,
+      this.musicBtn,
+      this.nextTrackBtn,
     );
 
     this.topbar.append(leftCluster, actionsCluster);
@@ -488,7 +518,17 @@ export class GameUI {
     this.fpsBadge = el('span', 'game-fps-badge', '-- FPS');
     this.fpsBadge.dataset.testid = 'game-fps';
 
-    this.cameraBar.append(camGroup, this.qualityBtn, this.fpsBadge);
+    this.nowPlayingBadge = el('span', 'hud-now-playing', '');
+    this.nowPlayingBadge.dataset.testid = 'hud-now-playing';
+    this.nowPlayingBadge.setAttribute('aria-live', 'polite');
+    this.nowPlayingBadge.hidden = true;
+
+    this.cameraBar.append(
+      camGroup,
+      this.qualityBtn,
+      this.fpsBadge,
+      this.nowPlayingBadge,
+    );
     rootOverlayHost.append(this.cameraBar);
 
     // 6. Bottom-Right Hovered Piece Identification Badge
@@ -867,6 +907,20 @@ export class GameUI {
       this.lobbyInspectorBtn,
     );
 
+    // Lobby Audio Bar
+    const lobbyAudioBar = el('div', 'lobby-audio-bar');
+    this.lobbyTrackLabel = el('span', 'lobby-audio-track', '♪ Sanctum Dichotomy');
+    this.lobbyTrackLabel.dataset.testid = 'lobby-now-playing';
+
+    this.lobbyMusicBtn = el('button', 'lobby-pill lobby-music-btn is-active', 'Music On');
+    this.lobbyMusicBtn.type = 'button';
+    this.lobbyMusicBtn.dataset.testid = 'lobby-music-toggle';
+    this.lobbyMusicBtn.setAttribute('aria-pressed', 'true');
+    this.lobbyMusicBtn.setAttribute('aria-label', 'Turn music off');
+    this.lobbyMusicBtn.addEventListener('click', () => this.handlers.onToggleMusic());
+
+    lobbyAudioBar.append(this.lobbyTrackLabel, this.lobbyMusicBtn);
+
     lobbyCard.append(
       lobbyHeader,
       this.lobbyLoadingSection,
@@ -875,6 +929,7 @@ export class GameUI {
       diffSection,
       qualitySection,
       lobbyActions,
+      lobbyAudioBar,
     );
     this.lobbyOverlay.append(lobbyCard);
     rootOverlayHost.append(this.lobbyOverlay);
@@ -958,6 +1013,23 @@ export class GameUI {
     );
     this.muteIcon.textContent = state.isMuted ? '🔇' : '🔊';
     this.muteLabel.textContent = state.isMuted ? 'Muted' : 'Sound';
+
+    // Music toggle & Next Track button
+    const musicAudible = state.musicEnabled && !state.isMuted;
+    this.musicBtn.classList.toggle('is-active', musicAudible);
+    this.musicBtn.classList.toggle('is-music-off', !state.musicEnabled);
+    this.musicBtn.setAttribute('aria-pressed', String(state.musicEnabled));
+    this.musicBtn.setAttribute(
+      'aria-label',
+      state.musicEnabled ? 'Turn music off' : 'Turn music on',
+    );
+    this.musicLabel.textContent = state.musicEnabled ? 'Music On' : 'Music Off';
+
+    this.nextTrackBtn.hidden = !state.musicEnabled;
+    this.nextTrackBtn.disabled = !musicAudible || state.inLobby;
+    this.nextTrackBtn.title = state.currentTrackTitle
+      ? `Next track (now: ${state.currentTrackTitle})`
+      : 'Next music track';
 
     // 2. Floating turn / status pill
     const { status } = state;
@@ -1056,6 +1128,14 @@ export class GameUI {
     this.qualityBtn.setAttribute('aria-pressed', String(isHighQuality));
 
     this.fpsBadge.textContent = state.fps > 0 ? `${state.fps} FPS` : '-- FPS';
+
+    const showNowPlaying =
+      state.musicEnabled && !state.isMuted && Boolean(state.currentTrackTitle);
+    this.nowPlayingBadge.hidden = !showNowPlaying;
+    if (showNowPlaying) {
+      this.nowPlayingBadge.textContent = `♪ ${state.currentTrackTitle}`;
+      this.nowPlayingBadge.title = `Now playing: ${state.currentTrackTitle}`;
+    }
 
     // 5. Hovered piece badge
     if (state.hoveredPiece && !state.inLobby && !state.showEndgameOverlay) {
@@ -1251,6 +1331,20 @@ export class GameUI {
 
     this.lobbyNewMatchBtn.hidden = !canResume;
     this.lobbyNewMatchBtn.disabled = state.isLoading || Boolean(state.loadError);
+
+    // Lobby Audio Bar
+    const lobbyMusicAudible = state.musicEnabled && !state.isMuted;
+    const trackTitle = state.currentTrackTitle || 'Sanctum Dichotomy';
+    this.lobbyTrackLabel.textContent = `♪ ${trackTitle}`;
+    this.lobbyTrackLabel.classList.toggle('is-muted', !lobbyMusicAudible);
+    this.lobbyMusicBtn.textContent = state.musicEnabled ? 'Music On' : 'Music Off';
+    this.lobbyMusicBtn.classList.toggle('is-active', lobbyMusicAudible);
+    this.lobbyMusicBtn.classList.toggle('is-off', !state.musicEnabled);
+    this.lobbyMusicBtn.setAttribute('aria-pressed', String(state.musicEnabled));
+    this.lobbyMusicBtn.setAttribute(
+      'aria-label',
+      state.musicEnabled ? 'Turn music off' : 'Turn music on',
+    );
   }
 
   private syncEndgameOverlay(state: GameUIState): void {

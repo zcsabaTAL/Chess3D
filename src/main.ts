@@ -146,6 +146,8 @@ function mountArena(
     onSelectCamera: (preset) => app.setCameraPreset(preset),
     onToggleQuality: (quality) => app.setQuality(quality),
     onToggleMute: () => app.toggleMute(),
+    onToggleMusic: () => app.toggleMusic(),
+    onNextTrack: () => app.nextMusicTrack(),
     onDismissEndgame: () => app.dismissEndgameOverlay(),
     onSwitchSidesRematch: () => app.switchSidesAndRematch(),
   });

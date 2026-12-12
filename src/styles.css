@@ -1035,6 +1035,52 @@ body,
   border: 1px solid var(--border-subtle);
 }
 
+.game-btn-music {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.game-btn-music.is-active {
+  border-color: rgba(255, 184, 77, 0.34);
+  background: rgba(255, 184, 77, 0.1);
+}
+
+.game-btn-music.is-music-off {
+  color: var(--text-secondary);
+  border-color: var(--border-subtle);
+  background: rgba(21, 28, 41, 0.65);
+}
+
+.music-icon {
+  font-size: 0.85rem;
+  line-height: 1;
+  color: var(--amber);
+}
+
+.game-btn-music.is-music-off .music-icon {
+  color: var(--text-muted);
+}
+
+.game-btn-next-track {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 8px;
+  font-size: 0.8rem;
+  line-height: 1;
+  color: var(--text-secondary);
+}
+
+.game-btn-next-track[hidden] {
+  display: none;
+}
+
+.game-btn-next-track:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--amber-border);
+}
+
 .game-btn-side {
   display: inline-flex;
   align-items: center;
@@ -1315,6 +1361,27 @@ body,
   color: var(--text-muted);
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--border-subtle);
+}
+
+.hud-now-playing {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+  background: rgba(255, 184, 77, 0.06);
+  border: 1px solid rgba(255, 184, 77, 0.2);
+}
+
+.hud-now-playing[hidden] {
+  display: none;
 }
 
 /* Bottom-Right Hovered Piece Identification Badge */
@@ -2059,6 +2126,40 @@ body,
   background: rgba(42, 230, 213, 0.12);
 }
 
+.lobby-audio-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.lobby-audio-track {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.03em;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lobby-audio-track.is-muted {
+  color: var(--text-muted);
+  opacity: 0.75;
+}
+
+.lobby-music-btn {
+  padding: 5px 11px;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.lobby-music-btn.is-off {
+  color: var(--text-muted);
+}
+
 /* ==========================================================================
    Phase 3 — Dramatic "Sanctum Judgment" End-Game Overlay
    ========================================================================== */
@@ -2405,6 +2506,10 @@ body,
     right: 10px;
     border-radius: var(--radius-md);
     justify-content: space-between;
+  }
+
+  .hud-now-playing {
+    max-width: 150px;
   }
 
   .hover-piece-badge {
