@@ -424,7 +424,7 @@ export class SanctumEnvironment {
     // Live planar reflection at 512x512 (disabled automatically in 'balanced' quality)
     const reflectorGeo = new THREE.CircleGeometry(24, 48);
     this.reflector = new Reflector(reflectorGeo, {
-      color: 0x2c3442,
+      color: 0x141b26,
       textureWidth: 512,
       textureHeight: 512,
       clipBias: 0.003,
@@ -435,15 +435,15 @@ export class SanctumEnvironment {
     this.group.add(this.reflector);
 
     this.floorGlazeMaterial = new THREE.MeshStandardMaterial({
-      color: 0x10141c,
+      color: 0x090c12,
       map: textures.obsidianAlbedo,
       roughnessMap: textures.obsidianRoughness,
       normalMap: textures.obsidianNormal,
       normalScale: new THREE.Vector2(0.35, 0.35),
-      roughness: 0.28,
-      metalness: 0.24,
+      roughness: 0.24,
+      metalness: 0.30,
       transparent: true,
-      opacity: 0.80,
+      opacity: 0.84,
     });
 
     const floorGlaze = new THREE.Mesh(floorGeo, this.floorGlazeMaterial);
@@ -897,23 +897,56 @@ export class SanctumEnvironment {
       side: 'warm' | 'cool';
       opacity: number;
     }> = [
-      { x: -6.4, y: -0.24, z: 6.2, rotY: 0.4, tiltX: 0.03, side: 'warm', opacity: 0.24 },
-      { x: 6.4, y: -0.20, z: 6.0, rotY: 1.9, tiltX: -0.02, side: 'warm', opacity: 0.22 },
-      { x: 0.0, y: -0.28, z: 8.6, rotY: 0.9, tiltX: 0.02, side: 'warm', opacity: 0.20 },
-      { x: -8.6, y: -0.15, z: 1.8, rotY: 2.4, tiltX: 0.03, side: 'warm', opacity: 0.18 },
-      { x: -6.4, y: -0.24, z: -6.2, rotY: 1.2, tiltX: -0.03, side: 'cool', opacity: 0.24 },
-      { x: 6.4, y: -0.20, z: -6.0, rotY: 2.8, tiltX: 0.02, side: 'cool', opacity: 0.22 },
-      { x: 0.0, y: -0.28, z: -8.6, rotY: 0.3, tiltX: -0.02, side: 'cool', opacity: 0.20 },
-      { x: 8.6, y: -0.15, z: -1.8, rotY: 1.7, tiltX: -0.03, side: 'cool', opacity: 0.18 },
+      { x: -6.4, y: -0.24, z: 6.2, rotY: 0.4, tiltX: 0.03, side: 'warm', opacity: 0.20 },
+      { x: 6.4, y: -0.20, z: 6.0, rotY: 1.9, tiltX: -0.02, side: 'warm', opacity: 0.19 },
+      { x: 0.0, y: -0.28, z: 8.6, rotY: 0.9, tiltX: 0.02, side: 'warm', opacity: 0.18 },
+      { x: -8.6, y: -0.15, z: 1.8, rotY: 2.4, tiltX: 0.03, side: 'warm', opacity: 0.16 },
+      { x: -6.4, y: -0.24, z: -6.2, rotY: 1.2, tiltX: -0.03, side: 'cool', opacity: 0.20 },
+      { x: 6.4, y: -0.20, z: -6.0, rotY: 2.8, tiltX: 0.02, side: 'cool', opacity: 0.19 },
+      { x: 0.0, y: -0.28, z: -8.6, rotY: 0.3, tiltX: -0.02, side: 'cool', opacity: 0.18 },
+      { x: 8.6, y: -0.15, z: -1.8, rotY: 1.7, tiltX: -0.03, side: 'cool', opacity: 0.16 },
     ];
 
     wispDefs.forEach((def, idx) => {
-      const color = def.side === 'warm' ? 0xc29864 : 0x3b8f94;
+      const color = def.side === 'warm' ? 0x3b2d21 : 0x16313c;
       const mat = createStageSmokeMaterial(color, idx * 1.37 + 0.5, def.opacity);
       const mesh = new THREE.Mesh(wispGeo, mat);
       mesh.position.set(def.x, def.y, def.z);
       mesh.rotation.set(def.tiltX, def.rotY, 0);
       mesh.renderOrder = 2;
+      smokeGroup.add(mesh);
+
+      this.smokeWisps.push({
+        side: def.side,
+        material: mat,
+        baseOpacity: def.opacity,
+      });
+    });
+
+    // 4 subtle vertical drifting dark-smoke backdrop planes behind the cathedral columns
+    const backdropGeo = new THREE.PlaneGeometry(13.5, 9.2);
+    const backdropDefs: Array<{
+      deg: number;
+      radius: number;
+      y: number;
+      side: 'warm' | 'cool';
+      opacity: number;
+    }> = [
+      { deg: -140, radius: 14.2, y: 3.1, side: 'cool', opacity: 0.17 },
+      { deg: -40, radius: 14.8, y: 3.3, side: 'cool', opacity: 0.16 },
+      { deg: 140, radius: 14.4, y: 3.1, side: 'warm', opacity: 0.15 },
+      { deg: 40, radius: 15.0, y: 3.3, side: 'warm', opacity: 0.16 },
+    ];
+
+    backdropDefs.forEach((def, idx) => {
+      const rad = THREE.MathUtils.degToRad(def.deg);
+      const color = def.side === 'warm' ? 0x261f19 : 0x132632;
+      const mat = createStageSmokeMaterial(color, (idx + 9) * 1.91 + 0.3, def.opacity);
+      const mesh = new THREE.Mesh(backdropGeo, mat);
+      mesh.position.set(Math.cos(rad) * def.radius, def.y, Math.sin(rad) * def.radius);
+      mesh.lookAt(0, def.y, 0);
+      mesh.renderOrder = 1;
+      mesh.name = `BackdropSmoke_${def.side}_${idx}`;
       smokeGroup.add(mesh);
 
       this.smokeWisps.push({
@@ -1293,9 +1326,9 @@ export class SanctumEnvironment {
     }
     if (this.floorGlazeMaterial) {
       this.floorGlazeMaterial.transparent = isHigh;
-      this.floorGlazeMaterial.opacity = isHigh ? 0.80 : 1.0;
-      this.floorGlazeMaterial.roughness = isHigh ? 0.28 : 0.34;
-      this.floorGlazeMaterial.metalness = isHigh ? 0.24 : 0.30;
+      this.floorGlazeMaterial.opacity = isHigh ? 0.84 : 1.0;
+      this.floorGlazeMaterial.roughness = isHigh ? 0.24 : 0.30;
+      this.floorGlazeMaterial.metalness = isHigh ? 0.30 : 0.34;
       this.floorGlazeMaterial.needsUpdate = true;
     }
   }
@@ -1478,6 +1511,9 @@ export class SanctumEnvironment {
     }
 
     this.group.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh) {
+        obj.dispose();
+      }
       const meshLike = obj as {
         geometry?: THREE.BufferGeometry;
         material?: THREE.Material | THREE.Material[];

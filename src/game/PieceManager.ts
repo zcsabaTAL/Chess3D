@@ -19,12 +19,18 @@ import {
 
 const AMBER_HEX = 0xffb84d;
 const CYAN_HEX = 0x2ae6d5;
+const HOLO_CYAN_HEX = 0x36f5e8;
+const WHITE_QUEEN_SPIRAL_HEX = 0xffbf52;
 const TEAM_RING_WHITE_HEX = 0xe6b450;
 const TEAM_RING_BLACK_HEX = 0x2ae6d5;
 const TEAM_RING_BASE_WHITE = 0.42;
 const TEAM_RING_BOOST_WHITE = 0.90;
 const TEAM_RING_BASE_BLACK = 0.48;
 const TEAM_RING_BOOST_BLACK = 0.95;
+
+const AURA_SPARK_COUNT = 168;
+const AURA_WHITE_COLOR = new THREE.Color(0xffb84d);
+const AURA_BLACK_COLOR = new THREE.Color(0x36f5e8);
 
 const SELECT_LIFT_Y = 0.07;
 const KNIGHT_ARC_HEIGHT = 0.85;
@@ -72,14 +78,22 @@ interface LoadedTemplate {
   animations: THREE.AnimationClip[];
 }
 
+interface OwnedFadeMaterial {
+  material: THREE.Material;
+  baseOpacity: number;
+}
+
 interface LivePieceInstance {
   id: string;
   color: ChessColor;
   type: PieceKind;
   square: SquareName;
+  auraSeedInt: number;
+  auraSeed: number;
   root: THREE.Group;
   liftGroup: THREE.Group;
   model: THREE.Object3D;
+  queenOrnament: THREE.Group | null;
   mixer: THREE.AnimationMixer;
   actions: Map<AnimationName, THREE.AnimationAction>;
   activeAction: THREE.AnimationAction | null;
@@ -91,7 +105,7 @@ interface LivePieceInstance {
   baseGlow: THREE.Mesh;
   baseGlowMaterial: THREE.MeshBasicMaterial;
   currentGlowOpacity: number;
-  ownedMaterials: THREE.Material[];
+  ownedMaterials: OwnedFadeMaterial[];
 }
 
 interface DyingPieceEntry {
@@ -203,6 +217,60 @@ function createBaseGlowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function hashPieceId(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h >>> 0);
+}
+
+function createAuraSparkTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const half = size / 2;
+    const grad = ctx.createRadialGradient(half, half, 1, half, half, half);
+    grad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+    grad.addColorStop(0.28, 'rgba(255, 255, 255, 0.85)');
+    grad.addColorStop(0.62, 'rgba(255, 255, 255, 0.22)');
+    grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createWhiteQueenSpiralGeometries(): THREE.TubeGeometry[] {
+  const geometries: THREE.TubeGeometry[] = [];
+  const staffLines = 5;
+  const lineSpacing = 0.023;
+  const samples = 64;
+
+  for (let line = 0; line < staffLines; line++) {
+    const lineOffset = (line - 2) * lineSpacing;
+    const pts: THREE.Vector3[] = [];
+    for (let s = 0; s <= samples; s++) {
+      const u = s / samples;
+      const angle = u * Math.PI * 3.35 + 0.35;
+      const radius = 0.335 + 0.075 * Math.sin(u * Math.PI * 1.45) + 0.025 * (1 - u);
+      const y = THREE.MathUtils.clamp(0.24 + u * 1.24 + lineOffset, 0.20, 1.52);
+      pts.push(new THREE.Vector3(Math.cos(angle) * radius, y, Math.sin(angle) * radius));
+    }
+    const curve = new THREE.CatmullRomCurve3(pts);
+    geometries.push(new THREE.TubeGeometry(curve, 72, 0.0048, 5, false));
+  }
+
+  return geometries;
+}
+
 function tuneTemplateMaterials(root: THREE.Object3D): void {
   const tuned = new Set<THREE.Material>();
 
@@ -222,29 +290,66 @@ function tuneTemplateMaterials(root: THREE.Object3D): void {
       if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
 
       if (mat.name.includes('Mat_White_Marble')) {
-        // GLB parchment_marble_roughness encodes ~0.21..0.38; detach it so the matte floor
-        // produces soft sculpted porcelain-marble shading without overhead specular hot-spots.
+        // Warm museum ivory-parchment tint preserving albedo detail, silky carved marble roughness,
+        // and subtle warm amber Fresnel rim sheen without overhead specular glare.
+        mat.color.multiply(new THREE.Color(0xf5e8d0));
         if (mat.roughnessMap) {
           if (mat.roughnessMap !== mat.metalnessMap) {
             mat.roughnessMap.dispose();
           }
           mat.roughnessMap = null;
-          mat.roughness = 0.50;
-        } else {
-          mat.roughness = Math.max(mat.roughness, 0.46);
         }
+        mat.roughness = 0.44;
+        mat.customProgramCacheKey = () => 'chess3d_white_marble_fresnel_v1';
+        mat.onBeforeCompile = (shader) => {
+          shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <emissivemap_fragment>',
+            `#include <emissivemap_fragment>
+             {
+               float fresnelRim = pow(1.0 - saturate(dot(normalize(normal), normalize(vViewPosition))), 3.0);
+               totalEmissiveRadiance += vec3(0.32, 0.21, 0.09) * fresnelRim;
+             }`,
+          );
+        };
+        mat.needsUpdate = true;
+      } else if (mat.name.includes('Mat_White_Gold')) {
+        // Rich antique jeweler gold so crowns & sujtas glint richly without blowing out bloom.
+        if (mat.roughnessMap) {
+          if (mat.roughnessMap !== mat.metalnessMap) {
+            mat.roughnessMap.dispose();
+          }
+          mat.roughnessMap = null;
+        }
+        mat.metalness = 0.90;
+        mat.roughness = 0.22;
+        mat.emissive.setHex(0x8a5812);
+        mat.emissiveIntensity = 0.42;
         mat.needsUpdate = true;
       } else if (mat.name.includes('Mat_Black_Obsidian')) {
-        // Keep Black pieces velvety dark obsidian so cyan wireframes & rim light carve crisp form.
+        // Velvety deep ink-obsidian with crisp cool cyan Fresnel rim so Black silhouettes gleam sharply.
         if (mat.roughnessMap) {
           if (mat.roughnessMap !== mat.metalnessMap) {
             mat.roughnessMap.dispose();
           }
           mat.roughnessMap = null;
-          mat.roughness = 0.48;
-        } else {
-          mat.roughness = Math.max(mat.roughness, 0.44);
         }
+        mat.roughness = 0.36;
+        mat.metalness = 0.26;
+        mat.customProgramCacheKey = () => 'chess3d_black_obsidian_fresnel_v1';
+        mat.onBeforeCompile = (shader) => {
+          shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <emissivemap_fragment>',
+            `#include <emissivemap_fragment>
+             {
+               float fresnelRim = pow(1.0 - saturate(dot(normalize(normal), normalize(vViewPosition))), 2.8);
+               totalEmissiveRadiance += vec3(0.06, 0.42, 0.44) * fresnelRim;
+             }`,
+          );
+        };
+        mat.needsUpdate = true;
+      } else if (mat.name.includes('Mat_Black_Cyan')) {
+        // Keep electric cyan accents crisp and controlled for HDR selective bloom.
+        mat.emissiveIntensity = mat.name.includes('Glow') ? 1.32 : 1.22;
         mat.needsUpdate = true;
       }
     }
@@ -255,11 +360,15 @@ function disposeTemplateObject(root: THREE.Object3D): void {
   const disposedGeos = new Set<THREE.BufferGeometry>();
   const disposedMats = new Set<THREE.Material>();
   const disposedTexs = new Set<THREE.Texture>();
+  const disposedSkeletons = new Set<THREE.Skeleton>();
 
   root.traverse((obj) => {
     if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
       const skinned = obj as THREE.SkinnedMesh;
-      skinned.skeleton?.dispose();
+      if (skinned.skeleton && !disposedSkeletons.has(skinned.skeleton)) {
+        skinned.skeleton.dispose();
+        disposedSkeletons.add(skinned.skeleton);
+      }
     }
     const meshLike = obj as {
       geometry?: THREE.BufferGeometry;
@@ -316,6 +425,24 @@ export class PieceManager {
   private baseGlowGeo: THREE.CircleGeometry;
   private baseGlowTex: THREE.CanvasTexture;
 
+  private internalElapsed = 0;
+  private holoTimeUniform = { value: 0 };
+  private holoWireRoyalMat: THREE.MeshBasicMaterial;
+  private holoWireStandardMat: THREE.MeshBasicMaterial;
+  private hologramWireMaterials: THREE.MeshBasicMaterial[];
+
+  private whiteQueenSpiralGeos: THREE.TubeGeometry[];
+  private whiteQueenSpiralMat: THREE.MeshStandardMaterial;
+  private blackQueenHaloGeo: THREE.OctahedronGeometry;
+  private blackQueenHaloMat: THREE.MeshStandardMaterial;
+
+  private auraSparkGeo: THREE.BufferGeometry;
+  private auraSparkTex: THREE.CanvasTexture;
+  private auraSparkMat: THREE.PointsMaterial;
+  private auraSparkPoints: THREE.Points;
+  private auraPositions: Float32Array;
+  private auraColors: Float32Array;
+
   private disposed = false;
 
   constructor() {
@@ -338,6 +465,172 @@ export class PieceManager {
     this.baseGlowGeo = new THREE.CircleGeometry(0.52, 32);
     this.baseGlowGeo.rotateX(-Math.PI / 2);
     this.baseGlowTex = createBaseGlowTexture();
+
+    // Shared concept-art half-hologram cyan wireframe materials for Black pieces
+    this.holoWireRoyalMat = this.createHologramWireMaterial(0.28, 'royal');
+    this.holoWireStandardMat = this.createHologramWireMaterial(0.20, 'standard');
+    this.hologramWireMaterials = [this.holoWireRoyalMat, this.holoWireStandardMat];
+
+    // Shared White Queen 5-line golden musical spiral geometry & material
+    this.whiteQueenSpiralGeos = createWhiteQueenSpiralGeometries();
+    this.whiteQueenSpiralMat = new THREE.MeshStandardMaterial({
+      color: WHITE_QUEEN_SPIRAL_HEX,
+      emissive: new THREE.Color(WHITE_QUEEN_SPIRAL_HEX),
+      emissiveIntensity: 1.15,
+      roughness: 0.22,
+      metalness: 0.72,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+
+    // Shared Black Queen floating cyan rose halo diamond geometry & material
+    this.blackQueenHaloGeo = new THREE.OctahedronGeometry(0.022, 0);
+    this.blackQueenHaloMat = new THREE.MeshStandardMaterial({
+      color: 0x8efcf4,
+      emissive: new THREE.Color(HOLO_CYAN_HEX),
+      emissiveIntensity: 1.32,
+      roughness: 0.18,
+      metalness: 0.4,
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: false,
+    });
+
+    // Single-draw-call floating piece micro-spark auras
+    this.auraPositions = new Float32Array(AURA_SPARK_COUNT * 3);
+    this.auraColors = new Float32Array(AURA_SPARK_COUNT * 3);
+    for (let i = 0; i < AURA_SPARK_COUNT; i++) {
+      this.auraPositions[i * 3 + 1] = -999;
+    }
+    this.auraSparkGeo = new THREE.BufferGeometry();
+    this.auraSparkGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.auraPositions, 3),
+    );
+    this.auraSparkGeo.setAttribute(
+      'color',
+      new THREE.BufferAttribute(this.auraColors, 3),
+    );
+    this.auraSparkTex = createAuraSparkTexture();
+    this.auraSparkMat = new THREE.PointsMaterial({
+      size: 0.068,
+      map: this.auraSparkTex,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.86,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    this.auraSparkPoints = new THREE.Points(this.auraSparkGeo, this.auraSparkMat);
+    this.auraSparkPoints.name = 'PieceAuraSparks';
+    this.auraSparkPoints.frustumCulled = false;
+    this.auraSparkPoints.renderOrder = 4;
+    this.group.add(this.auraSparkPoints);
+  }
+
+  private createHologramWireMaterial(
+    opacity: number,
+    cacheTag: string,
+  ): THREE.MeshBasicMaterial {
+    const mat = new THREE.MeshBasicMaterial({
+      color: HOLO_CYAN_HEX,
+      wireframe: true,
+      transparent: true,
+      opacity,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const timeUniform = this.holoTimeUniform;
+    mat.customProgramCacheKey = () => `chess3d_holo_wire_${cacheTag}_v1`;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uHoloTime = timeUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           varying float vHoloLocalX;
+           varying float vHoloLocalY;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+           vHoloLocalX = position.x;
+           vHoloLocalY = position.y;`,
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform float uHoloTime;
+           varying float vHoloLocalX;
+           varying float vHoloLocalY;`,
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `{
+             float splitMask = smoothstep(-0.05, 0.16, vHoloLocalX);
+             float baseMask = smoothstep(0.08, 0.22, vHoloLocalY);
+             float scanWave = 0.78 + 0.22 * sin(vHoloLocalY * 26.0 - uHoloTime * 3.4);
+             float holoAlpha = splitMask * baseMask * scanWave;
+             if (holoAlpha < 0.015) discard;
+             diffuseColor.a *= holoAlpha;
+           }
+           #include <opaque_fragment>`,
+        );
+    };
+    return mat;
+  }
+
+  private createQueenOrnament(color: ChessColor, kind: PieceKind): THREE.Group | null {
+    if (kind !== 'q') return null;
+
+    if (color === 'w') {
+      const spiralGroup = new THREE.Group();
+      spiralGroup.name = 'WhiteQueenMusicalSpiral';
+      for (const geo of this.whiteQueenSpiralGeos) {
+        const strand = new THREE.Mesh(geo, this.whiteQueenSpiralMat);
+        strand.castShadow = false;
+        strand.receiveShadow = false;
+        strand.renderOrder = 3;
+        spiralGroup.add(strand);
+      }
+      return spiralGroup;
+    }
+
+    const haloGroup = new THREE.Group();
+    haloGroup.name = 'BlackQueenRoseHalo';
+    haloGroup.position.y = 1.62;
+
+    const moteCount = 12;
+    const motes = new THREE.InstancedMesh(
+      this.blackQueenHaloGeo,
+      this.blackQueenHaloMat,
+      moteCount,
+    );
+    motes.castShadow = false;
+    motes.receiveShadow = false;
+    motes.renderOrder = 3;
+
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < moteCount; i++) {
+      const angle = (i / moteCount) * Math.PI * 2;
+      const r = 0.34 + (i % 2 === 0 ? 0.022 : -0.018);
+      const yOff = ((i % 3) - 1) * 0.048;
+      dummy.position.set(Math.cos(angle) * r, yOff, Math.sin(angle) * r);
+      dummy.rotation.set(i * 0.5, angle, i * 0.3);
+      const sc = i % 3 === 0 ? 1.15 : 0.82;
+      dummy.scale.set(sc * 0.85, sc * 1.35, sc * 0.85);
+      dummy.updateMatrix();
+      motes.setMatrixAt(i, dummy.matrix);
+    }
+    motes.instanceMatrix.needsUpdate = true;
+    haloGroup.add(motes);
+    return haloGroup;
   }
 
   async loadTemplates(
@@ -418,6 +711,7 @@ export class PieceManager {
     model.rotation.y = homeFacing(color);
 
     const pickableMeshes: THREE.Mesh[] = [];
+    const obsidianSkinnedMeshes: THREE.SkinnedMesh[] = [];
     model.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
@@ -430,8 +724,39 @@ export class PieceManager {
         mesh.userData.color = color;
         mesh.userData.pieceType = kind;
         pickableMeshes.push(mesh);
+
+        if (color === 'b' && (mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+          const mats = Array.isArray(mesh.material)
+            ? mesh.material
+            : mesh.material
+              ? [mesh.material]
+              : [];
+          if (mats.some((m) => m && m.name.includes('Mat_Black_Obsidian'))) {
+            obsidianSkinnedMeshes.push(mesh as THREE.SkinnedMesh);
+          }
+        }
       }
     });
+
+    // Attach half-hologram cyan wireframe sibling overlay to Black obsidian SkinnedMeshes
+    if (color === 'b' && obsidianSkinnedMeshes.length > 0) {
+      const holoMat =
+        kind === 'k' || kind === 'q' ? this.holoWireRoyalMat : this.holoWireStandardMat;
+      for (const sourceMesh of obsidianSkinnedMeshes) {
+        const overlay = new THREE.SkinnedMesh(sourceMesh.geometry, holoMat);
+        overlay.name = `${sourceMesh.name}_HoloWire`;
+        overlay.position.copy(sourceMesh.position);
+        overlay.quaternion.copy(sourceMesh.quaternion);
+        overlay.scale.copy(sourceMesh.scale).multiplyScalar(1.004);
+        overlay.bind(sourceMesh.skeleton, sourceMesh.bindMatrix);
+        overlay.frustumCulled = false;
+        overlay.castShadow = false;
+        overlay.receiveShadow = false;
+        overlay.renderOrder = 2;
+        overlay.userData.isHologramOverlay = true;
+        (sourceMesh.parent ?? model).add(overlay);
+      }
+    }
 
     const mixer = new THREE.AnimationMixer(model);
     const actions = new Map<AnimationName, THREE.AnimationAction>();
@@ -482,6 +807,11 @@ export class PieceManager {
     );
     liftGroup.add(model);
 
+    const queenOrnament = this.createQueenOrnament(piece.color, piece.type);
+    if (queenOrnament) {
+      liftGroup.add(queenOrnament);
+    }
+
     // Subtle grounded contact shadow decal
     const contactShadow = new THREE.Mesh(this.contactShadowGeo, this.contactShadowMat);
     contactShadow.position.y = 0.004;
@@ -519,14 +849,20 @@ export class PieceManager {
 
     this.group.add(root);
 
+    const auraSeedInt = hashPieceId(piece.id);
+    const auraSeed = (auraSeedInt % 1000) / 1000;
+
     const instance: LivePieceInstance = {
       id: piece.id,
       color: piece.color,
       type: piece.type,
       square: piece.square,
+      auraSeedInt,
+      auraSeed,
       root,
       liftGroup,
       model,
+      queenOrnament,
       mixer,
       actions,
       activeAction,
@@ -550,15 +886,30 @@ export class PieceManager {
     instance.mixer.stopAllAction();
     instance.mixer.uncacheRoot(instance.model);
 
-    // Free per-clone Skeleton GPU bone textures without touching shared template geometry/materials
+    // Free per-clone Skeleton GPU bone textures exactly once (never double-dispose shared overlay skeletons)
+    const disposedSkeletons = new Set<THREE.Skeleton>();
     instance.model.traverse((obj) => {
       if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
-        (obj as THREE.SkinnedMesh).skeleton?.dispose();
+        const skel = (obj as THREE.SkinnedMesh).skeleton;
+        if (skel && !disposedSkeletons.has(skel)) {
+          skel.dispose();
+          disposedSkeletons.add(skel);
+        }
       }
     });
 
-    for (const mat of instance.ownedMaterials) {
-      mat.dispose();
+    if (instance.queenOrnament) {
+      instance.queenOrnament.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          obj.dispose();
+        }
+      });
+      instance.liftGroup.remove(instance.queenOrnament);
+      instance.queenOrnament = null;
+    }
+
+    for (const entry of instance.ownedMaterials) {
+      entry.material.dispose();
     }
     instance.ownedMaterials = [];
     instance.liftGroup.remove(instance.model);
@@ -587,8 +938,14 @@ export class PieceManager {
     model.rotation.y = prevYaw;
     instance.liftGroup.add(model);
 
+    const queenOrnament = this.createQueenOrnament(instance.color, newType);
+    if (queenOrnament) {
+      instance.liftGroup.add(queenOrnament);
+    }
+
     instance.type = newType;
     instance.model = model;
+    instance.queenOrnament = queenOrnament;
     instance.mixer = mixer;
     instance.actions = actions;
     instance.activeAction = activeAction;
@@ -642,11 +999,14 @@ export class PieceManager {
         const existing = clonedMap.get(mat);
         if (existing) return existing;
         const cloned = mat.clone();
+        const baseOpacity = mat.transparent ? mat.opacity : 1.0;
         cloned.transparent = true;
-        cloned.opacity = 1.0;
+        cloned.opacity = baseOpacity;
+        cloned.onBeforeCompile = mat.onBeforeCompile;
+        cloned.customProgramCacheKey = mat.customProgramCacheKey;
         cloned.needsUpdate = true;
         clonedMap.set(mat, cloned);
-        instance.ownedMaterials.push(cloned);
+        instance.ownedMaterials.push({ material: cloned, baseOpacity });
         return cloned;
       };
 
@@ -892,6 +1252,9 @@ export class PieceManager {
     this.cloneMaterialsForFade(victim);
     victim.teamRing.visible = false;
     victim.baseGlow.visible = false;
+    if (victim.queenOrnament) {
+      victim.queenOrnament.visible = false;
+    }
     this.crossfadeClip(victim, 'shatter', 0.08, THREE.LoopOnce, true);
 
     this.dyingPieces.push({
@@ -1080,8 +1443,8 @@ export class PieceManager {
       if (entry.age > SHATTER_HOLD_SECONDS) {
         const fadeT = (entry.age - SHATTER_HOLD_SECONDS) / SHATTER_FADE_SECONDS;
         const opacity = Math.max(0, 1 - easeOutCubic(fadeT));
-        for (const mat of entry.instance.ownedMaterials) {
-          mat.opacity = opacity;
+        for (const owned of entry.instance.ownedMaterials) {
+          owned.material.opacity = owned.baseOpacity * opacity;
         }
         entry.instance.contactShadow.scale.setScalar(Math.max(0.01, opacity));
         entry.instance.liftGroup.position.y = -fadeT * 0.08;
@@ -1093,9 +1456,76 @@ export class PieceManager {
     this.dyingPieces = remaining;
   }
 
-  update(dt: number): void {
+  private updateAuraSparks(elapsed: number): void {
+    const positions = this.auraPositions;
+    const colors = this.auraColors;
+    let cursor = 0;
+
+    for (const inst of this.activePieces.values()) {
+      if (cursor >= AURA_SPARK_COUNT) break;
+
+      const isRoyal = inst.type === 'k' || inst.type === 'q';
+      const quota = isRoyal ? 8 : inst.type === 'p' ? 4 : 5;
+      const maxH =
+        inst.type === 'k'
+          ? 2.05
+          : inst.type === 'q'
+            ? 1.9
+            : inst.type === 'p'
+              ? 1.08
+              : 1.52;
+      const baseCol = inst.color === 'w' ? AURA_WHITE_COLOR : AURA_BLACK_COLOR;
+      const rootX = inst.root.position.x;
+      const rootY = inst.root.position.y + inst.liftGroup.position.y;
+      const rootZ = inst.root.position.z;
+
+      for (let slot = 0; slot < quota && cursor < AURA_SPARK_COUNT; slot++) {
+        const seed = inst.auraSeed + slot * 0.173 + ((inst.auraSeedInt + slot * 13) % 11) * 0.067;
+        const speed = 0.22 + ((slot * 37 + inst.auraSeedInt) % 7) * 0.042;
+        const rawPhase = elapsed * speed + seed;
+        const u = rawPhase - Math.floor(rawPhase);
+
+        const angleSpeed = (slot % 2 === 0 ? 1 : -1) * (0.34 + (slot % 3) * 0.09);
+        const angle = seed * 12.566 + elapsed * angleSpeed;
+        const baseRadius = isRoyal ? 0.27 : 0.23;
+        const radius =
+          (baseRadius + ((slot * 19 + inst.auraSeedInt) % 5) * 0.038) *
+          (0.88 + 0.22 * Math.sin(u * Math.PI));
+
+        const ix = cursor * 3;
+        positions[ix] = rootX + Math.cos(angle) * radius;
+        positions[ix + 1] = rootY + 0.14 + u * maxH;
+        positions[ix + 2] = rootZ + Math.sin(angle) * radius;
+
+        const fade = Math.sin(u * Math.PI) * (0.72 + 0.28 * Math.sin(elapsed * 3.1 + seed * 9.0));
+        colors[ix] = baseCol.r * fade;
+        colors[ix + 1] = baseCol.g * fade;
+        colors[ix + 2] = baseCol.b * fade;
+        cursor += 1;
+      }
+    }
+
+    // Hide motes for captured/dead pieces cleanly
+    for (let i = cursor; i < AURA_SPARK_COUNT; i++) {
+      const ix = i * 3;
+      positions[ix] = 0;
+      positions[ix + 1] = -999;
+      positions[ix + 2] = 0;
+      colors[ix] = 0;
+      colors[ix + 1] = 0;
+      colors[ix + 2] = 0;
+    }
+
+    (this.auraSparkGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.auraSparkGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+  }
+
+  update(dt: number, elapsed?: number): void {
     if (this.disposed) return;
     const clampedDt = Math.min(dt, 0.1);
+    this.internalElapsed += clampedDt;
+    const now = elapsed !== undefined ? elapsed : this.internalElapsed;
+    this.holoTimeUniform.value = now;
 
     // 1. Advance active move pipelines
     this.updateMoveTasks(clampedDt);
@@ -1107,12 +1537,21 @@ export class PieceManager {
       if (task.rook) movingIds.add(task.rook.id);
     }
 
-    // 3. Advance skinned animation mixers + micro-feedback (hover glow & selection anticipation lift)
+    // 3. Advance skinned animation mixers + micro-feedback (hover glow, selection lift & Queen ornaments)
     const liftLerp = 1 - Math.exp(-clampedDt * 12);
     const glowLerp = 1 - Math.exp(-clampedDt * 10);
 
     for (const inst of this.activePieces.values()) {
       inst.mixer.update(clampedDt);
+
+      if (inst.queenOrnament) {
+        if (inst.color === 'w') {
+          inst.queenOrnament.rotation.y += clampedDt * 0.28;
+        } else {
+          inst.queenOrnament.rotation.y -= clampedDt * 0.42;
+          inst.queenOrnament.position.y = 1.62 + Math.sin(now * 1.8 + inst.auraSeed * 6.28) * 0.03;
+        }
+      }
 
       const isMoving = movingIds.has(inst.id);
       const isSelected = inst.id === this.selectedPieceId;
@@ -1163,6 +1602,9 @@ export class PieceManager {
 
     // 4. Advance shattering/dying pieces
     this.updateDyingPieces(clampedDt);
+
+    // 5. Advance single-draw-call floating piece micro-spark auras
+    this.updateAuraSparks(now);
   }
 
   dispose(): void {
@@ -1189,6 +1631,24 @@ export class PieceManager {
 
     this.baseGlowGeo.dispose();
     this.baseGlowTex.dispose();
+
+    for (const mat of this.hologramWireMaterials) {
+      mat.dispose();
+    }
+    this.hologramWireMaterials = [];
+
+    for (const geo of this.whiteQueenSpiralGeos) {
+      geo.dispose();
+    }
+    this.whiteQueenSpiralGeos = [];
+    this.whiteQueenSpiralMat.dispose();
+
+    this.blackQueenHaloGeo.dispose();
+    this.blackQueenHaloMat.dispose();
+
+    this.auraSparkGeo.dispose();
+    this.auraSparkMat.dispose();
+    this.auraSparkTex.dispose();
 
     for (const tpl of this.templates.values()) {
       disposeTemplateObject(tpl.scene);

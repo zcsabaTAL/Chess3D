@@ -88,8 +88,8 @@ import { PieceManager } from './PieceManager';
 import { ShatterSystem } from './ShatterSystem';
 import type { CameraPreset, PieceLoadProgress, VisualQuality } from './types';
 
-const BG_HEX = 0x06090e;
-const FOG_HEX = 0x070a10;
+const BG_HEX = 0x05080f;
+const FOG_HEX = 0x05080f;
 const FOG_DENSITY = 0.026;
 const CLICK_DRAG_THRESHOLD_PX = 6;
 const CAMERA_TRANSITION_SECONDS = 0.65;
@@ -518,8 +518,8 @@ export class ChessGameApp {
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.28,
-      0.35,
+      0.36,
+      0.42,
       1.08,
     );
     this.composer.addPass(this.bloomPass);
@@ -1998,9 +1998,9 @@ export class ChessGameApp {
   }
 
   private setupLighting(): THREE.DirectionalLight {
-    // Raking 3/4 sculptural warm key light casting crisp form-defining shadows without overhead glare
-    const keyLight = new THREE.DirectionalLight(0xfff0da, 1.65);
-    keyLight.position.set(8.5, 9.2, 6.8);
+    // Raking 3/4 sculptural warm side-key light carving relief into folds and crowns without top-down glare
+    const keyLight = new THREE.DirectionalLight(0xffebd2, 1.78);
+    keyLight.position.set(9.4, 7.8, 5.6);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.set(2048, 2048);
     keyLight.shadow.camera.near = 2;
@@ -2014,18 +2014,18 @@ export class ChessGameApp {
     keyLight.shadow.radius = 2.5;
     this.scene.add(keyLight);
 
-    // Cool cyan rim light from -Z (Symbiote side) to carve razor-sharp obsidian silhouettes
-    const rimLight = new THREE.DirectionalLight(0x46efe2, 1.15);
-    rimLight.position.set(-7.5, 7.2, -9.2);
+    // Cool cyan back-rim light from -Z (Symbiote side) to kiss dark obsidian silhouettes
+    const rimLight = new THREE.DirectionalLight(0x3ef2e4, 1.32);
+    rimLight.position.set(-7.8, 6.4, -9.6);
     this.scene.add(rimLight);
 
-    // Subtle warm low counter-fill so marble details read cleanly from both sides
-    const warmFill = new THREE.DirectionalLight(0xffd4a3, 0.35);
-    warmFill.position.set(-7.0, 4.2, 6.5);
+    // Soft warm opposite-rim / fill bringing out warm ivory glow on White pieces facing the player
+    const warmFill = new THREE.DirectionalLight(0xffcf96, 0.42);
+    warmFill.position.set(6.2, 4.8, 8.8);
     this.scene.add(warmFill);
 
-    // Subtle cool-sky / warm-stone hemisphere fill
-    const hemiLight = new THREE.HemisphereLight(0x6f94ad, 0x161210, 0.28);
+    // Low museum hemisphere fill so dark shadows stay rich and dramatic
+    const hemiLight = new THREE.HemisphereLight(0x55738a, 0x120e0b, 0.24);
     this.scene.add(hemiLight);
 
     return keyLight;
@@ -3588,7 +3588,7 @@ export class ChessGameApp {
 
     this.environment.update(delta, this.elapsedSeconds);
     this.board.update(delta, this.elapsedSeconds);
-    this.pieceManager.update(delta);
+    this.pieceManager.update(delta, this.elapsedSeconds);
     this.shatterSystem.update(delta);
 
     let appliedShake = false;
