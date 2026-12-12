@@ -744,7 +744,9 @@ body,
   .trainer-mode-btn,
   .trainer-action-btn,
   .trainer-complete-btn,
-  .trainer-mastery-fill {
+  .trainer-mastery-fill,
+  .hud-collapse-btn,
+  .hud-expand-pill {
     transition: none;
     animation: none;
   }
@@ -1015,7 +1017,9 @@ body,
 .puzzle-list-item:focus-visible,
 .puzzle-mode-btn:focus-visible,
 .puzzle-action-btn:focus-visible,
-.puzzle-complete-btn:focus-visible {
+.puzzle-complete-btn:focus-visible,
+.hud-collapse-btn:focus-visible,
+.hud-expand-pill:focus-visible {
   outline: 2px solid var(--amber);
   outline-offset: 2px;
 }
@@ -3109,6 +3113,11 @@ body,
   max-height: 100%;
 }
 
+.trainer-picker[hidden],
+.trainer-coach-card[hidden] {
+  display: none;
+}
+
 .trainer-picker {
   width: 286px;
   flex: 0 0 286px;
@@ -3704,6 +3713,11 @@ body,
   max-height: 100%;
 }
 
+.puzzle-picker[hidden],
+.puzzle-coach-card[hidden] {
+  display: none;
+}
+
 .puzzle-picker {
   width: 294px;
   flex: 0 0 294px;
@@ -3962,7 +3976,7 @@ body,
   font-size: 0.86rem;
   font-weight: 700;
   letter-spacing: 0.18em;
-  text-align: center;
+  text-align: left;
   color: #fca5a5;
 }
 
@@ -4532,5 +4546,167 @@ body,
   .puzzle-rush-grid {
     grid-template-columns: repeat(4, 1fr);
     gap: 4px;
+  }
+}
+
+/* ==========================================================================
+   Phase 9: Collapsible Left / Right HUD Panels (Trainer & Puzzles)
+   ========================================================================== */
+
+.hud-panel-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hud-panel-head-row.is-coach {
+  margin-bottom: -3px;
+}
+
+.hud-coach-eyebrow {
+  font-family: var(--font-display);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.hud-collapse-btn {
+  appearance: none;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(18, 25, 38, 0.78);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    transform 100ms ease;
+}
+
+.hud-collapse-btn[hidden] {
+  display: none;
+}
+
+.hud-collapse-btn:hover {
+  background: rgba(34, 46, 66, 0.94);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.hud-collapse-btn:active {
+  transform: scale(0.94);
+}
+
+.hud-expand-pill {
+  appearance: none;
+  pointer-events: auto;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 223, 206, 0.22);
+  background: rgba(9, 13, 21, 0.86);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    transform 100ms ease;
+}
+
+.hud-expand-pill[hidden] {
+  display: none;
+}
+
+.hud-expand-pill:hover {
+  background: rgba(20, 28, 44, 0.95);
+  border-color: var(--border-strong);
+  color: #ffffff;
+}
+
+.hud-expand-pill:active {
+  transform: translateY(1px);
+}
+
+.hud-expand-pill.is-trainer {
+  border-color: rgba(52, 211, 153, 0.44);
+  color: #d1fae5;
+}
+
+.hud-expand-pill.is-trainer:hover {
+  border-color: rgba(110, 231, 183, 0.78);
+  background: rgba(12, 42, 34, 0.92);
+}
+
+.hud-expand-pill.is-puzzle {
+  border-color: rgba(167, 139, 250, 0.46);
+  color: #ede9fe;
+}
+
+.hud-expand-pill.is-puzzle:hover {
+  border-color: rgba(196, 181, 253, 0.8);
+  background: rgba(34, 22, 66, 0.92);
+}
+
+.hud-expand-pill.is-rush {
+  border-color: rgba(248, 113, 113, 0.56);
+  color: #fecaca;
+  background: rgba(46, 16, 24, 0.88);
+}
+
+.hud-expand-pill.is-rush:hover {
+  border-color: rgba(252, 165, 165, 0.84);
+  background: rgba(68, 20, 32, 0.95);
+}
+
+.hud-expand-pill.is-highlight {
+  border-color: var(--amber-border);
+  color: #fef3c7;
+  background: rgba(52, 34, 12, 0.9);
+}
+
+.hud-expand-pill.is-highlight:hover {
+  border-color: var(--amber);
+  background: rgba(74, 48, 16, 0.95);
+}
+
+@media (max-width: 900px) {
+  .hud-expand-pill {
+    padding: 6px 10px;
+    font-size: 0.69rem;
+  }
+
+  .hud-expand-pill.is-left {
+    align-self: flex-start;
+  }
+
+  .hud-expand-pill.is-right {
+    align-self: flex-end;
   }
 }

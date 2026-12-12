@@ -143,6 +143,37 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+function createCollapseButton(
+  testId: string,
+  glyph: '‹' | '›',
+  controlsId: string,
+): HTMLButtonElement {
+  const btn = el('button', 'hud-collapse-btn', glyph);
+  btn.type = 'button';
+  btn.dataset.testid = testId;
+  btn.setAttribute('aria-expanded', 'true');
+  btn.setAttribute('aria-label', 'Collapse panel');
+  btn.setAttribute('aria-controls', controlsId);
+  btn.title = 'Collapse panel';
+  return btn;
+}
+
+function createExpandPill(
+  testId: string,
+  extraClasses: string,
+  initialText: string,
+  controlsId: string,
+): HTMLButtonElement {
+  const btn = el('button', `hud-expand-pill ${extraClasses}`, initialText);
+  btn.type = 'button';
+  btn.dataset.testid = testId;
+  btn.setAttribute('aria-expanded', 'false');
+  btn.setAttribute('aria-controls', controlsId);
+  btn.title = 'Expand panel';
+  btn.hidden = true;
+  return btn;
+}
+
 function formatMatchTime(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
   const mins = Math.floor(safe / 60);
@@ -379,6 +410,12 @@ export class GameUI {
 
   // Opening Trainer Overlay HUD (Left Picker + Right Coach Card)
   private readonly trainerHud: HTMLElement;
+  private readonly trainerPicker: HTMLElement;
+  private readonly trainerCoachCard: HTMLElement;
+  private readonly trainerLeftCollapseBtn: HTMLButtonElement;
+  private readonly trainerRightCollapseBtn: HTMLButtonElement;
+  private readonly trainerLeftExpandBtn: HTMLButtonElement;
+  private readonly trainerRightExpandBtn: HTMLButtonElement;
   private readonly trainerMasterySummary: HTMLElement;
   private readonly trainerMasteryFill: HTMLElement;
   private readonly trainerFilterAllBtn: HTMLButtonElement;
@@ -409,6 +446,13 @@ export class GameUI {
 
   // Tactics Puzzles & Puzzle Rush Overlay HUD (Left Picker/Rush + Right Coach)
   private readonly puzzleHud: HTMLElement;
+  private readonly puzzlePicker: HTMLElement;
+  private readonly puzzleCoachCard: HTMLElement;
+  private readonly puzzleLeftCollapseBtn: HTMLButtonElement;
+  private readonly puzzleRushCollapseBtn: HTMLButtonElement;
+  private readonly puzzleRightCollapseBtn: HTMLButtonElement;
+  private readonly puzzleLeftExpandBtn: HTMLButtonElement;
+  private readonly puzzleRightExpandBtn: HTMLButtonElement;
   private readonly puzzleLibraryView: HTMLElement;
   private readonly puzzleRatingBadge: HTMLElement;
   private readonly puzzleBestRushBadge: HTMLElement;
@@ -482,6 +526,11 @@ export class GameUI {
   private lastActivePuzzleId: string = PUZZLES_CATALOG[0].id;
   private lastPuzzleTagsId = '';
   private lastRushLivesKey = '';
+  private puzzleLeftCollapsed = false;
+  private puzzleRightCollapsed = false;
+  private trainerLeftCollapsed = false;
+  private trainerRightCollapsed = false;
+  private lastPuzzleWasRushOver = false;
 
   // Two-step confirmation & feedback timers
   private resignArmed = false;
@@ -1571,12 +1620,26 @@ export class GameUI {
     this.trainerHud.hidden = true;
 
     // Left Scrollable Opening Picker
-    const trainerPicker = el('aside', 'trainer-picker');
-    trainerPicker.dataset.testid = 'trainer-picker';
-    trainerPicker.setAttribute('aria-label', 'Opening Repertoire Picker');
+    this.trainerPicker = el('aside', 'trainer-picker');
+    this.trainerPicker.id = 'trainer-picker-panel';
+    this.trainerPicker.dataset.testid = 'trainer-picker';
+    this.trainerPicker.setAttribute('aria-label', 'Opening Repertoire Picker');
 
     const pickerHeader = el('div', 'trainer-picker-header');
-    const pickerTitle = el('div', 'trainer-picker-title', 'OPENING REPERTOIRE');
+    const pickerHeadRow = el('div', 'hud-panel-head-row');
+    const pickerTitle = el('div', 'trainer-picker-title', 'OPENING TRAINER');
+    this.trainerLeftCollapseBtn = createCollapseButton(
+      'trainer-left-collapse',
+      '‹',
+      this.trainerPicker.id,
+    );
+    this.trainerLeftCollapseBtn.addEventListener('click', () => {
+      this.trainerLeftCollapsed = true;
+      this.applyTrainerCollapseState();
+      this.trainerLeftExpandBtn.focus();
+    });
+    pickerHeadRow.append(pickerTitle, this.trainerLeftCollapseBtn);
+
     this.trainerMasterySummary = el(
       'div',
       'trainer-mastery-summary',
@@ -1622,19 +1685,46 @@ export class GameUI {
       this.trainerFilterBlackBtn,
     );
     pickerHeader.append(
-      pickerTitle,
+      pickerHeadRow,
       this.trainerMasterySummary,
       masteryTrack,
       filterRow,
     );
 
     this.trainerOpeningList = el('div', 'trainer-opening-list');
-    trainerPicker.append(pickerHeader, this.trainerOpeningList);
+    this.trainerPicker.append(pickerHeader, this.trainerOpeningList);
+
+    this.trainerLeftExpandBtn = createExpandPill(
+      'trainer-left-expand',
+      'is-trainer is-left',
+      `Openings (0/${OPENINGS_CATALOG.length * 3} ★) ▸`,
+      this.trainerPicker.id,
+    );
+    this.trainerLeftExpandBtn.addEventListener('click', () => {
+      this.trainerLeftCollapsed = false;
+      this.applyTrainerCollapseState();
+      this.trainerLeftCollapseBtn.focus();
+    });
 
     // Right Coach Card
-    const trainerCoachCard = el('aside', 'trainer-coach-card');
-    trainerCoachCard.dataset.testid = 'trainer-coach-card';
-    trainerCoachCard.setAttribute('aria-label', 'Opening Coach');
+    this.trainerCoachCard = el('aside', 'trainer-coach-card');
+    this.trainerCoachCard.id = 'trainer-coach-panel';
+    this.trainerCoachCard.dataset.testid = 'trainer-coach-card';
+    this.trainerCoachCard.setAttribute('aria-label', 'Opening Coach');
+
+    const trainerCoachHeadRow = el('div', 'hud-panel-head-row is-coach');
+    const trainerCoachEyebrow = el('span', 'hud-coach-eyebrow', 'COACH');
+    this.trainerRightCollapseBtn = createCollapseButton(
+      'trainer-right-collapse',
+      '›',
+      this.trainerCoachCard.id,
+    );
+    this.trainerRightCollapseBtn.addEventListener('click', () => {
+      this.trainerRightCollapsed = true;
+      this.applyTrainerCollapseState();
+      this.trainerRightExpandBtn.focus();
+    });
+    trainerCoachHeadRow.append(trainerCoachEyebrow, this.trainerRightCollapseBtn);
 
     const modeSwitchRow = el('div', 'trainer-mode-switch');
     this.trainerModeGuidedBtn = el(
@@ -1792,7 +1882,8 @@ export class GameUI {
       completeActions,
     );
 
-    trainerCoachCard.append(
+    this.trainerCoachCard.append(
+      trainerCoachHeadRow,
       modeSwitchRow,
       coachIdentity,
       metricsSection,
@@ -1801,7 +1892,24 @@ export class GameUI {
       this.trainerCompleteCard,
     );
 
-    this.trainerHud.append(trainerPicker, trainerCoachCard);
+    this.trainerRightExpandBtn = createExpandPill(
+      'trainer-right-expand',
+      'is-trainer is-right',
+      '◂ Coach',
+      this.trainerCoachCard.id,
+    );
+    this.trainerRightExpandBtn.addEventListener('click', () => {
+      this.trainerRightCollapsed = false;
+      this.applyTrainerCollapseState();
+      this.trainerRightCollapseBtn.focus();
+    });
+
+    this.trainerHud.append(
+      this.trainerPicker,
+      this.trainerLeftExpandBtn,
+      this.trainerCoachCard,
+      this.trainerRightExpandBtn,
+    );
     rootOverlayHost.append(this.trainerHud);
 
     // 11. Tactics Puzzles & Puzzle Rush Overlay HUD (Left Picker/Rush + Right Coach)
@@ -1809,15 +1917,31 @@ export class GameUI {
     this.puzzleHud.dataset.testid = 'puzzle-hud';
     this.puzzleHud.hidden = true;
 
-    const puzzlePicker = el('aside', 'puzzle-picker');
-    puzzlePicker.dataset.testid = 'puzzle-picker';
-    puzzlePicker.setAttribute('aria-label', 'Tactics Puzzle Library and Rush Status');
+    this.puzzlePicker = el('aside', 'puzzle-picker');
+    this.puzzlePicker.id = 'puzzle-picker-panel';
+    this.puzzlePicker.dataset.testid = 'puzzle-picker';
+    this.puzzlePicker.setAttribute(
+      'aria-label',
+      'Tactics Puzzle Library and Rush Status',
+    );
 
     // 11a. Library Picker View inside Left Panel
     this.puzzleLibraryView = el('div', 'puzzle-library-view');
 
     const puzzlePickerHeader = el('div', 'puzzle-picker-header');
+    const puzzlePickerHeadRow = el('div', 'hud-panel-head-row');
     const puzzlePickerTitle = el('div', 'puzzle-picker-title', 'TACTICS PUZZLES');
+    this.puzzleLeftCollapseBtn = createCollapseButton(
+      'puzzle-left-collapse',
+      '‹',
+      this.puzzlePicker.id,
+    );
+    this.puzzleLeftCollapseBtn.addEventListener('click', () => {
+      this.puzzleLeftCollapsed = true;
+      this.applyPuzzleCollapseState();
+      this.puzzleLeftExpandBtn.focus();
+    });
+    puzzlePickerHeadRow.append(puzzlePickerTitle, this.puzzleLeftCollapseBtn);
 
     const puzzlePickerStats = el('div', 'puzzle-picker-stats-row');
     this.puzzleRatingBadge = el('span', 'puzzle-rating-badge', 'Rating: 0');
@@ -1874,7 +1998,7 @@ export class GameUI {
     });
 
     puzzlePickerHeader.append(
-      puzzlePickerTitle,
+      puzzlePickerHeadRow,
       puzzlePickerStats,
       this.puzzleMasterySummary,
       puzzleMasteryTrack,
@@ -1890,7 +2014,19 @@ export class GameUI {
     this.puzzleRushCard.dataset.testid = 'puzzle-rush-card';
     this.puzzleRushCard.hidden = true;
 
+    const rushHeadRow = el('div', 'hud-panel-head-row');
     const rushEyebrow = el('div', 'puzzle-rush-eyebrow', 'PUZZLE RUSH');
+    this.puzzleRushCollapseBtn = createCollapseButton(
+      'puzzle-rush-collapse',
+      '‹',
+      this.puzzlePicker.id,
+    );
+    this.puzzleRushCollapseBtn.addEventListener('click', () => {
+      this.puzzleLeftCollapsed = true;
+      this.applyPuzzleCollapseState();
+      this.puzzleLeftExpandBtn.focus();
+    });
+    rushHeadRow.append(rushEyebrow, this.puzzleRushCollapseBtn);
     this.rushLivesHost = el('div', 'puzzle-rush-lives');
     this.rushLivesHost.dataset.testid = 'rush-lives';
     appendRushHeartsDom(this.rushLivesHost, 3, 3);
@@ -1940,18 +2076,49 @@ export class GameUI {
     });
 
     this.puzzleRushCard.append(
-      rushEyebrow,
+      rushHeadRow,
       this.rushLivesHost,
       rushStatsGrid,
       exitRushBtn,
     );
 
-    puzzlePicker.append(this.puzzleLibraryView, this.puzzleRushCard);
+    this.puzzlePicker.append(this.puzzleLibraryView, this.puzzleRushCard);
+
+    this.puzzleLeftExpandBtn = createExpandPill(
+      'puzzle-left-expand',
+      'is-puzzle is-left',
+      `Puzzles (0/${PUZZLES_CATALOG.length}) ▸`,
+      this.puzzlePicker.id,
+    );
+    this.puzzleLeftExpandBtn.addEventListener('click', () => {
+      this.puzzleLeftCollapsed = false;
+      this.applyPuzzleCollapseState();
+      if (this.puzzleRushCard.hidden) {
+        this.puzzleLeftCollapseBtn.focus();
+      } else {
+        this.puzzleRushCollapseBtn.focus();
+      }
+    });
 
     // 11c. Right Coach Card
-    const puzzleCoachCard = el('aside', 'puzzle-coach-card');
-    puzzleCoachCard.dataset.testid = 'puzzle-coach-card';
-    puzzleCoachCard.setAttribute('aria-label', 'Tactics Puzzle Coach');
+    this.puzzleCoachCard = el('aside', 'puzzle-coach-card');
+    this.puzzleCoachCard.id = 'puzzle-coach-panel';
+    this.puzzleCoachCard.dataset.testid = 'puzzle-coach-card';
+    this.puzzleCoachCard.setAttribute('aria-label', 'Tactics Puzzle Coach');
+
+    const puzzleCoachHeadRow = el('div', 'hud-panel-head-row is-coach');
+    const puzzleCoachEyebrow = el('span', 'hud-coach-eyebrow', 'COACH');
+    this.puzzleRightCollapseBtn = createCollapseButton(
+      'puzzle-right-collapse',
+      '›',
+      this.puzzleCoachCard.id,
+    );
+    this.puzzleRightCollapseBtn.addEventListener('click', () => {
+      this.puzzleRightCollapsed = true;
+      this.applyPuzzleCollapseState();
+      this.puzzleRightExpandBtn.focus();
+    });
+    puzzleCoachHeadRow.append(puzzleCoachEyebrow, this.puzzleRightCollapseBtn);
 
     const puzzleModeSwitch = el('div', 'puzzle-mode-switch');
     puzzleModeSwitch.setAttribute('role', 'group');
@@ -2201,7 +2368,8 @@ export class GameUI {
       rushOverActions,
     );
 
-    puzzleCoachCard.append(
+    this.puzzleCoachCard.append(
+      puzzleCoachHeadRow,
       puzzleModeSwitch,
       puzzleIdentity,
       puzzleMetrics,
@@ -2211,7 +2379,24 @@ export class GameUI {
       this.puzzleRushOverCard,
     );
 
-    this.puzzleHud.append(puzzlePicker, puzzleCoachCard);
+    this.puzzleRightExpandBtn = createExpandPill(
+      'puzzle-right-expand',
+      'is-puzzle is-right',
+      '◂ Coach',
+      this.puzzleCoachCard.id,
+    );
+    this.puzzleRightExpandBtn.addEventListener('click', () => {
+      this.puzzleRightCollapsed = false;
+      this.applyPuzzleCollapseState();
+      this.puzzleRightCollapseBtn.focus();
+    });
+
+    this.puzzleHud.append(
+      this.puzzlePicker,
+      this.puzzleLeftExpandBtn,
+      this.puzzleCoachCard,
+      this.puzzleRightExpandBtn,
+    );
     rootOverlayHost.append(this.puzzleHud);
 
     window.addEventListener('keydown', this.handleKeyDown);
@@ -3172,6 +3357,58 @@ export class GameUI {
     }
   }
 
+  private applyTrainerCollapseState(): void {
+    this.trainerPicker.hidden = this.trainerLeftCollapsed;
+    this.trainerLeftExpandBtn.hidden = !this.trainerLeftCollapsed;
+    this.trainerLeftCollapseBtn.setAttribute(
+      'aria-expanded',
+      String(!this.trainerLeftCollapsed),
+    );
+    this.trainerLeftExpandBtn.setAttribute(
+      'aria-expanded',
+      String(!this.trainerLeftCollapsed),
+    );
+
+    this.trainerCoachCard.hidden = this.trainerRightCollapsed;
+    this.trainerRightExpandBtn.hidden = !this.trainerRightCollapsed;
+    this.trainerRightCollapseBtn.setAttribute(
+      'aria-expanded',
+      String(!this.trainerRightCollapsed),
+    );
+    this.trainerRightExpandBtn.setAttribute(
+      'aria-expanded',
+      String(!this.trainerRightCollapsed),
+    );
+  }
+
+  private applyPuzzleCollapseState(): void {
+    this.puzzlePicker.hidden = this.puzzleLeftCollapsed;
+    this.puzzleLeftExpandBtn.hidden = !this.puzzleLeftCollapsed;
+    this.puzzleLeftCollapseBtn.setAttribute(
+      'aria-expanded',
+      String(!this.puzzleLeftCollapsed),
+    );
+    this.puzzleRushCollapseBtn.setAttribute(
+      'aria-expanded',
+      String(!this.puzzleLeftCollapsed),
+    );
+    this.puzzleLeftExpandBtn.setAttribute(
+      'aria-expanded',
+      String(!this.puzzleLeftCollapsed),
+    );
+
+    this.puzzleCoachCard.hidden = this.puzzleRightCollapsed;
+    this.puzzleRightExpandBtn.hidden = !this.puzzleRightCollapsed;
+    this.puzzleRightCollapseBtn.setAttribute(
+      'aria-expanded',
+      String(!this.puzzleRightCollapsed),
+    );
+    this.puzzleRightExpandBtn.setAttribute(
+      'aria-expanded',
+      String(!this.puzzleRightCollapsed),
+    );
+  }
+
   private syncTrainerHud(state: GameUIState): void {
     const visible = state.inOpeningTrainer && !state.inLobby;
     this.trainerHud.hidden = !visible;
@@ -3180,6 +3417,16 @@ export class GameUI {
     const { openingMastery, openingProgress, trainerState } = state;
     this.lastOpeningProgress = openingProgress;
     this.lastTrainerOpeningId = trainerState.opening.id;
+
+    this.applyTrainerCollapseState();
+    this.trainerLeftExpandBtn.textContent = `Openings (${openingMastery.totalStars}/${openingMastery.maxStars} ★) ▸`;
+    this.trainerRightExpandBtn.textContent = trainerState.completed
+      ? '◂ Complete!'
+      : '◂ Coach';
+    this.trainerRightExpandBtn.classList.toggle(
+      'is-highlight',
+      trainerState.completed,
+    );
 
     // 1. Left Picker: mastery summary & memoized opening list
     this.trainerMasterySummary.textContent = `${openingMastery.totalStars} / ${openingMastery.maxStars} ★ · ${openingMastery.masteredCount} / ${openingMastery.totalOpenings} Mastered`;
@@ -3411,7 +3658,10 @@ export class GameUI {
     const ps = state.puzzleState;
     const visible = state.inPuzzleTrainer && !state.inLobby && ps !== null;
     this.puzzleHud.hidden = !visible;
-    if (!visible || !ps) return;
+    if (!visible || !ps) {
+      this.lastPuzzleWasRushOver = false;
+      return;
+    }
 
     const { puzzleMastery, puzzleProgress, puzzleStats } = state;
     this.lastPuzzleProgress = puzzleProgress;
@@ -3419,6 +3669,36 @@ export class GameUI {
 
     const isRush = ps.mode === 'rush';
     const isLibrary = !isRush;
+    const isRushOver = isRush && ps.status === 'rush_over';
+
+    // Auto-expand right coach card once when transitioning into Rush Over so summary is seen
+    if (isRushOver && !this.lastPuzzleWasRushOver && this.puzzleRightCollapsed) {
+      this.puzzleRightCollapsed = false;
+    }
+    this.lastPuzzleWasRushOver = isRushOver;
+    this.applyPuzzleCollapseState();
+
+    // Dynamic telemetry on collapsed corner expand pills
+    if (isLibrary) {
+      this.puzzleLeftExpandBtn.textContent = `Puzzles (${puzzleMastery.solvedCount}/${puzzleMastery.totalPuzzles}) ▸`;
+      this.puzzleLeftExpandBtn.classList.remove('is-rush');
+    } else {
+      const aliveHearts = '♥'.repeat(Math.max(0, ps.rushLives));
+      const lostHearts = '♡'.repeat(Math.max(0, ps.rushMaxLives - ps.rushLives));
+      this.puzzleLeftExpandBtn.textContent = `Rush ${aliveHearts}${lostHearts} · ${ps.rushScore} ▸`;
+      this.puzzleLeftExpandBtn.classList.add('is-rush');
+    }
+
+    if (isRushOver) {
+      this.puzzleRightExpandBtn.textContent = '◂ Rush Over';
+      this.puzzleRightExpandBtn.classList.add('is-highlight');
+    } else if (isLibrary && ps.status === 'solved') {
+      this.puzzleRightExpandBtn.textContent = '◂ Solved!';
+      this.puzzleRightExpandBtn.classList.add('is-highlight');
+    } else {
+      this.puzzleRightExpandBtn.textContent = '◂ Coach';
+      this.puzzleRightExpandBtn.classList.remove('is-highlight');
+    }
 
     // 1. Left Panel: Library Picker vs Compact Rush Status Card
     this.puzzleLibraryView.hidden = isRush;

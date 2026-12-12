@@ -926,30 +926,34 @@ export class SanctumEnvironment {
 
   private buildOrbitingMusicalRibbons(): void {
     // 5-line classical warm amber-gold musical staff arc (+Z sweep)
-    // & 5-line modulated cyan waveform arc (-Z sweep) — ZERO text!
+    // and 5-line modulated cyan waveform arc (-Z sweep), set behind the camera in the high vault.
     const warmMat = new THREE.MeshStandardMaterial({
       color: AMBER_HEX,
       emissive: new THREE.Color(AMBER_HEX),
-      emissiveIntensity: 1.25,
+      emissiveIntensity: 0.85,
       roughness: 0.25,
       metalness: 0.5,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.34,
+      depthWrite: false,
     });
 
     const coolMat = new THREE.MeshStandardMaterial({
       color: CYAN_HEX,
       emissive: new THREE.Color(CYAN_HEX),
-      emissiveIntensity: 1.35,
+      emissiveIntensity: 0.85,
       roughness: 0.22,
       metalness: 0.6,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.34,
+      depthWrite: false,
     });
 
-    const radius = 9.8;
-    const lineSpacing = 0.16;
-    const samples = 44;
+    const radius = 16.2;
+    const baseY = 8.4;
+    const waveAmp = 0.95;
+    const lineSpacing = 0.14;
+    const samples = 56;
 
     for (let line = 0; line < 5; line++) {
       const yOffset = (line - 2) * lineSpacing;
@@ -962,30 +966,30 @@ export class SanctumEnvironment {
         // Warm arc spans +22° .. +158°
         const aWarm = THREE.MathUtils.degToRad(22 + u * 136);
         const rWarm = radius + Math.sin(u * Math.PI * 2.0) * 0.55;
-        const yWarm = 4.9 + Math.sin(u * Math.PI * 1.5 - 0.3) * 1.05 + yOffset;
+        const yWarm = baseY + Math.sin(u * Math.PI * 1.5 - 0.3) * waveAmp + yOffset;
         warmPts.push(new THREE.Vector3(Math.cos(aWarm) * rWarm, yWarm, Math.sin(aWarm) * rWarm));
 
         // Cool arc spans -158° .. -22° with harmonic waveform modulation
         const aCool = THREE.MathUtils.degToRad(-158 + u * 136);
-        const waveMod = Math.sin(u * Math.PI * 6.0 + line * 0.85) * 0.14;
+        const waveMod = Math.sin(u * Math.PI * 6.0 + line * 0.85) * 0.12;
         const rCool = radius + Math.cos(u * Math.PI * 2.0) * 0.55;
-        const yCool = 4.9 + Math.sin(u * Math.PI * 1.5 + 0.4) * 1.05 + yOffset + waveMod;
+        const yCool = baseY + Math.sin(u * Math.PI * 1.5 + 0.4) * waveAmp + yOffset + waveMod;
         coolPts.push(new THREE.Vector3(Math.cos(aCool) * rCool, yCool, Math.sin(aCool) * rCool));
       }
 
       const warmTube = new THREE.Mesh(
-        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(warmPts), 48, 0.017, 5, false),
+        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(warmPts), 64, 0.0075, 5, false),
         warmMat,
       );
       const coolTube = new THREE.Mesh(
-        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(coolPts), 48, 0.017, 5, false),
+        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(coolPts), 64, 0.0075, 5, false),
         coolMat,
       );
       this.ribbonOrbitGroup.add(warmTube, coolTube);
     }
 
-    // Abstract luminous diamond nodes along the ribbons (zero text/glyphs)
-    const beadGeo = new THREE.OctahedronGeometry(0.085, 0);
+    // Abstract luminous diamond micro-sparks along the ribbons (zero text/glyphs)
+    const beadGeo = new THREE.OctahedronGeometry(0.042, 0);
     const warmBeads = new THREE.InstancedMesh(beadGeo, warmMat, 8);
     const coolBeads = new THREE.InstancedMesh(beadGeo, coolMat, 8);
     const dummy = new THREE.Object3D();
@@ -996,7 +1000,7 @@ export class SanctumEnvironment {
 
       const aWarm = THREE.MathUtils.degToRad(28 + u * 124);
       const rWarm = radius + Math.sin(u * Math.PI * 2.0) * 0.55;
-      const yWarm = 4.9 + Math.sin(u * Math.PI * 1.5 - 0.3) * 1.05 + lineIdx * lineSpacing;
+      const yWarm = baseY + Math.sin(u * Math.PI * 1.5 - 0.3) * waveAmp + lineIdx * lineSpacing;
       dummy.position.set(Math.cos(aWarm) * rWarm, yWarm, Math.sin(aWarm) * rWarm);
       dummy.scale.set(1.2, 0.85, 0.85);
       dummy.rotation.set(0, -aWarm, 0.35);
@@ -1005,7 +1009,7 @@ export class SanctumEnvironment {
 
       const aCool = THREE.MathUtils.degToRad(-152 + u * 124);
       const rCool = radius + Math.cos(u * Math.PI * 2.0) * 0.55;
-      const yCool = 4.9 + Math.sin(u * Math.PI * 1.5 + 0.4) * 1.05 + lineIdx * lineSpacing;
+      const yCool = baseY + Math.sin(u * Math.PI * 1.5 + 0.4) * waveAmp + lineIdx * lineSpacing;
       dummy.position.set(Math.cos(aCool) * rCool, yCool, Math.sin(aCool) * rCool);
       dummy.scale.set(0.95, 1.25, 0.95);
       dummy.rotation.set(0.3, -aCool, 0);
@@ -1368,7 +1372,7 @@ export class SanctumEnvironment {
     const orbitSpeed = 0.075 + this.currentTension * 0.16;
     this.ribbonAngle += clampedDt * orbitSpeed;
     this.ribbonOrbitGroup.rotation.y = this.ribbonAngle;
-    this.ribbonOrbitGroup.position.y = Math.sin(elapsed * 0.45) * 0.22;
+    this.ribbonOrbitGroup.position.y = Math.sin(elapsed * 0.4) * 0.18;
 
     // 5. Floating obsidian monolith shards on (-Z)
     if (this.floatingShardsMesh) {
