@@ -758,7 +758,7 @@ body,
 }
 
 /* ==========================================================================
-   Phase 2 — Playable 3D Split Cathedral Arena UI
+   Phase 2: Playable 3D Split Cathedral Arena UI
    ========================================================================== */
 
 .btn-return-arena {
@@ -1590,7 +1590,7 @@ body,
 }
 
 /* ==========================================================================
-   Phase 3 — Compact Captured Pieces & Material Tray
+   Phase 3: Compact Captured Pieces & Material Tray
    ========================================================================== */
 
 .captured-tray {
@@ -1720,7 +1720,7 @@ body,
 }
 
 /* ==========================================================================
-   Phase 3 — Themed Loading & Lobby Overlay
+   Phase 3: Themed Loading & Lobby Overlay
    ========================================================================== */
 
 @keyframes overlayReveal {
@@ -2056,7 +2056,7 @@ body,
   border-color: rgba(255, 107, 120, 0.56);
 }
 
-/* Phase 5 — Lobby Multi-Profile Switcher & Local Leaderboard */
+/* Phase 5: Lobby Multi-Profile Switcher & Local Leaderboard */
 .lobby-profiles {
   display: flex;
   flex-direction: column;
@@ -2640,7 +2640,7 @@ body,
 }
 
 /* ==========================================================================
-   Phase 3 — Dramatic "Sanctum Judgment" End-Game Overlay
+   Phase 3: Dramatic "Sanctum Judgment" End-Game Overlay
    ========================================================================== */
 
 .endgame-overlay {
@@ -4109,7 +4109,8 @@ body,
 }
 
 .puzzle-tier-pill,
-.puzzle-rush-index-pill {
+.puzzle-rush-index-pill,
+.puzzle-retry-pill {
   padding: 2px 8px;
   border-radius: 999px;
   font-family: var(--font-mono);
@@ -4153,6 +4154,17 @@ body,
 }
 
 .puzzle-rush-index-pill[hidden] {
+  display: none;
+}
+
+.puzzle-retry-pill {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(251, 191, 36, 0.56);
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.18);
+}
+
+.puzzle-retry-pill[hidden] {
   display: none;
 }
 
@@ -4395,6 +4407,21 @@ body,
   border: 1px solid rgba(251, 113, 133, 0.5);
 }
 
+.puzzle-main-elo-delta-badge {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(251, 191, 36, 0.54);
+}
+
+.puzzle-main-elo-delta-badge[hidden] {
+  display: none;
+}
+
 .puzzle-solved-explanation {
   margin: 0;
   font-size: 0.76rem;
@@ -4409,6 +4436,15 @@ body,
   font-size: 0.69rem;
   text-align: center;
   color: #c4b5fd;
+}
+
+.puzzle-rush-over-elo {
+  color: #fde68a;
+  font-weight: 700;
+}
+
+.puzzle-rush-over-elo[hidden] {
+  display: none;
 }
 
 .puzzle-rush-over-score-row {

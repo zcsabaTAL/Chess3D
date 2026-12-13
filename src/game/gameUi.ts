@@ -472,6 +472,7 @@ export class GameUI {
   private readonly puzzleTierRatingBadge: HTMLElement;
   private readonly puzzleSideBadge: HTMLElement;
   private readonly puzzleRushIndexBadge: HTMLElement;
+  private readonly puzzleRetryBadge: HTMLElement;
   private readonly puzzleTitleEl: HTMLElement;
   private readonly puzzleThemeTags: HTMLElement;
   private readonly puzzleProgressEl: HTMLElement;
@@ -485,6 +486,7 @@ export class GameUI {
   private readonly puzzleSolvedStars: HTMLElement;
   private readonly puzzleSolvedHeading: HTMLElement;
   private readonly puzzleRatingDeltaBadge: HTMLElement;
+  private readonly puzzleMainEloDeltaBadge: HTMLElement;
   private readonly puzzleSolvedExplanation: HTMLElement;
   private readonly puzzleSolvedMeta: HTMLElement;
   private readonly puzzleNextBtn: HTMLButtonElement;
@@ -496,6 +498,7 @@ export class GameUI {
   private readonly puzzleRushNewBestBadge: HTMLElement;
   private readonly puzzleRushOverBest: HTMLElement;
   private readonly puzzleRushOverRating: HTMLElement;
+  private readonly puzzleRushOverMainElo: HTMLElement;
   private readonly puzzleRushAgainBtn: HTMLButtonElement;
   private readonly puzzleRushToLibraryBtn: HTMLButtonElement;
 
@@ -752,7 +755,7 @@ export class GameUI {
     this.advWhiteBadge.dataset.testid = 'material-adv-white';
     this.advWhiteBadge.hidden = true;
     whiteHead.append(whiteDot, whiteTag, this.advWhiteBadge);
-    this.capturedWhitePieces = el('div', 'captured-glyphs is-empty', '—');
+    this.capturedWhitePieces = el('div', 'captured-glyphs is-empty', '·');
     this.capturedWhitePieces.dataset.testid = 'captured-white-pieces';
     whiteRow.append(whiteHead, this.capturedWhitePieces);
 
@@ -765,7 +768,7 @@ export class GameUI {
     this.advBlackBadge.dataset.testid = 'material-adv-black';
     this.advBlackBadge.hidden = true;
     blackHead.append(blackDot, blackTag, this.advBlackBadge);
-    this.capturedBlackPieces = el('div', 'captured-glyphs is-empty', '—');
+    this.capturedBlackPieces = el('div', 'captured-glyphs is-empty', '·');
     this.capturedBlackPieces.dataset.testid = 'captured-black-pieces';
     blackRow.append(blackHead, this.capturedBlackPieces);
 
@@ -2153,12 +2156,20 @@ export class GameUI {
       'BEGINNER · 420',
     );
     this.puzzleSideBadge = el('span', 'trainer-side-pill is-white', 'White');
-    this.puzzleRushIndexBadge = el('span', 'puzzle-rush-index-pill', '#1 / 48');
+    this.puzzleRushIndexBadge = el(
+      'span',
+      'puzzle-rush-index-pill',
+      `#1 / ${PUZZLES_CATALOG.length}`,
+    );
     this.puzzleRushIndexBadge.hidden = true;
+    this.puzzleRetryBadge = el('span', 'puzzle-retry-pill', 'RETRY FOR ★★★');
+    this.puzzleRetryBadge.dataset.testid = 'puzzle-retry-badge';
+    this.puzzleRetryBadge.hidden = true;
     puzzleBadges.append(
       this.puzzleTierRatingBadge,
       this.puzzleSideBadge,
       this.puzzleRushIndexBadge,
+      this.puzzleRetryBadge,
     );
 
     this.puzzleTitleEl = el(
@@ -2252,7 +2263,18 @@ export class GameUI {
     );
     this.puzzleRatingDeltaBadge.dataset.testid = 'puzzle-rating-delta';
     this.puzzleRatingDeltaBadge.hidden = true;
-    solvedHeadRow.append(this.puzzleSolvedHeading, this.puzzleRatingDeltaBadge);
+    this.puzzleMainEloDeltaBadge = el(
+      'span',
+      'puzzle-main-elo-delta-badge',
+      '+6 Chess Elo',
+    );
+    this.puzzleMainEloDeltaBadge.dataset.testid = 'puzzle-main-elo-delta';
+    this.puzzleMainEloDeltaBadge.hidden = true;
+    solvedHeadRow.append(
+      this.puzzleSolvedHeading,
+      this.puzzleRatingDeltaBadge,
+      this.puzzleMainEloDeltaBadge,
+    );
 
     this.puzzleSolvedExplanation = el('p', 'puzzle-solved-explanation', '');
     this.puzzleSolvedMeta = el('div', 'puzzle-solved-meta', '');
@@ -2331,6 +2353,13 @@ export class GameUI {
       'puzzle-rush-over-meta',
       'Puzzle Rating: 0 (±0)',
     );
+    this.puzzleRushOverMainElo = el(
+      'div',
+      'puzzle-rush-over-meta puzzle-rush-over-elo',
+      '',
+    );
+    this.puzzleRushOverMainElo.dataset.testid = 'puzzle-rush-over-main-elo';
+    this.puzzleRushOverMainElo.hidden = true;
 
     const rushOverActions = el('div', 'puzzle-solved-actions');
     this.puzzleRushAgainBtn = el(
@@ -2365,6 +2394,7 @@ export class GameUI {
       rushScoreRow,
       this.puzzleRushOverBest,
       this.puzzleRushOverRating,
+      this.puzzleRushOverMainElo,
       rushOverActions,
     );
 
@@ -2559,7 +2589,8 @@ export class GameUI {
     this.lobbyMusicLabel.textContent = state.musicEnabled ? 'Music On' : 'Music Off';
 
     this.nextTrackBtn.hidden = !state.musicEnabled;
-    this.nextTrackBtn.disabled = !musicAudible || state.inLobby;
+    this.nextTrackBtn.disabled =
+      !musicAudible || state.inLobby || state.musicMode === 'menu';
     this.nextTrackBtn.title = state.currentTrackTitle
       ? `Next track (now: ${state.currentTrackTitle})`
       : 'Next music track';
@@ -3011,7 +3042,7 @@ export class GameUI {
         .join('');
       this.capturedWhitePieces.classList.remove('is-empty');
     } else {
-      this.capturedWhitePieces.textContent = '—';
+      this.capturedWhitePieces.textContent = '·';
       this.capturedWhitePieces.classList.add('is-empty');
     }
 
@@ -3021,7 +3052,7 @@ export class GameUI {
         .join('');
       this.capturedBlackPieces.classList.remove('is-empty');
     } else {
-      this.capturedBlackPieces.textContent = '—';
+      this.capturedBlackPieces.textContent = '·';
       this.capturedBlackPieces.classList.add('is-empty');
     }
 
@@ -3749,6 +3780,7 @@ export class GameUI {
     if (isRush) {
       this.puzzleRushIndexBadge.textContent = `#${Math.min(ps.rushIndex + 1, PUZZLES_CATALOG.length)} / ${PUZZLES_CATALOG.length}`;
     }
+    this.puzzleRetryBadge.hidden = !(isLibrary && ps.isRetryForThreeStars);
 
     this.puzzleTitleEl.textContent = puzzle.title;
 
@@ -3833,6 +3865,12 @@ export class GameUI {
       } else {
         this.puzzleRatingDeltaBadge.hidden = true;
       }
+      if (ps.lastMainEloDelta !== null && ps.lastMainEloDelta > 0) {
+        this.puzzleMainEloDeltaBadge.hidden = false;
+        this.puzzleMainEloDeltaBadge.textContent = `+${ps.lastMainEloDelta} Chess Elo`;
+      } else {
+        this.puzzleMainEloDeltaBadge.hidden = true;
+      }
       this.puzzleSolvedExplanation.textContent = puzzle.explanation;
       this.puzzleSolvedMeta.textContent = `Time: ${ps.lastEvaluation.thinkTimeSec.toFixed(1)}s / ${ps.lastEvaluation.parSeconds}s par · Hints: ${ps.lastEvaluation.hintsUsed} · Mistakes: ${ps.lastEvaluation.mistakes}`;
       this.puzzlePracticeAiBtn.hidden = !ps.canPracticePosition;
@@ -3850,6 +3888,12 @@ export class GameUI {
       this.puzzleRushNewBestBadge.hidden = !ps.isNewBestRush;
       this.puzzleRushOverBest.textContent = `Best Rush: ${ps.rushBestScore}`;
       this.puzzleRushOverRating.textContent = `Puzzle Rating: ${puzzleStats.rating} (${formatSignedRating(ps.rushRatingDeltaTotal)} this run)`;
+      if (ps.rushMainEloDeltaTotal > 0) {
+        this.puzzleRushOverMainElo.hidden = false;
+        this.puzzleRushOverMainElo.textContent = `Chess Elo +${ps.rushMainEloDeltaTotal} (now ${state.eloLedger.currentElo})`;
+      } else {
+        this.puzzleRushOverMainElo.hidden = true;
+      }
     }
   }
 

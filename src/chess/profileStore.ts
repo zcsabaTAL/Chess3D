@@ -8,12 +8,15 @@ import {
 import {
   MIN_PUZZLE_RATING,
   PUZZLES_BY_ID,
+  PUZZLE_MAIN_ELO_CAP,
   STARTING_PUZZLE_RATING,
+  calculatePuzzleMainEloBonus,
   calculatePuzzleRatingDelta,
   type PuzzleProgressEntry,
   type PuzzleStarCount,
   type PuzzleStarEvaluation,
   type PuzzleStats,
+  type PuzzleTier,
 } from './puzzles.ts';
 import {
   AI_DIFFICULTY_LIST,
@@ -602,12 +605,16 @@ export interface RecordPuzzleSolveOptions {
   updateRating: boolean;
   solvedClean: boolean;
   puzzleRating: number;
+  awardMainElo?: boolean;
+  puzzleTier?: PuzzleTier;
 }
 
 export interface RecordPuzzleRatingResult {
   store: ProfileStoreState;
   ratingDelta: number;
   ratingAfter: number;
+  mainEloDelta: number;
+  mainEloAfter: number;
 }
 
 export function recordPuzzleSolveInStore(
@@ -624,6 +631,8 @@ export function recordPuzzleSolveInStore(
       store,
       ratingDelta: 0,
       ratingAfter: prevStats.rating,
+      mainEloDelta: 0,
+      mainEloAfter: active.ledger.currentElo,
     };
   }
 
@@ -684,6 +693,46 @@ export function recordPuzzleSolveInStore(
     };
   }
 
+  let mainEloDelta = 0;
+  let mainEloAfter = active.ledger.currentElo;
+  let nextLedger: EloLedger = active.ledger;
+  const prevHadCleanSolve = Boolean(prev && prev.bestTimeSec !== null);
+
+  if (
+    options.awardMainElo &&
+    options.solvedClean &&
+    options.puzzleTier &&
+    active.ledger.currentElo < PUZZLE_MAIN_ELO_CAP
+  ) {
+    let bonus = 0;
+    if (!prevHadCleanSolve) {
+      bonus = calculatePuzzleMainEloBonus(
+        active.ledger.currentElo,
+        options.puzzleTier,
+        clampedEvalStars,
+      );
+    } else if (prevStars < 3 && clampedEvalStars === 3) {
+      // Award only the +2 mastery upgrade delta when improving a clean 2-star solve to 3 stars
+      bonus = Math.min(2, PUZZLE_MAIN_ELO_CAP - active.ledger.currentElo);
+    }
+
+    if (bonus > 0) {
+      const nextMainElo = Math.min(
+        PUZZLE_MAIN_ELO_CAP,
+        active.ledger.currentElo + bonus,
+      );
+      mainEloDelta = nextMainElo - active.ledger.currentElo;
+      mainEloAfter = nextMainElo;
+      if (mainEloDelta > 0) {
+        nextLedger = {
+          ...active.ledger,
+          currentElo: nextMainElo,
+          peakElo: Math.max(active.ledger.peakElo, nextMainElo),
+        };
+      }
+    }
+  }
+
   const nextStore: ProfileStoreState = {
     ...store,
     activeProfileId: active.id,
@@ -691,6 +740,7 @@ export function recordPuzzleSolveInStore(
       p.id === active.id
         ? {
             ...p,
+            ledger: nextLedger,
             puzzleProgress: {
               ...p.puzzleProgress,
               [puzzleId]: nextEntry,
@@ -706,6 +756,8 @@ export function recordPuzzleSolveInStore(
     store: nextStore,
     ratingDelta,
     ratingAfter,
+    mainEloDelta,
+    mainEloAfter,
   };
 }
 
@@ -746,6 +798,8 @@ export function recordPuzzleMissInStore(
     store: nextStore,
     ratingDelta: delta,
     ratingAfter,
+    mainEloDelta: 0,
+    mainEloAfter: active.ledger.currentElo,
   };
 }
 

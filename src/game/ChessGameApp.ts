@@ -36,6 +36,7 @@ import {
   buildPuzzleRushQueue,
   evaluatePuzzleStars,
   getPuzzleById,
+  pickSmartNextLibraryPuzzle,
   summarizePuzzleMastery,
   type PuzzleDefinition,
   type PuzzleMasterySummary,
@@ -67,7 +68,7 @@ import {
   type SavedMatchSnapshot,
 } from '../chess/profileStore';
 import { SoundEngine } from '../audio/SoundEngine';
-import { MusicPlayer } from '../audio/MusicPlayer';
+import { MusicPlayer, type MusicMode } from '../audio/MusicPlayer';
 import type {
   AIDifficulty,
   AIWorkerRequest,
@@ -209,12 +210,15 @@ export interface PuzzleUIState {
   feedbackText: string;
   lastEvaluation: PuzzleStarEvaluation | null;
   lastRatingDelta: number | null;
+  lastMainEloDelta: number | null;
+  isRetryForThreeStars: boolean;
   rushLives: number;
   rushMaxLives: number;
   rushScore: number;
   rushIndex: number;
   rushBestScore: number;
   rushRatingDeltaTotal: number;
+  rushMainEloDeltaTotal: number;
   isNewBestRush: boolean;
   canPracticePosition: boolean;
 }
@@ -244,6 +248,7 @@ export interface GameUIState {
   showEndgameOverlay: boolean;
   isMuted: boolean;
   musicEnabled: boolean;
+  musicMode: MusicMode;
   currentTrackTitle: string;
   musicVolume: number;
   capturedSummary: CapturedSummary;
@@ -431,6 +436,9 @@ export class ChessGameApp {
   private puzzleFeedbackText = '';
   private puzzleLastEvaluation: PuzzleStarEvaluation | null = null;
   private puzzleLastRatingDelta: number | null = null;
+  private puzzleLastMainEloDelta: number | null = null;
+  private puzzleIsRetryForThreeStars = false;
+  private recentLibraryPuzzleIds: string[] = [];
   private puzzleRatingUpdatedForCurrent = false;
   private puzzleTimer: number | null = null;
   private puzzlePending = false;
@@ -439,6 +447,8 @@ export class ChessGameApp {
   private rushLives = PUZZLE_RUSH_MAX_LIVES;
   private rushScore = 0;
   private rushRatingDeltaTotal = 0;
+  private rushMainEloDeltaTotal = 0;
+  private previousRushLeadIds: Set<string> = new Set();
   private rushBestBeforeRun = 0;
   private rushIsNewBest = false;
 
@@ -704,6 +714,7 @@ export class ChessGameApp {
       showEndgameOverlay: this.showEndgameOverlay,
       isMuted: this.soundEngine.isMuted(),
       musicEnabled: musicState.enabled,
+      musicMode: musicState.mode,
       currentTrackTitle: musicState.currentTrackTitle,
       musicVolume: musicState.volume,
       capturedSummary: computeCapturedSummary(history, livePieces),
@@ -905,6 +916,7 @@ export class ChessGameApp {
     this.inPuzzleTrainer = false;
     this.isPracticeMatch = false;
     this.showEndgameOverlay = false;
+    this.musicPlayer.setMode('game');
     this.cancelEndgameTimer();
     this.cancelPendingAI();
     this.cancelPendingPromotion();
@@ -992,6 +1004,7 @@ export class ChessGameApp {
 
     this.inOpeningTrainer = false;
     this.isPracticeMatch = true;
+    this.musicPlayer.setMode('game');
     this.isAnimating = false;
     this.trainerOpponentPending = false;
     this.shakeRemaining = 0;
@@ -1053,14 +1066,14 @@ export class ChessGameApp {
     this.inPuzzleTrainer = true;
     this.isPracticeMatch = false;
     this.showEndgameOverlay = false;
-    this.musicPlayer.setMode('game');
+    this.musicPlayer.setMode('puzzle');
 
     const targetMode = mode ?? this.puzzleMode;
     if (targetMode === 'rush') {
       this.beginPuzzleRushRun();
     } else {
       this.puzzleMode = 'library';
-      this.startPuzzle(this.getActivePuzzle());
+      this.startPuzzle(this.getActivePuzzle(), { isRetryForThreeStars: false });
     }
   }
 
@@ -1078,7 +1091,7 @@ export class ChessGameApp {
     if (!puzzle) return;
     this.unlockAudio();
     this.puzzleMode = 'library';
-    this.startPuzzle(puzzle);
+    this.startPuzzle(puzzle, { isRetryForThreeStars: false });
   }
 
   public setPuzzleMode(mode: PuzzleMode): void {
@@ -1088,7 +1101,7 @@ export class ChessGameApp {
       this.beginPuzzleRushRun();
     } else {
       this.puzzleMode = 'library';
-      this.startPuzzle(this.getActivePuzzle());
+      this.startPuzzle(this.getActivePuzzle(), { isRetryForThreeStars: false });
     }
   }
 
@@ -1098,7 +1111,11 @@ export class ChessGameApp {
     if (this.puzzleMode === 'rush') {
       this.beginPuzzleRushRun();
     } else {
-      this.startPuzzle(this.getActivePuzzle());
+      const puzzle = this.getActivePuzzle();
+      const entry = getActiveProfile(this.profileStore).puzzleProgress[puzzle.id];
+      const keepRetry =
+        this.puzzleIsRetryForThreeStars && (!entry || entry.stars < 3);
+      this.startPuzzle(puzzle, { isRetryForThreeStars: keepRetry });
     }
   }
 
@@ -1151,11 +1168,17 @@ export class ChessGameApp {
 
   public nextLibraryPuzzle(): void {
     if (this.disposed || !this.inPuzzleTrainer) return;
-    const idx = PUZZLES_CATALOG.findIndex((p) => p.id === this.activePuzzleId);
-    const nextIdx = idx >= 0 ? (idx + 1) % PUZZLES_CATALOG.length : 0;
+    const activeProfile = getActiveProfile(this.profileStore);
+    const picked = pickSmartNextLibraryPuzzle(
+      this.activePuzzleId,
+      activeProfile.puzzleProgress,
+      this.recentLibraryPuzzleIds,
+    );
     this.unlockAudio();
     this.puzzleMode = 'library';
-    this.startPuzzle(PUZZLES_CATALOG[nextIdx]);
+    this.startPuzzle(picked.puzzle, {
+      isRetryForThreeStars: picked.isRetryForThreeStars,
+    });
   }
 
   public playPositionFromPuzzle(): void {
@@ -1164,6 +1187,7 @@ export class ChessGameApp {
     if (currentStatus.isGameOver) return;
 
     this.unlockAudio();
+    this.musicPlayer.setMode('game');
     this.actionSeq += 1;
     this.cancelPuzzleTimer();
     this.cancelTrainerReplyTimer();
@@ -1712,6 +1736,12 @@ export class ChessGameApp {
     this.inPuzzleTrainer = false;
     this.isPracticeMatch = false;
     this.preTrainerPlayerColor = null;
+    this.recentLibraryPuzzleIds = [];
+    this.puzzleIsRetryForThreeStars = false;
+    this.puzzleLastMainEloDelta = null;
+    this.rushMainEloDeltaTotal = 0;
+    this.previousRushLeadIds = new Set();
+    this.musicPlayer.setMode(this.inLobby ? 'menu' : 'game');
   }
 
   private persistActiveMatchSnapshot(): void {
@@ -2450,12 +2480,15 @@ export class ChessGameApp {
         ? { ...this.puzzleLastEvaluation }
         : null,
       lastRatingDelta: this.puzzleLastRatingDelta,
+      lastMainEloDelta: this.puzzleLastMainEloDelta,
+      isRetryForThreeStars: this.puzzleIsRetryForThreeStars,
       rushLives: this.rushLives,
       rushMaxLives: PUZZLE_RUSH_MAX_LIVES,
       rushScore: this.rushScore,
       rushIndex: this.rushIndex,
       rushBestScore: puzzleStats.bestRushScore,
       rushRatingDeltaTotal: this.rushRatingDeltaTotal,
+      rushMainEloDeltaTotal: this.rushMainEloDeltaTotal,
       isNewBestRush: this.rushIsNewBest,
       canPracticePosition: !gameStatus.isGameOver && !gameStatus.isCheckmate,
     };
@@ -2471,18 +2504,25 @@ export class ChessGameApp {
 
   private beginPuzzleRushRun(): void {
     this.puzzleMode = 'rush';
+    const activeProfile = getActiveProfile(this.profileStore);
     const activeStats =
-      getActiveProfile(this.profileStore).puzzleStats ??
-      createDefaultPuzzleStats();
+      activeProfile.puzzleStats ?? createDefaultPuzzleStats();
     this.rushBestBeforeRun = activeStats.bestRushScore;
     this.rushIsNewBest = false;
-    this.rushQueue = buildPuzzleRushQueue();
+    this.rushQueue = buildPuzzleRushQueue({
+      progress: activeProfile.puzzleProgress,
+      avoidLeadingIds: this.previousRushLeadIds,
+    });
+    this.previousRushLeadIds = new Set(
+      this.rushQueue.slice(0, 3).map((p) => p.id),
+    );
     this.rushIndex = 0;
     this.rushLives = PUZZLE_RUSH_MAX_LIVES;
     this.rushScore = 0;
     this.rushRatingDeltaTotal = 0;
+    this.rushMainEloDeltaTotal = 0;
     const first = this.rushQueue[0] ?? PUZZLES_CATALOG[0];
-    this.startPuzzle(first);
+    this.startPuzzle(first, { isRetryForThreeStars: false });
   }
 
   private finishPuzzleRushQueue(): void {
@@ -2516,8 +2556,23 @@ export class ChessGameApp {
     this.startPuzzle(this.rushQueue[this.rushIndex]);
   }
 
-  private startPuzzle(puzzle: PuzzleDefinition): void {
+  private startPuzzle(
+    puzzle: PuzzleDefinition,
+    options?: { isRetryForThreeStars?: boolean },
+  ): void {
     this.activePuzzleId = puzzle.id;
+    this.puzzleIsRetryForThreeStars = Boolean(options?.isRetryForThreeStars);
+    this.puzzleLastMainEloDelta = null;
+    if (
+      this.puzzleMode === 'library' &&
+      this.recentLibraryPuzzleIds[this.recentLibraryPuzzleIds.length - 1] !==
+        puzzle.id
+    ) {
+      this.recentLibraryPuzzleIds = [
+        ...this.recentLibraryPuzzleIds,
+        puzzle.id,
+      ].slice(-4);
+    }
     this.cancelPuzzleTimer();
     this.actionSeq += 1;
     const seq = this.actionSeq;
@@ -2549,7 +2604,7 @@ export class ChessGameApp {
     const preset: CameraPreset = puzzle.side === 'w' ? 'white' : 'black';
     this.cameraPreset = preset;
     this.startCameraTransition(preset, CAMERA_TRANSITION_SECONDS);
-    this.musicPlayer.setMode('game');
+    this.musicPlayer.setMode('puzzle');
 
     this.puzzleStepIndex = 0;
     this.puzzleThinkSec = 0;
@@ -2944,6 +2999,8 @@ export class ChessGameApp {
         !this.puzzleRatingUpdatedForCurrent &&
         solvedClean &&
         !hasPriorCleanSolve;
+      const shouldAwardMainElo =
+        !this.puzzleRatingUpdatedForCurrent && solvedClean;
       const result = recordPuzzleSolveInStore(
         this.profileStore,
         puzzle.id,
@@ -2952,14 +3009,19 @@ export class ChessGameApp {
           updateRating: shouldUpdateRating,
           solvedClean,
           puzzleRating: puzzle.rating,
+          awardMainElo: shouldAwardMainElo,
+          puzzleTier: puzzle.tier,
         },
       );
       this.profileStore = result.store;
+      this.eloLedger = getActiveProfile(this.profileStore).ledger;
       saveProfileStore(this.profileStore);
       this.puzzleRatingUpdatedForCurrent = true;
       this.puzzleLastRatingDelta = shouldUpdateRating
         ? result.ratingDelta
         : null;
+      this.puzzleLastMainEloDelta =
+        result.mainEloDelta > 0 ? result.mainEloDelta : null;
       this.puzzleStatus = 'solved';
       this.puzzlePending = false;
       this.puzzleFeedbackKind = 'success';
@@ -2979,13 +3041,19 @@ export class ChessGameApp {
         updateRating: true,
         solvedClean: true,
         puzzleRating: puzzle.rating,
+        awardMainElo: true,
+        puzzleTier: puzzle.tier,
       },
     );
     this.profileStore = result.store;
+    this.eloLedger = getActiveProfile(this.profileStore).ledger;
     saveProfileStore(this.profileStore);
     this.puzzleRatingUpdatedForCurrent = true;
     this.puzzleLastRatingDelta = result.ratingDelta;
+    this.puzzleLastMainEloDelta =
+      result.mainEloDelta > 0 ? result.mainEloDelta : null;
     this.rushRatingDeltaTotal += result.ratingDelta;
+    this.rushMainEloDeltaTotal += result.mainEloDelta;
     this.soundEngine.playPromotion();
 
     if (this.rushIndex + 1 >= this.rushQueue.length) {
@@ -2996,7 +3064,10 @@ export class ChessGameApp {
     this.puzzleStatus = 'solved';
     this.puzzlePending = true;
     this.puzzleFeedbackKind = 'success';
-    this.puzzleFeedbackText = `Correct! +1 (Score: ${this.rushScore})`;
+    this.puzzleFeedbackText =
+      result.mainEloDelta > 0
+        ? `Correct! +1 (Score: ${this.rushScore}) · Chess Elo +${result.mainEloDelta}`
+        : `Correct! +1 (Score: ${this.rushScore})`;
     this.emitState();
 
     this.puzzleTimer = window.setTimeout(() => {

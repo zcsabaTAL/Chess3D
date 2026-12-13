@@ -68,17 +68,26 @@ import {
   MIN_PUZZLE_RATING,
   PUZZLES_BY_ID,
   PUZZLES_CATALOG,
+  PUZZLE_MAIN_ELO_CAP,
   PUZZLE_RUSH_MAX_LIVES,
   PUZZLE_THEME_LABELS,
   PUZZLE_TIER_LABELS,
   STARTING_PUZZLE_RATING,
   buildPuzzleRushQueue,
+  calculatePuzzleMainEloBonus,
   calculatePuzzleRatingDelta,
   evaluatePuzzleStars,
   getPuzzleById,
+  pickSmartNextLibraryPuzzle,
   summarizePuzzleMastery,
+  type PuzzleProgressEntry,
   type PuzzleTier,
 } from './puzzles.ts';
+import {
+  GAME_PLAYLIST,
+  PUZZLE_PLAYLIST,
+  buildShuffledPlaylistCycle,
+} from '../audio/MusicPlayer.ts';
 import type { AIDifficulty } from './types.ts';
 
 test('initializes 32 pieces with stable IDs across moves and undo', () => {
@@ -1578,9 +1587,9 @@ test('createDefaultProfileStore starts cleanly at 0 Elo and one-time eloOrigin: 
   }
 });
 
-test('OPENINGS_CATALOG contains 24 legal classical openings (12 White, 12 Black) verified move-by-move via ChessGame', () => {
-  assert.equal(OPENINGS_CATALOG.length, 24);
-  assert.equal(Object.keys(OPENINGS_BY_ID).length, 24);
+test('OPENINGS_CATALOG contains 36 legal classical openings (18 White, 18 Black) verified move-by-move via ChessGame', () => {
+  assert.equal(OPENINGS_CATALOG.length, 36);
+  assert.equal(Object.keys(OPENINGS_BY_ID).length, 36);
 
   const sixMoveOpenings = new Set(['fried_liver', 'evans_gambit', 'grunfeld_defense']);
   const seenIds = new Set<string>();
@@ -1653,8 +1662,8 @@ test('OPENINGS_CATALOG contains 24 legal classical openings (12 White, 12 Black)
     assert.equal(replayGame.getFen(), game.getFen());
   }
 
-  assert.equal(whiteCount, 12);
-  assert.equal(blackCount, 12);
+  assert.equal(whiteCount, 18);
+  assert.equal(blackCount, 18);
   assert.equal(getOpeningById('nonexistent_opening'), undefined);
   assert.equal(getOpeningById('__proto__'), undefined);
 });
@@ -1861,13 +1870,13 @@ test('recordOpeningResultInStore preserves highest stars, records bestTimeSec on
   );
 });
 
-test('summarizeOpeningMastery computes exact totalStars, maxStars (72), and masteredCount', () => {
+test('summarizeOpeningMastery computes exact totalStars, maxStars (108), and masteredCount', () => {
   const empty = summarizeOpeningMastery({});
   assert.deepEqual(empty, {
     totalStars: 0,
-    maxStars: 72,
+    maxStars: 108,
     masteredCount: 0,
-    totalOpenings: 24,
+    totalOpenings: 36,
   });
 
   let store = createDefaultProfileStore();
@@ -1904,9 +1913,9 @@ test('summarizeOpeningMastery computes exact totalStars, maxStars (72), and mast
   const summary = summarizeOpeningMastery(getActiveProfile(store).openingProgress);
   assert.deepEqual(summary, {
     totalStars: 3 + 3 + 2 + 1 + 0,
-    maxStars: 72,
+    maxStars: 108,
     masteredCount: 2,
-    totalOpenings: 24,
+    totalOpenings: 36,
   });
 });
 
@@ -1998,7 +2007,7 @@ test('profile backup JSON round-trips openingProgress, stays backward-compatible
 });
 
 // =========================================================================
-// Phase 8 WP1: 48 Engine-Verified Puzzles, Puzzle Rating & P2d Persistence
+// Phase 8 & Phase 12: 80 Engine-Verified Puzzles, Puzzle Rating & Persistence
 // =========================================================================
 
 function computeMaterialBalanceForSide(chess: Chess, side: 'w' | 'b'): number {
@@ -2060,9 +2069,9 @@ function hasForcedMateWithinPlies(chess: Chess, maxPlayerPlies: number): boolean
   return false;
 }
 
-test('PUZZLES_CATALOG contains 48 unique, em-dash-free, exhaustively engine-verified classical chess puzzles', () => {
-  assert.equal(PUZZLES_CATALOG.length, 48);
-  assert.equal(PUZZLES_BY_ID.size, 48);
+test('PUZZLES_CATALOG contains 80 unique, em-dash-free, exhaustively engine-verified classical chess puzzles', () => {
+  assert.equal(PUZZLES_CATALOG.length, 80);
+  assert.equal(PUZZLES_BY_ID.size, 80);
   assert.equal(PUZZLE_RUSH_MAX_LIVES, 3);
   assert.equal(Object.keys(PUZZLE_TIER_LABELS).length, 4);
   assert.equal(Object.keys(PUZZLE_THEME_LABELS).length, 9);
@@ -2088,8 +2097,8 @@ test('PUZZLES_CATALOG contains 48 unique, em-dash-free, exhaustively engine-veri
     assert.equal(getPuzzleById(puzzle.id), puzzle);
     assert.ok(puzzle.themes.length >= 1, `${puzzle.id} must have >= 1 theme`);
     assert.ok(
-      puzzle.rating >= 400 && puzzle.rating <= 1850,
-      `${puzzle.id} rating ${puzzle.rating} out of 400..1850`,
+      puzzle.rating >= 400 && puzzle.rating <= 1920,
+      `${puzzle.id} rating ${puzzle.rating} out of 400..1920`,
     );
     assert.ok(
       puzzle.rating > prevRating,
@@ -2285,16 +2294,16 @@ test('PUZZLES_CATALOG contains 48 unique, em-dash-free, exhaustively engine-veri
   }
 
   assert.deepEqual(tierCounts, {
-    beginner: 12,
-    tactical: 12,
-    club: 12,
-    master: 12,
+    beginner: 20,
+    tactical: 20,
+    club: 20,
+    master: 20,
   });
   assert.deepEqual(tierSideCounts, {
-    beginner: { w: 6, b: 6 },
-    tactical: { w: 6, b: 6 },
-    club: { w: 6, b: 6 },
-    master: { w: 6, b: 6 },
+    beginner: { w: 10, b: 10 },
+    tactical: { w: 10, b: 10 },
+    club: { w: 10, b: 10 },
+    master: { w: 10, b: 10 },
   });
 });
 
@@ -2369,15 +2378,15 @@ test('evaluatePuzzleStars, 0-start calculatePuzzleRatingDelta, summarizePuzzleMa
   // Mastery summary empty
   assert.deepEqual(summarizePuzzleMastery({}), {
     totalStars: 0,
-    maxStars: 144,
+    maxStars: 240,
     solvedCount: 0,
     masteredCount: 0,
-    totalPuzzles: 48,
+    totalPuzzles: 80,
   });
 
   // Rush queue ramps beginner -> tactical -> club -> master and honors excludeIds
   const fullQueue = buildPuzzleRushQueue();
-  assert.equal(fullQueue.length, 48);
+  assert.equal(fullQueue.length, 80);
   const tierRank: Record<PuzzleTier, number> = {
     beginner: 0,
     tactical: 1,
@@ -2393,7 +2402,7 @@ test('evaluatePuzzleStars, 0-start calculatePuzzleRatingDelta, summarizePuzzleMa
 
   const excluded = new Set(['beg_01_back_rank', 'mst_12_queenside_grand_sac']);
   const filteredQueue = buildPuzzleRushQueue(excluded);
-  assert.equal(filteredQueue.length, 46);
+  assert.equal(filteredQueue.length, 78);
   assert.equal(filteredQueue.some((p) => excluded.has(p.id)), false);
 });
 
@@ -2519,10 +2528,10 @@ test('ProfileStore P2d puzzle persistence tracks stars, clean bestTimeSec, ratin
   const mastery = summarizePuzzleMastery(getActiveProfile(store).puzzleProgress);
   assert.deepEqual(mastery, {
     totalStars: 6,
-    maxStars: 144,
+    maxStars: 240,
     solvedCount: 2,
     masteredCount: 2,
-    totalPuzzles: 48,
+    totalPuzzles: 80,
   });
 
   // Full JSON backup export/import round-trip preserves puzzleProgress & puzzleStats
@@ -2601,4 +2610,402 @@ test('ProfileStore P2d puzzle persistence tracks stars, clean bestTimeSec, ratin
     bestRushScore: 9,
     rushRuns: 0,
   });
+});
+
+// =========================================================================
+// Phase 12: Under-1000 Puzzle Main Elo Bonus, Smart Re-queue, Varied Rush & Music
+// =========================================================================
+
+test('calculatePuzzleMainEloBonus awards tier-scaled + 3-star bonuses and strictly caps at 1000', () => {
+  assert.equal(PUZZLE_MAIN_ELO_CAP, 1000);
+
+  // Base tier values (1★ and 2★)
+  assert.equal(calculatePuzzleMainEloBonus(0, 'beginner', 1), 6);
+  assert.equal(calculatePuzzleMainEloBonus(200, 'beginner', 2), 6);
+  assert.equal(calculatePuzzleMainEloBonus(200, 'tactical', 2), 9);
+  assert.equal(calculatePuzzleMainEloBonus(200, 'club', 2), 12);
+  assert.equal(calculatePuzzleMainEloBonus(200, 'master', 2), 15);
+
+  // +2 bonus for 3★ mastery
+  assert.equal(calculatePuzzleMainEloBonus(0, 'beginner', 3), 8);
+  assert.equal(calculatePuzzleMainEloBonus(400, 'tactical', 3), 11);
+  assert.equal(calculatePuzzleMainEloBonus(600, 'club', 3), 14);
+  assert.equal(calculatePuzzleMainEloBonus(800, 'master', 3), 17);
+
+  // Strict cap at 1000
+  assert.equal(calculatePuzzleMainEloBonus(996, 'beginner', 3), 4);
+  assert.equal(calculatePuzzleMainEloBonus(996, 'master', 3), 4);
+  assert.equal(calculatePuzzleMainEloBonus(990, 'club', 3), 10);
+  assert.equal(calculatePuzzleMainEloBonus(999, 'beginner', 1), 1);
+
+  // Returns 0 at or above 1000
+  assert.equal(calculatePuzzleMainEloBonus(1000, 'master', 3), 0);
+  assert.equal(calculatePuzzleMainEloBonus(1250, 'master', 3), 0);
+
+  // Returns 0 for 0 stars or invalid Elo values
+  assert.equal(calculatePuzzleMainEloBonus(500, 'tactical', 0), 0);
+  assert.equal(calculatePuzzleMainEloBonus(Number.NaN, 'club', 3), 0);
+  assert.equal(calculatePuzzleMainEloBonus(Number.POSITIVE_INFINITY, 'club', 3), 0);
+});
+
+test('recordPuzzleSolveInStore and recordPuzzleMissInStore apply under-1000 main Chess Elo safely without mutating W/D/L or deducting on miss', () => {
+  let store = createDefaultProfileStore();
+  const cleanThreeStar = evaluatePuzzleStars({
+    thinkTimeSec: 8,
+    parSeconds: 15,
+    hintsUsed: 0,
+    mistakes: 0,
+  });
+  assert.equal(cleanThreeStar.stars, 3);
+
+  // Awards main Elo under 1000 and updates peakElo, leaving wins/losses/gamesPlayed untouched
+  const firstSolve = recordPuzzleSolveInStore(
+    store,
+    'beg_01_back_rank',
+    cleanThreeStar,
+    {
+      updateRating: true,
+      solvedClean: true,
+      puzzleRating: 420,
+      awardMainElo: true,
+      puzzleTier: 'beginner',
+    },
+  );
+  assert.equal(firstSolve.mainEloDelta, 8);
+  assert.equal(firstSolve.mainEloAfter, 8);
+  store = firstSolve.store;
+  const ledgerAfterFirst = getActiveProfile(store).ledger;
+  assert.equal(ledgerAfterFirst.currentElo, 8);
+  assert.equal(ledgerAfterFirst.peakElo, 8);
+  assert.equal(ledgerAfterFirst.wins, 0);
+  assert.equal(ledgerAfterFirst.draws, 0);
+  assert.equal(ledgerAfterFirst.losses, 0);
+  assert.equal(ledgerAfterFirst.gamesPlayed, 0);
+  assert.equal(ledgerAfterFirst.winStreak, 0);
+  assert.equal(ledgerAfterFirst.recentMatches.length, 0);
+
+  // Anti-farming: replaying an already 3-star clean puzzle awards 0 main Elo (even with awardMainElo: true)
+  const replayThreeStar = recordPuzzleSolveInStore(
+    store,
+    'beg_01_back_rank',
+    cleanThreeStar,
+    {
+      updateRating: false,
+      solvedClean: true,
+      puzzleRating: 420,
+      awardMainElo: true,
+      puzzleTier: 'beginner',
+    },
+  );
+  assert.equal(replayThreeStar.mainEloDelta, 0);
+  assert.equal(replayThreeStar.mainEloAfter, 8);
+  store = replayThreeStar.store;
+
+  // Upgrading a clean 2-star solve to 3-star awards ONLY the +2 mastery delta (no double-dip)
+  const cleanTwoStar = evaluatePuzzleStars({
+    thinkTimeSec: 28,
+    parSeconds: 15,
+    hintsUsed: 0,
+    mistakes: 0,
+  });
+  assert.equal(cleanTwoStar.stars, 2);
+  const firstTwoStar = recordPuzzleSolveInStore(
+    store,
+    'beg_02_queen_kiss',
+    cleanTwoStar,
+    {
+      updateRating: true,
+      solvedClean: true,
+      puzzleRating: 440,
+      awardMainElo: true,
+      puzzleTier: 'beginner',
+    },
+  );
+  assert.equal(firstTwoStar.mainEloDelta, 6);
+  assert.equal(firstTwoStar.mainEloAfter, 14);
+  store = firstTwoStar.store;
+
+  const upgradeToThreeStar = recordPuzzleSolveInStore(
+    store,
+    'beg_02_queen_kiss',
+    cleanThreeStar,
+    {
+      updateRating: false,
+      solvedClean: true,
+      puzzleRating: 440,
+      awardMainElo: true,
+      puzzleTier: 'beginner',
+    },
+  );
+  assert.equal(upgradeToThreeStar.mainEloDelta, 2);
+  assert.equal(upgradeToThreeStar.mainEloAfter, 16);
+  store = upgradeToThreeStar.store;
+
+  // Replaying after 3-star upgrade awards 0 main Elo
+  const secondReplay = recordPuzzleSolveInStore(
+    store,
+    'beg_02_queen_kiss',
+    cleanThreeStar,
+    {
+      updateRating: false,
+      solvedClean: true,
+      puzzleRating: 440,
+      awardMainElo: true,
+      puzzleTier: 'beginner',
+    },
+  );
+  assert.equal(secondReplay.mainEloDelta, 0);
+  assert.equal(secondReplay.mainEloAfter, 16);
+  store = secondReplay.store;
+
+  // Does NOT award when awardMainElo is false
+  const noAwardRes = recordPuzzleSolveInStore(
+    store,
+    'tac_01_royal_knight_fork',
+    cleanThreeStar,
+    {
+      updateRating: true,
+      solvedClean: true,
+      puzzleRating: 820,
+      awardMainElo: false,
+      puzzleTier: 'tactical',
+    },
+  );
+  assert.equal(noAwardRes.mainEloDelta, 0);
+  assert.equal(noAwardRes.mainEloAfter, 16);
+  store = noAwardRes.store;
+  assert.equal(getActiveProfile(store).ledger.currentElo, 16);
+
+  // Does NOT award when solvedClean is false even if awardMainElo is true
+  const dirtyTwoStar = evaluatePuzzleStars({
+    thinkTimeSec: 10,
+    parSeconds: 20,
+    hintsUsed: 1,
+    mistakes: 0,
+  });
+  const dirtyRes = recordPuzzleSolveInStore(
+    store,
+    'clb_01_back_rank_sac',
+    dirtyTwoStar,
+    {
+      updateRating: false,
+      solvedClean: false,
+      puzzleRating: 1150,
+      awardMainElo: true,
+      puzzleTier: 'club',
+    },
+  );
+  assert.equal(dirtyRes.mainEloDelta, 0);
+  assert.equal(dirtyRes.mainEloAfter, 16);
+  store = dirtyRes.store;
+  assert.equal(getActiveProfile(store).ledger.currentElo, 16);
+
+  // Caps strictly at 1000 when starting at 996 (with prior higher peak preserved)
+  store = updateActiveProfileLedger(store, {
+    ...getActiveProfile(store).ledger,
+    currentElo: 996,
+    peakElo: 996,
+    wins: 7,
+    losses: 2,
+    gamesPlayed: 9,
+  });
+  const capRes = recordPuzzleSolveInStore(
+    store,
+    'mst_01_philidor_legacy',
+    cleanThreeStar,
+    {
+      updateRating: true,
+      solvedClean: true,
+      puzzleRating: 1520,
+      awardMainElo: true,
+      puzzleTier: 'master',
+    },
+  );
+  assert.equal(capRes.mainEloDelta, 4);
+  assert.equal(capRes.mainEloAfter, 1000);
+  store = capRes.store;
+  assert.equal(getActiveProfile(store).ledger.currentElo, 1000);
+  assert.equal(getActiveProfile(store).ledger.peakElo, 1000);
+  assert.equal(getActiveProfile(store).ledger.wins, 7);
+  assert.equal(getActiveProfile(store).ledger.losses, 2);
+  assert.equal(getActiveProfile(store).ledger.gamesPlayed, 9);
+
+  // At 1000, puzzle solve awards 0 main Elo
+  const atCapRes = recordPuzzleSolveInStore(
+    store,
+    'beg_01_back_rank',
+    cleanThreeStar,
+    {
+      updateRating: false,
+      solvedClean: true,
+      puzzleRating: 420,
+      awardMainElo: true,
+      puzzleTier: 'beginner',
+    },
+  );
+  assert.equal(atCapRes.mainEloDelta, 0);
+  assert.equal(atCapRes.mainEloAfter, 1000);
+
+  // Puzzle miss NEVER deducts main Chess Elo
+  store = updateActiveProfileLedger(store, {
+    ...getActiveProfile(store).ledger,
+    currentElo: 740,
+    peakElo: 1000,
+  });
+  const missRes = recordPuzzleMissInStore(store, 420);
+  assert.equal(missRes.mainEloDelta, 0);
+  assert.equal(missRes.mainEloAfter, 740);
+  assert.equal(getActiveProfile(missRes.store).ledger.currentElo, 740);
+});
+
+test('pickSmartNextLibraryPuzzle mixes <3-star retries, respects recent IDs, and handles all-solved and all-mastered states', () => {
+  const now = '2026-12-13T16:00:00.000Z';
+  const currentId = PUZZLES_CATALOG[0].id;
+  const improvableA = PUZZLES_CATALOG[1].id;
+  const improvableB = PUZZLES_CATALOG[2].id;
+  const partialProgress: Record<string, PuzzleProgressEntry> = {
+    [currentId]: { stars: 3, bestTimeSec: 9.0, solvedCount: 1, updatedAt: now },
+    [improvableA]: { stars: 2, bestTimeSec: 20.0, solvedCount: 1, updatedAt: now },
+    [improvableB]: { stars: 1, bestTimeSec: null, solvedCount: 1, updatedAt: now },
+  };
+
+  // RNG < 0.40 -> returns an improvable <3★ puzzle excluding 2 distinct prior IDs even if currentId is last in recentIds
+  const improvableC = PUZZLES_CATALOG[4].id;
+  const threeImprovableProgress: Record<string, PuzzleProgressEntry> = {
+    ...partialProgress,
+    [improvableC]: { stars: 2, bestTimeSec: 25.0, solvedCount: 1, updatedAt: now },
+  };
+  const retryPick = pickSmartNextLibraryPuzzle(
+    currentId,
+    threeImprovableProgress,
+    [improvableA, improvableB, currentId],
+    () => 0.1,
+  );
+  assert.equal(retryPick.isRetryForThreeStars, true);
+  assert.equal(retryPick.puzzle.id, improvableC);
+  assert.notEqual(retryPick.puzzle.id, currentId);
+
+  // RNG >= 0.40 -> returns an unsolved puzzle with isRetryForThreeStars: false, avoiding recent IDs
+  const recentUnsolved = PUZZLES_CATALOG[3].id;
+  const unsolvedPick = pickSmartNextLibraryPuzzle(
+    currentId,
+    partialProgress,
+    [recentUnsolved],
+    () => 0.8,
+  );
+  assert.equal(unsolvedPick.isRetryForThreeStars, false);
+  assert.notEqual(unsolvedPick.puzzle.id, currentId);
+  assert.notEqual(unsolvedPick.puzzle.id, recentUnsolved);
+  assert.equal(partialProgress[unsolvedPick.puzzle.id], undefined);
+
+  // All 80 solved, two at <3★ -> always picks a <3★ retry (excluding current & recent)
+  const allSolvedProgress: Record<string, PuzzleProgressEntry> = {};
+  for (const puzzle of PUZZLES_CATALOG) {
+    allSolvedProgress[puzzle.id] = {
+      stars:
+        puzzle.id === improvableA || puzzle.id === improvableB ? 2 : 3,
+      bestTimeSec: 12.0,
+      solvedCount: 1,
+      updatedAt: now,
+    };
+  }
+  const retryOnlyPick = pickSmartNextLibraryPuzzle(
+    currentId,
+    allSolvedProgress,
+    [improvableA],
+    () => 0.8,
+  );
+  assert.equal(retryOnlyPick.isRetryForThreeStars, true);
+  assert.equal(retryOnlyPick.puzzle.id, improvableB);
+
+  // All 80 mastered (3★) -> returns another valid puzzle without crashing
+  const allMasteredProgress: Record<string, PuzzleProgressEntry> = {};
+  for (const puzzle of PUZZLES_CATALOG) {
+    allMasteredProgress[puzzle.id] = {
+      stars: 3,
+      bestTimeSec: 8.0,
+      solvedCount: 2,
+      updatedAt: now,
+    };
+  }
+  const masteredFallback = pickSmartNextLibraryPuzzle(
+    currentId,
+    allMasteredProgress,
+    [PUZZLES_CATALOG[1].id, PUZZLES_CATALOG[2].id],
+    () => 0.5,
+  );
+  assert.equal(masteredFallback.isRetryForThreeStars, false);
+  assert.notEqual(masteredFallback.puzzle.id, currentId);
+  assert.notEqual(masteredFallback.puzzle.id, PUZZLES_CATALOG[1].id);
+  assert.notEqual(masteredFallback.puzzle.id, PUZZLES_CATALOG[2].id);
+});
+
+test('buildPuzzleRushQueue varies leading puzzles via avoidLeadingIds while keeping ascending tiers and ReadonlySet compatibility', () => {
+  const tierRank: Record<PuzzleTier, number> = {
+    beginner: 0,
+    tactical: 1,
+    club: 2,
+    master: 3,
+  };
+
+  const run1 = buildPuzzleRushQueue();
+  assert.equal(run1.length, 80);
+  const run1LeadIds = new Set(run1.slice(0, 3).map((p) => p.id));
+
+  for (let trial = 0; trial < 10; trial++) {
+    const run2 = buildPuzzleRushQueue({ avoidLeadingIds: run1LeadIds });
+    assert.equal(run2.length, 80);
+    for (let i = 1; i < run2.length; i++) {
+      assert.ok(tierRank[run2[i].tier] >= tierRank[run2[i - 1].tier]);
+    }
+    for (let slot = 0; slot < 3; slot++) {
+      assert.equal(
+        run1LeadIds.has(run2[slot].id),
+        false,
+        `Trial ${trial}: leading slot ${slot} repeated ${run2[slot].id}`,
+      );
+    }
+  }
+
+  // Backwards compatibility with ReadonlySet<string>
+  const excluded = new Set([PUZZLES_CATALOG[0].id, PUZZLES_CATALOG[79].id]);
+  const legacyFiltered = buildPuzzleRushQueue(excluded);
+  assert.equal(legacyFiltered.length, 78);
+  assert.equal(legacyFiltered.some((p) => excluded.has(p.id)), false);
+});
+
+test('MusicPlayer exports 8-track GAME_PLAYLIST, 3-track PUZZLE_PLAYLIST, and non-repeating buildShuffledPlaylistCycle', () => {
+  assert.equal(GAME_PLAYLIST.length, 8);
+  assert.equal(PUZZLE_PLAYLIST.length, 3);
+
+  const gameIds = new Set(GAME_PLAYLIST.map((t) => t.id));
+  const puzzleIds = new Set(PUZZLE_PLAYLIST.map((t) => t.id));
+  assert.equal(gameIds.size, 8);
+  assert.equal(puzzleIds.size, 3);
+
+  for (const track of [...GAME_PLAYLIST, ...PUZZLE_PLAYLIST]) {
+    assert.ok(track.title.trim().length > 0);
+    assert.ok(track.path.endsWith('.mp3'));
+  }
+
+  // Verify permutation completeness & avoidFirstId guarantee across deterministic RNG extremes
+  const rngCases = [() => 0, () => 0.5, () => 0.9999];
+  for (const playlist of [GAME_PLAYLIST, PUZZLE_PLAYLIST]) {
+    for (const avoidTrack of playlist) {
+      for (const rng of rngCases) {
+        const cycle = buildShuffledPlaylistCycle(playlist, avoidTrack.id, rng);
+        assert.equal(cycle.length, playlist.length);
+        assert.notEqual(
+          cycle[0].id,
+          avoidTrack.id,
+          `Cycle unexpectedly started with avoided track ${avoidTrack.id}`,
+        );
+        const cycleIds = new Set(cycle.map((t) => t.id));
+        assert.equal(cycleIds.size, playlist.length);
+        for (const t of playlist) {
+          assert.equal(cycleIds.has(t.id), true);
+        }
+      }
+    }
+  }
 });

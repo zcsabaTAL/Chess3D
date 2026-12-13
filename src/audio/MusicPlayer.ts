@@ -1,6 +1,6 @@
-import { resolveAssetUrl } from '../utils/assetUrl';
+import { resolveAssetUrl } from '../utils/assetUrl.ts';
 
-export type MusicMode = 'menu' | 'game';
+export type MusicMode = 'menu' | 'game' | 'puzzle';
 
 export interface MusicTrack {
   readonly id: string;
@@ -53,6 +53,34 @@ export const GAME_PLAYLIST: readonly MusicTrack[] = [
     title: 'Gang',
     path: 'assets/audio/game_06_gang.mp3',
   },
+  {
+    id: 'labirintus',
+    title: 'Labirintus',
+    path: 'assets/audio/game_07_labirintus.mp3',
+  },
+  {
+    id: 'dark_ambient',
+    title: 'Dark Ambient',
+    path: 'assets/audio/game_08_dark_ambient.mp3',
+  },
+];
+
+export const PUZZLE_PLAYLIST: readonly MusicTrack[] = [
+  {
+    id: 'pal',
+    title: 'Pal',
+    path: 'assets/audio/puzzle_01_pal.mp3',
+  },
+  {
+    id: 'esc',
+    title: 'Esc',
+    path: 'assets/audio/puzzle_02_esc.mp3',
+  },
+  {
+    id: 'fam',
+    title: 'FAM',
+    path: 'assets/audio/puzzle_03_fam.mp3',
+  },
 ];
 
 const DEFAULT_VOLUME = 0.36;
@@ -81,6 +109,35 @@ function nowMs(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }
 
+function randomIndex(maxExclusive: number, rng: () => number): number {
+  const raw = rng();
+  if (!Number.isFinite(raw)) return 0;
+  return Math.min(maxExclusive - 1, Math.max(0, Math.floor(raw * maxExclusive)));
+}
+
+export function buildShuffledPlaylistCycle(
+  playlist: readonly MusicTrack[],
+  avoidFirstId: string | null,
+  rng: () => number = Math.random,
+): MusicTrack[] {
+  const cycle = [...playlist];
+  for (let i = cycle.length - 1; i > 0; i--) {
+    const j = randomIndex(i + 1, rng);
+    const tmp = cycle[i];
+    cycle[i] = cycle[j];
+    cycle[j] = tmp;
+  }
+
+  if (avoidFirstId && cycle.length > 1 && cycle[0].id === avoidFirstId) {
+    const swapIdx = 1 + randomIndex(cycle.length - 1, rng);
+    const tmp = cycle[0];
+    cycle[0] = cycle[swapIdx];
+    cycle[swapIdx] = tmp;
+  }
+
+  return cycle;
+}
+
 export class MusicPlayer {
   private readonly onTrackChange?: (info: MusicState) => void;
   private decks: [HTMLAudioElement, HTMLAudioElement] | null = null;
@@ -98,9 +155,12 @@ export class MusicPlayer {
   private disposed = false;
 
   private currentTrack: MusicTrack = MENU_TRACK;
-  private playlistQueue: MusicTrack[] = [];
-  private playlistCursor = 0;
+  private gameQueue: MusicTrack[] = [];
+  private gameCursor = 0;
   private lastPlayedGameTrackId: string | null = null;
+  private puzzleQueue: MusicTrack[] = [];
+  private puzzleCursor = 0;
+  private lastPlayedPuzzleTrackId: string | null = null;
 
   private fadeTimer: ReturnType<typeof setInterval> | null = null;
   private activeFade: ActiveFade | null = null;
@@ -138,7 +198,8 @@ export class MusicPlayer {
     }
 
     this.mode = mode;
-    const nextTrack = mode === 'menu' ? MENU_TRACK : this.popNextGameTrack();
+    const nextTrack =
+      mode === 'menu' ? MENU_TRACK : this.popNextPlaylistTrack(mode);
     this.currentTrack = nextTrack;
 
     if (this.unlocked && this.musicEnabled && !this.globalMuted) {
@@ -204,9 +265,9 @@ export class MusicPlayer {
   }
 
   public nextTrack(): void {
-    if (this.disposed || this.mode !== 'game') return;
+    if (this.disposed || this.mode === 'menu') return;
 
-    const next = this.popNextGameTrack();
+    const next = this.popNextPlaylistTrack(this.mode);
     this.currentTrack = next;
 
     if (this.unlocked && this.musicEnabled && !this.globalMuted) {
@@ -283,7 +344,7 @@ export class MusicPlayer {
   private handleDeckEnded(deckIndex: 0 | 1): void {
     if (this.disposed) return;
     if (deckIndex !== this.activeDeckIndex) return;
-    if (this.mode !== 'game') return;
+    if (this.mode === 'menu') return;
 
     this.isPlaying = false;
     if (!this.musicEnabled || this.globalMuted || !this.unlocked) {
@@ -291,7 +352,7 @@ export class MusicPlayer {
       return;
     }
 
-    const next = this.popNextGameTrack();
+    const next = this.popNextPlaylistTrack(this.mode);
     this.currentTrack = next;
     this.crossfadeToTrack(next, false, CROSSFADE_DURATION_MS);
     this.emitChange();
@@ -301,33 +362,37 @@ export class MusicPlayer {
     return this.musicEnabled && !this.globalMuted ? this.volume : 0;
   }
 
-  private buildShuffledCycle(avoidFirstId: string | null): MusicTrack[] {
-    const cycle = [...GAME_PLAYLIST];
-    for (let i = cycle.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      const tmp = cycle[i];
-      cycle[i] = cycle[j];
-      cycle[j] = tmp;
-    }
-
-    if (avoidFirstId && cycle.length > 1 && cycle[0].id === avoidFirstId) {
-      const swapIdx = 1 + Math.floor(Math.random() * (cycle.length - 1));
-      const tmp = cycle[0];
-      cycle[0] = cycle[swapIdx];
-      cycle[swapIdx] = tmp;
-    }
-
-    return cycle;
+  private popNextPlaylistTrack(mode: 'game' | 'puzzle'): MusicTrack {
+    return mode === 'puzzle'
+      ? this.popNextPuzzleTrack()
+      : this.popNextGameTrack();
   }
 
   private popNextGameTrack(): MusicTrack {
-    if (this.playlistCursor >= this.playlistQueue.length) {
-      this.playlistQueue = this.buildShuffledCycle(this.lastPlayedGameTrackId);
-      this.playlistCursor = 0;
+    if (this.gameCursor >= this.gameQueue.length) {
+      this.gameQueue = buildShuffledPlaylistCycle(
+        GAME_PLAYLIST,
+        this.lastPlayedGameTrackId,
+      );
+      this.gameCursor = 0;
     }
-    const track = this.playlistQueue[this.playlistCursor];
-    this.playlistCursor += 1;
+    const track = this.gameQueue[this.gameCursor];
+    this.gameCursor += 1;
     this.lastPlayedGameTrackId = track.id;
+    return track;
+  }
+
+  private popNextPuzzleTrack(): MusicTrack {
+    if (this.puzzleCursor >= this.puzzleQueue.length) {
+      this.puzzleQueue = buildShuffledPlaylistCycle(
+        PUZZLE_PLAYLIST,
+        this.lastPlayedPuzzleTrackId,
+      );
+      this.puzzleCursor = 0;
+    }
+    const track = this.puzzleQueue[this.puzzleCursor];
+    this.puzzleCursor += 1;
+    this.lastPlayedPuzzleTrackId = track.id;
     return track;
   }
 
@@ -442,15 +507,7 @@ export class MusicPlayer {
         })
         .catch(() => {
           if (this.disposed || seq !== this.playSeq) return;
-          this.playPending = false;
-          this.isPlaying = false;
-          this.clearFadeTimer();
-          try {
-            deck.pause();
-            deck.volume = 0;
-          } catch {
-            // Ignore
-          }
+          this.stopDecksImmediately();
           this.emitChange();
         });
     } else if (!this.disposed && seq === this.playSeq) {

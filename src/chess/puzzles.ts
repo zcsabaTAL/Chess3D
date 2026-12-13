@@ -1,6 +1,7 @@
 import type { ChessColor, PromotionPiece, SquareName } from './types.ts';
 
 export type PuzzleTier = 'beginner' | 'tactical' | 'club' | 'master';
+export type PuzzleDifficultyTier = PuzzleTier;
 
 export type PuzzleTheme =
   | 'mate_in_1'
@@ -20,6 +21,7 @@ export type PuzzleStarCount = 0 | 1 | 2 | 3;
 export const STARTING_PUZZLE_RATING = 0;
 export const MIN_PUZZLE_RATING = 0;
 export const PUZZLE_RUSH_MAX_LIVES = 3;
+export const PUZZLE_MAIN_ELO_CAP = 1000;
 
 export interface PuzzleMoveStep {
   san: string;
@@ -126,8 +128,30 @@ const TIER_ORDER: readonly PuzzleTier[] = [
 
 export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
   // =========================================================================
-  // 12 Beginner Puzzles (Mate in 1, rating 420..680, 6 White + 6 Black)
+  // 20 Beginner Puzzles (Mate in 1, rating 410..680, 10 White + 10 Black)
   // =========================================================================
+  {
+    id: 'beg_13_back_rank_queen',
+    title: 'Back-Rank Queen Mate',
+    tier: 'beginner',
+    rating: 410,
+    themes: ['mate_in_1'],
+    side: 'w',
+    fen: '6k1/5ppp/8/8/8/p7/5PPP/3Q2K1 b - - 0 1',
+    setupMove: { san: 'a2', from: 'a3', to: 'a2' },
+    solution: [
+      {
+        san: 'Qd8#',
+        from: 'd1',
+        to: 'd8',
+        note: 'Sweep onto the eighth rank while Black\'s pawns block the king.',
+      },
+    ],
+    explanation:
+      'Black pushed the a-pawn and left the back rank undefended. Qd8# delivers an instant checkmate.',
+    parSeconds: 15,
+    acceptAnyImmediateMate: true,
+  },
   {
     id: 'beg_01_back_rank',
     title: 'Back-Rank Rook Mate',
@@ -173,6 +197,28 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     acceptAnyImmediateMate: true,
   },
   {
+    id: 'beg_14_black_arabian_mate',
+    title: 'Reversed Arabian Mate',
+    tier: 'beginner',
+    rating: 452,
+    themes: ['mate_in_1'],
+    side: 'b',
+    fen: '6k1/6pp/8/8/8/P4n2/r7/7K w - - 0 1',
+    setupMove: { san: 'a4', from: 'a3', to: 'a4' },
+    solution: [
+      {
+        san: 'Rh2#',
+        from: 'a2',
+        to: 'h2',
+        note: 'Slide the rook to h2 where the f3 knight both defends it and covers g1.',
+      },
+    ],
+    explanation:
+      'Rook and knight combine for a classic Arabian Mate. The knight on f3 guards h2 and seals the g1 escape.',
+    parSeconds: 15,
+    acceptAnyImmediateMate: true,
+  },
+  {
     id: 'beg_03_scholars_battery',
     title: 'Queen and Bishop Battery',
     tier: 'beginner',
@@ -191,6 +237,28 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     ],
     explanation:
       'Black overlooked the battery aimed at f7. Qxf7# completes the classic diagonal checkmate.',
+    parSeconds: 15,
+    acceptAnyImmediateMate: true,
+  },
+  {
+    id: 'beg_15_bishop_rook_battery',
+    title: 'Bishop-Rook Opera Mate',
+    tier: 'beginner',
+    rating: 478,
+    themes: ['mate_in_1'],
+    side: 'w',
+    fen: '4kr2/5ppp/p7/6B1/8/8/5PPP/3R2K1 b - - 0 1',
+    setupMove: { san: 'a5', from: 'a6', to: 'a5' },
+    solution: [
+      {
+        san: 'Rd8#',
+        from: 'd1',
+        to: 'd8',
+        note: 'Deliver checkmate on d8 with full diagonal backing from the g5 bishop.',
+      },
+    ],
+    explanation:
+      'The bishop on g5 defends d8 and controls e7, while Black\'s own rook on f8 seals the king\'s last flight square.',
     parSeconds: 15,
     acceptAnyImmediateMate: true,
   },
@@ -217,6 +285,28 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     acceptAnyImmediateMate: true,
   },
   {
+    id: 'beg_16_black_smothered_mate',
+    title: 'First-Rank Smothered Mate',
+    tier: 'beginner',
+    rating: 502,
+    themes: ['mate_in_1'],
+    side: 'b',
+    fen: '6k1/6pp/8/8/4n3/P7/6PP/6RK w - - 0 1',
+    setupMove: { san: 'a4', from: 'a3', to: 'a4' },
+    solution: [
+      {
+        san: 'Nf2#',
+        from: 'e4',
+        to: 'f2',
+        note: 'Hop to f2 to checkmate the trapped white king in the corner.',
+      },
+    ],
+    explanation:
+      'White\'s rook and pawns completely entomb the h1 king, allowing Nf2# to deliver a pure smothered checkmate.',
+    parSeconds: 15,
+    acceptAnyImmediateMate: true,
+  },
+  {
     id: 'beg_05_arabian_corner',
     title: 'Arabian Corner Mate',
     tier: 'beginner',
@@ -235,6 +325,28 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     ],
     explanation:
       'A rook and knight cooperate seamlessly in the Arabian Mate. The knight on f6 defends h7 and seals g8.',
+    parSeconds: 15,
+    acceptAnyImmediateMate: true,
+  },
+  {
+    id: 'beg_17_discovered_rook_mate',
+    title: 'Discovered G-File Mate',
+    tier: 'beginner',
+    rating: 528,
+    themes: ['mate_in_1', 'discovered_attack'],
+    side: 'w',
+    fen: '5rk1/5p1p/p7/6B1/8/8/5P1P/6RK b - - 0 1',
+    setupMove: { san: 'a5', from: 'a6', to: 'a5' },
+    solution: [
+      {
+        san: 'Bf6#',
+        from: 'g5',
+        to: 'f6',
+        note: 'Step off the g-file to unleash the g1 rook while sealing the h8 corner.',
+      },
+    ],
+    explanation:
+      'Moving the bishop to f6 uncovers a lethal check from Rg1 and takes away the h8 escape square at the same time.',
     parSeconds: 15,
     acceptAnyImmediateMate: true,
   },
@@ -279,6 +391,29 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     ],
     explanation:
       'Black is completely surrounded by its own rook and pawns, making Nf7# an unstoppable smothered checkmate.',
+    parSeconds: 15,
+    acceptAnyImmediateMate: true,
+  },
+  {
+    id: 'beg_18_black_promotion_mate',
+    title: 'First-Rank Promotion Mate',
+    tier: 'beginner',
+    rating: 580,
+    themes: ['mate_in_1', 'promotion'],
+    side: 'b',
+    fen: '6k1/5ppp/8/8/8/P7/4p1PP/7K w - - 0 1',
+    setupMove: { san: 'a4', from: 'a3', to: 'a4' },
+    solution: [
+      {
+        san: 'e1=Q#',
+        from: 'e2',
+        to: 'e1',
+        promotion: 'q',
+        note: 'Crown the e-pawn into a queen on the first rank for immediate checkmate.',
+      },
+    ],
+    explanation:
+      'White\'s pawns trap the king on h1, so promoting the e2 pawn to a queen on e1 ends the game on the spot.',
     parSeconds: 15,
     acceptAnyImmediateMate: true,
   },
@@ -328,6 +463,28 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     acceptAnyImmediateMate: true,
   },
   {
+    id: 'beg_19_knight_rook_mate',
+    title: 'Anastasia Edge Mate',
+    tier: 'beginner',
+    rating: 628,
+    themes: ['mate_in_1'],
+    side: 'w',
+    fen: '8/4N1pk/p7/8/8/3R4/5PPP/6K1 b - - 0 1',
+    setupMove: { san: 'a5', from: 'a6', to: 'a5' },
+    solution: [
+      {
+        san: 'Rh3#',
+        from: 'd3',
+        to: 'h3',
+        note: 'Swing the rook to the h-file while the e7 knight seals both g8 and g6.',
+      },
+    ],
+    explanation:
+      'The knight on e7 controls g8 and g6 while Black\'s own pawn blocks g7, turning Rh3# into a textbook Anastasia\'s Mate.',
+    parSeconds: 15,
+    acceptAnyImmediateMate: true,
+  },
+  {
     id: 'beg_10_dark_square_battery',
     title: 'Dark-Square Checkmate',
     tier: 'beginner',
@@ -372,6 +529,28 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     acceptAnyImmediateMate: true,
   },
   {
+    id: 'beg_20_black_queen_battery',
+    title: 'Queen and Rook H-File Mate',
+    tier: 'beginner',
+    rating: 670,
+    themes: ['mate_in_1'],
+    side: 'b',
+    fen: '6k1/5ppp/7r/4q3/8/P7/5PP1/5RK1 w - - 0 1',
+    setupMove: { san: 'a4', from: 'a3', to: 'a4' },
+    solution: [
+      {
+        san: 'Qh2#',
+        from: 'e5',
+        to: 'h2',
+        note: 'Invade h2 with the queen backed up by the rook on the open h-file.',
+      },
+    ],
+    explanation:
+      'Supported by the h6 rook, the black queen lands on h2 to deliver checkmate while f1, f2, and g2 seal the king in.',
+    parSeconds: 15,
+    acceptAnyImmediateMate: true,
+  },
+  {
     id: 'beg_12_fools_mate',
     title: 'Weakened Diagonal Mate',
     tier: 'beginner',
@@ -395,8 +574,74 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
   },
 
   // =========================================================================
-  // 12 Tactical Puzzles (Material Wins, rating 760..1080, 6 White + 6 Black)
+  // 20 Tactical Puzzles (Material Wins, rating 720..1080, 10 White + 10 Black)
   // =========================================================================
+  {
+    id: 'tac_13_queen_double_attack',
+    title: 'Queen Check Rook Fork',
+    tier: 'tactical',
+    rating: 720,
+    themes: ['fork'],
+    side: 'w',
+    fen: '6k1/5pp1/7p/r7/8/3Q4/5PPP/6K1 b - - 0 1',
+    setupMove: { san: 'h5', from: 'h6', to: 'h5' },
+    solution: [
+      {
+        san: 'Qd8+',
+        from: 'd3',
+        to: 'd8',
+        note: 'Check the black king on the eighth rank while attacking the loose rook on a5.',
+      },
+      {
+        san: 'Kh7',
+        from: 'g8',
+        to: 'h7',
+        note: 'Black is forced to step out of check.',
+      },
+      {
+        san: 'Qxa5',
+        from: 'd8',
+        to: 'a5',
+        note: 'Collect the undefended black rook on the long diagonal.',
+      },
+    ],
+    explanation:
+      'Qd8+ delivers a forcing double attack against the king on g8 and the unprotected rook on a5, winning a clean rook.',
+    parSeconds: 22,
+  },
+  {
+    id: 'tac_14_black_queen_fork',
+    title: 'Diagonal Queen Double Attack',
+    tier: 'tactical',
+    rating: 740,
+    themes: ['fork'],
+    side: 'b',
+    fen: '6k1/5ppp/8/3q4/R7/7P/5PP1/6K1 w - - 0 1',
+    setupMove: { san: 'h4', from: 'h3', to: 'h4' },
+    solution: [
+      {
+        san: 'Qd1+',
+        from: 'd5',
+        to: 'd1',
+        note: 'Drop the queen onto the first rank with check, forking the king and the a4 rook.',
+      },
+      {
+        san: 'Kh2',
+        from: 'g1',
+        to: 'h2',
+        note: 'White has only one legal escape square.',
+      },
+      {
+        san: 'Qxa4',
+        from: 'd1',
+        to: 'a4',
+        note: 'Capture the undefended white rook cleanly.',
+      },
+    ],
+    explanation:
+      'Qd1+ attacks both the king along the first rank and the loose rook along the d1-a4 diagonal, winning a full rook.',
+    parSeconds: 22,
+  },
   {
     id: 'tac_01_royal_knight_fork',
     title: 'Royal Knight Fork',
@@ -428,6 +673,39 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     ],
     explanation:
       'The knight leap to e7 attacks both the king and queen at once, winning the black queen without compensation.',
+    parSeconds: 22,
+  },
+  {
+    id: 'tac_15_diagonal_pin_win',
+    title: 'Absolute Diagonal Pin',
+    tier: 'tactical',
+    rating: 775,
+    themes: ['pin_skewer'],
+    side: 'w',
+    fen: '7k/5p1p/p7/4q3/8/2P1B2P/5PP1/6K1 b - - 0 1',
+    setupMove: { san: 'a5', from: 'a6', to: 'a5' },
+    solution: [
+      {
+        san: 'Bd4',
+        from: 'e3',
+        to: 'd4',
+        note: 'Pin the black queen directly to its king along the a1-h8 diagonal.',
+      },
+      {
+        san: 'Qxd4',
+        from: 'e5',
+        to: 'd4',
+        note: 'Black trades the pinned queen for the bishop.',
+      },
+      {
+        san: 'cxd4',
+        from: 'c3',
+        to: 'd4',
+        note: 'Recapture with the c-pawn to emerge a queen for a bishop ahead.',
+      },
+    ],
+    explanation:
+      'With the g7 pawn absent, Bd4 pins Black\'s queen to the h8 king with solid c3 support, winning queen for bishop.',
     parSeconds: 22,
   },
   {
@@ -497,6 +775,39 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     parSeconds: 22,
   },
   {
+    id: 'tac_16_black_rook_skewer',
+    title: 'First-Rank Queen Skewer',
+    tier: 'tactical',
+    rating: 835,
+    themes: ['pin_skewer'],
+    side: 'b',
+    fen: 'r7/5pkp/6p1/8/8/1P6/5PPP/3K2Q1 w - - 0 1',
+    setupMove: { san: 'b4', from: 'b3', to: 'b4' },
+    solution: [
+      {
+        san: 'Ra1+',
+        from: 'a8',
+        to: 'a1',
+        note: 'Check the white king along the first rank to skewer the queen on g1.',
+      },
+      {
+        san: 'Ke2',
+        from: 'd1',
+        to: 'e2',
+        note: 'White must move the king off the first rank.',
+      },
+      {
+        san: 'Rxg1',
+        from: 'a1',
+        to: 'g1',
+        note: 'Capture the undefended white queen cleanly.',
+      },
+    ],
+    explanation:
+      'White left its king and queen aligned on the first rank. Ra1+ forces the king away and wins the queen for free.',
+    parSeconds: 22,
+  },
+  {
     id: 'tac_04_file_pin_queen',
     title: 'Absolute File Pin',
     tier: 'tactical',
@@ -560,6 +871,39 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     ],
     explanation:
       'With the king and rook lined up on the back rank, Ra8+ forces the king away and wins the h8 rook.',
+    parSeconds: 22,
+  },
+  {
+    id: 'tac_17_trapped_queen',
+    title: 'Trapped Queen on the Rim',
+    tier: 'tactical',
+    rating: 895,
+    themes: ['deflection'],
+    side: 'w',
+    fen: '6k1/1p3ppp/p7/qn6/8/P1P5/1P3PPP/R2B2K1 b - - 0 1',
+    setupMove: { san: 'b6', from: 'b7', to: 'b6' },
+    solution: [
+      {
+        san: 'b4',
+        from: 'b2',
+        to: 'b4',
+        note: 'Advance the b-pawn to attack the black queen with every flight square sealed.',
+      },
+      {
+        san: 'Qxb4',
+        from: 'a5',
+        to: 'b4',
+        note: 'Black can only surrender the trapped queen for a pawn.',
+      },
+      {
+        san: 'axb4',
+        from: 'a3',
+        to: 'b4',
+        note: 'Recapture with the a-pawn to net a decisive queen-for-pawn advantage.',
+      },
+    ],
+    explanation:
+      'Black\'s own pawns and b5 knight block every retreat. Pushing b4 traps the queen completely with no safe square.',
     parSeconds: 22,
   },
   {
@@ -629,6 +973,27 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     parSeconds: 22,
   },
   {
+    id: 'tac_18_black_discovered_attack',
+    title: 'Discovered Check Rook Grab',
+    tier: 'tactical',
+    rating: 955,
+    themes: ['discovered_attack'],
+    side: 'b',
+    fen: '6k1/5ppp/1b6/8/3n4/P7/2R3PP/6K1 w - - 0 1',
+    setupMove: { san: 'a4', from: 'a3', to: 'a4' },
+    solution: [
+      {
+        san: 'Nxc2+',
+        from: 'd4',
+        to: 'c2',
+        note: 'Capture the white rook while unleashing a discovered check from the b6 bishop.',
+      },
+    ],
+    explanation:
+      'Stepping the knight off d4 uncovers a diagonal check from Bb6, letting Black take the c2 rook with tempo.',
+    parSeconds: 22,
+  },
+  {
     id: 'tac_08_deflect_queen_defender',
     title: 'Deflecting the Sole Defender',
     tier: 'tactical',
@@ -680,6 +1045,40 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     ],
     explanation:
       'Moving the knight off d5 reveals a bishop check on the a2-g8 diagonal, letting White capture the c7 rook for free.',
+    parSeconds: 22,
+  },
+  {
+    id: 'tac_19_promotion_breakthrough',
+    title: 'Pinned Rook Promotion',
+    tier: 'tactical',
+    rating: 1015,
+    themes: ['promotion', 'pin_skewer'],
+    side: 'w',
+    fen: '4r1k1/4Ppp1/p6p/8/8/8/5PPP/3R2K1 b - - 0 1',
+    setupMove: { san: 'a5', from: 'a6', to: 'a5' },
+    solution: [
+      {
+        san: 'Rd8',
+        from: 'd1',
+        to: 'd8',
+        note: 'Pin the e8 rook to the king and threaten to capture it on the eighth rank.',
+      },
+      {
+        san: 'Rxd8',
+        from: 'e8',
+        to: 'd8',
+        note: 'Black trades rooks on d8 to avoid losing the rook outright.',
+      },
+      {
+        san: 'exd8=Q+',
+        from: 'e7',
+        to: 'd8',
+        promotion: 'q',
+        note: 'Recapture and promote to a queen with check for a winning material surge.',
+      },
+    ],
+    explanation:
+      'Rd8 pins the black rook to its king. Trading on d8 allows the e7 pawn to capture and crown a queen with check.',
     parSeconds: 22,
   },
   {
@@ -750,6 +1149,39 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     parSeconds: 22,
   },
   {
+    id: 'tac_20_black_decoy_deflection',
+    title: 'Back-Rank Queen Decoy',
+    tier: 'tactical',
+    rating: 1068,
+    themes: ['deflection', 'sacrifice'],
+    side: 'b',
+    fen: '4r1k1/5ppp/8/8/8/P7/2q2QPP/6K1 w - - 0 1',
+    setupMove: { san: 'a4', from: 'a3', to: 'a4' },
+    solution: [
+      {
+        san: 'Re1+',
+        from: 'e8',
+        to: 'e1',
+        note: 'Invade the first rank with check, forcing White\'s queen to step in front of the king.',
+      },
+      {
+        san: 'Qf1',
+        from: 'f2',
+        to: 'f1',
+        note: 'White\'s only legal reply is blocking the check with the queen.',
+      },
+      {
+        san: 'Rxf1+',
+        from: 'e1',
+        to: 'f1',
+        note: 'Capture the white queen with check to win queen for rook.',
+      },
+    ],
+    explanation:
+      'Because White\'s king has no flight square, Re1+ forces Qf1 and lets Black win the queen for a rook.',
+    parSeconds: 22,
+  },
+  {
     id: 'tac_12_bishop_sac_discovery',
     title: 'Discovered Attack Sacrifice',
     tier: 'tactical',
@@ -784,8 +1216,42 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
   },
 
   // =========================================================================
-  // 12 Club Puzzles (Forced Mate in 2, rating 1150..1440, 6 White + 6 Black)
+  // 20 Club Puzzles (Forced Mate in 2, rating 1120..1475, 10 White + 10 Black)
   // =========================================================================
+  {
+    id: 'clb_13_arabian_sac_white',
+    title: 'Arabian Knight Drive',
+    tier: 'club',
+    rating: 1120,
+    themes: ['mate_in_2'],
+    side: 'w',
+    fen: '5bk1/R7/p5p1/8/4N3/8/5PPP/6K1 b - - 0 1',
+    setupMove: { san: 'a5', from: 'a6', to: 'a5' },
+    solution: [
+      {
+        san: 'Nf6+',
+        from: 'e4',
+        to: 'f6',
+        note: 'Drive the black king into the h8 corner while sealing g8.',
+      },
+      {
+        san: 'Kh8',
+        from: 'g8',
+        to: 'h8',
+        note: 'The rook on a7 cuts off the seventh rank, forcing Kh8.',
+      },
+      {
+        san: 'Rh7#',
+        from: 'a7',
+        to: 'h7',
+        note: 'Swing the rook to h7 for a textbook Arabian checkmate.',
+      },
+    ],
+    explanation:
+      'Nf6+ forces the black king into the corner because Ra7 covers g7 and h7, setting up an unstoppable Rh7#.',
+    parSeconds: 30,
+    acceptAnyImmediateMate: true,
+  },
   {
     id: 'clb_01_back_rank_sac',
     title: 'Double-Rook Back-Rank Mate',
@@ -817,6 +1283,40 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     ],
     explanation:
       'Doubled rooks overpower a single back-rank defender. Re8+ forces Rxe8, and Rxe8# finishes the game.',
+    parSeconds: 30,
+    acceptAnyImmediateMate: true,
+  },
+  {
+    id: 'clb_14_black_battery_sac',
+    title: 'Pinned Rook Queen Sacrifice',
+    tier: 'club',
+    rating: 1162,
+    themes: ['mate_in_2', 'sacrifice', 'pin_skewer'],
+    side: 'b',
+    fen: '6k1/1b3ppp/8/8/6q1/P7/4rPPP/6RK w - - 0 1',
+    setupMove: { san: 'a4', from: 'a3', to: 'a4' },
+    solution: [
+      {
+        san: 'Qxg2+',
+        from: 'g4',
+        to: 'g2',
+        note: 'Sacrifice the queen on g2 to drag the white rook into an absolute diagonal pin.',
+      },
+      {
+        san: 'Rxg2',
+        from: 'g1',
+        to: 'g2',
+        note: 'White must capture with the rook because the b7 bishop guards g2.',
+      },
+      {
+        san: 'Re1#',
+        from: 'e2',
+        to: 'e1',
+        note: 'Deliver checkmate along the first rank while the pinned g2 rook cannot intervene.',
+      },
+    ],
+    explanation:
+      'Qxg2+ lures the g1 rook onto the long diagonal where Bb7 pins it to the h1 king, making Re1# checkmate.',
     parSeconds: 30,
     acceptAnyImmediateMate: true,
   },
@@ -889,6 +1389,40 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     acceptAnyImmediateMate: true,
   },
   {
+    id: 'clb_15_discovered_double_check',
+    title: 'Double-Check H-File Mate',
+    tier: 'club',
+    rating: 1212,
+    themes: ['mate_in_2', 'discovered_attack'],
+    side: 'w',
+    fen: '7k/4ppp1/p6N/8/2B5/8/5PP1/6KR b - - 0 1',
+    setupMove: { san: 'a5', from: 'a6', to: 'a5' },
+    solution: [
+      {
+        san: 'Nxf7+',
+        from: 'h6',
+        to: 'f7',
+        note: 'Deliver a double check with the knight and h1 rook, forcing the king to g8.',
+      },
+      {
+        san: 'Kg8',
+        from: 'h8',
+        to: 'g8',
+        note: 'Black has only one legal move against double check.',
+      },
+      {
+        san: 'Rh8#',
+        from: 'h1',
+        to: 'h8',
+        note: 'Drop the rook onto h8 while the c4 bishop defends the f7 knight.',
+      },
+    ],
+    explanation:
+      'Nxf7+ unleashes a forcing double check from both the knight and Rh1, driving the king to g8 where Rh8# ends the game.',
+    parSeconds: 30,
+    acceptAnyImmediateMate: true,
+  },
+  {
     id: 'clb_04_black_smothered_sac',
     title: 'Smothered Queen Sacrifice',
     tier: 'club',
@@ -953,6 +1487,40 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     ],
     explanation:
       'Qxc6+ removes the b7 pawn from the diagonal, letting the two bishops deliver the classic Boden\'s Mate.',
+    parSeconds: 30,
+    acceptAnyImmediateMate: true,
+  },
+  {
+    id: 'clb_16_black_opera_mate',
+    title: 'Reversed Opera Sacrifice',
+    tier: 'club',
+    rating: 1268,
+    themes: ['mate_in_2', 'sacrifice'],
+    side: 'b',
+    fen: '3r2k1/5ppp/1q6/8/6b1/P7/3N1PPP/4KR2 w - - 0 1',
+    setupMove: { san: 'a4', from: 'a3', to: 'a4' },
+    solution: [
+      {
+        san: 'Qb1+',
+        from: 'b6',
+        to: 'b1',
+        note: 'Sacrifice the queen on b1 to deflect the d2 knight off the d-file.',
+      },
+      {
+        san: 'Nxb1',
+        from: 'd2',
+        to: 'b1',
+        note: 'White is forced to capture the checking queen with the knight.',
+      },
+      {
+        san: 'Rd1#',
+        from: 'd8',
+        to: 'd1',
+        note: 'Invade d1 with support from the g4 bishop for checkmate.',
+      },
+    ],
+    explanation:
+      'Mirroring Paul Morphy\'s Opera Game, Qb1+ lures the d2 knight away so Rd1# delivers checkmate backed by Bg4.',
     parSeconds: 30,
     acceptAnyImmediateMate: true,
   },
@@ -1025,6 +1593,40 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     acceptAnyImmediateMate: true,
   },
   {
+    id: 'clb_17_epaulette_queen_sac',
+    title: 'Epaulette Rook Sacrifice',
+    tier: 'club',
+    rating: 1318,
+    themes: ['mate_in_2', 'sacrifice'],
+    side: 'w',
+    fen: '3rkr2/3n1ppp/p3q3/8/6Q1/8/5PPP/4R1K1 b - - 0 1',
+    setupMove: { san: 'a5', from: 'a6', to: 'a5' },
+    solution: [
+      {
+        san: 'Rxe6+',
+        from: 'e1',
+        to: 'e6',
+        note: 'Sacrifice the rook on e6 to clear the path for an epaulette checkmate.',
+      },
+      {
+        san: 'fxe6',
+        from: 'f7',
+        to: 'e6',
+        note: 'Black is forced to recapture with the f-pawn.',
+      },
+      {
+        san: 'Qxe6#',
+        from: 'g4',
+        to: 'e6',
+        note: 'Recapture with the queen while Black\'s own rooks flank and trap the king.',
+      },
+    ],
+    explanation:
+      'Rxe6+ clears the e6 defender so Qxe6# delivers a textbook Epaulette Mate between Black\'s rooks on d8 and f8.',
+    parSeconds: 30,
+    acceptAnyImmediateMate: true,
+  },
+  {
     id: 'clb_08_rook_sac_h3_black',
     title: 'Corner Rook Sacrifice',
     tier: 'club',
@@ -1089,6 +1691,40 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     ],
     explanation:
       'Qxh7+ pulls the king onto the h-file where the e7 knight seals the g-file escape squares for Rh3#.',
+    parSeconds: 30,
+    acceptAnyImmediateMate: true,
+  },
+  {
+    id: 'clb_18_black_back_rank_deflection',
+    title: 'Overloaded Queen Deflection',
+    tier: 'club',
+    rating: 1372,
+    themes: ['mate_in_2', 'deflection', 'sacrifice'],
+    side: 'b',
+    fen: '3r2k1/1b3ppp/2q5/8/6Q1/P7/5PPP/6K1 w - - 0 1',
+    setupMove: { san: 'a4', from: 'a3', to: 'a4' },
+    solution: [
+      {
+        san: 'Rd1+',
+        from: 'd8',
+        to: 'd1',
+        note: 'Sacrifice the rook on d1 to deflect White\'s queen away from defending g2.',
+      },
+      {
+        san: 'Qxd1',
+        from: 'g4',
+        to: 'd1',
+        note: 'White is forced to capture the checking rook with the queen.',
+      },
+      {
+        san: 'Qxg2#',
+        from: 'c6',
+        to: 'g2',
+        note: 'Deliver checkmate on g2 backed by the long-range b7 bishop.',
+      },
+    ],
+    explanation:
+      'White\'s queen on g4 is overloaded guarding both d1 and g2. Rd1+ forces Qxd1 and leaves g2 undefended for Qxg2#.',
     parSeconds: 30,
     acceptAnyImmediateMate: true,
   },
@@ -1162,6 +1798,41 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     acceptAnyImmediateMate: true,
   },
   {
+    id: 'clb_19_promotion_sac_mate2',
+    title: 'Queen Sacrifice Promotion Mate',
+    tier: 'club',
+    rating: 1425,
+    themes: ['mate_in_2', 'promotion', 'sacrifice'],
+    side: 'w',
+    fen: 'r5k1/4Pppp/p7/8/8/8/3Q1PPP/6K1 b - - 0 1',
+    setupMove: { san: 'a5', from: 'a6', to: 'a5' },
+    solution: [
+      {
+        san: 'Qd8+',
+        from: 'd2',
+        to: 'd8',
+        note: 'Sacrifice the queen on d8 to draw Black\'s rook into the pawn\'s capture square.',
+      },
+      {
+        san: 'Rxd8',
+        from: 'a8',
+        to: 'd8',
+        note: 'Black is forced to capture the checking queen with the rook.',
+      },
+      {
+        san: 'exd8=Q#',
+        from: 'e7',
+        to: 'd8',
+        promotion: 'q',
+        note: 'Capture the rook and promote into a checkmating queen on d8.',
+      },
+    ],
+    explanation:
+      'Qd8+ drags the defending rook onto d8 so the e7 pawn can capture and promote with immediate back-rank mate.',
+    parSeconds: 30,
+    acceptAnyImmediateMate: true,
+  },
+  {
     id: 'clb_12_black_bodens_mate',
     title: "Black's Boden's Mate",
     tier: 'club',
@@ -1195,9 +1866,43 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     parSeconds: 30,
     acceptAnyImmediateMate: true,
   },
+  {
+    id: 'clb_20_black_greco_sac_mate2',
+    title: "Greco's Rook Sacrifice",
+    tier: 'club',
+    rating: 1475,
+    themes: ['mate_in_2', 'sacrifice'],
+    side: 'b',
+    fen: '6kr/5pp1/8/2b5/3q4/P7/6PP/5R1K w - - 0 1',
+    setupMove: { san: 'a4', from: 'a3', to: 'a4' },
+    solution: [
+      {
+        san: 'Rxh2+',
+        from: 'h8',
+        to: 'h2',
+        note: 'Sacrifice the rook on h2 to pull the white king onto the open h-file.',
+      },
+      {
+        san: 'Kxh2',
+        from: 'h1',
+        to: 'h2',
+        note: 'The c5 bishop covers g1, forcing White to capture the rook.',
+      },
+      {
+        san: 'Qh4#',
+        from: 'd4',
+        to: 'h4',
+        note: 'Slide the queen to h4 for a classic Greco checkmate.',
+      },
+    ],
+    explanation:
+      'With Bc5 sealing the g1 square, Rxh2+ drags the white king into the open where Qh4# finishes immediately.',
+    parSeconds: 30,
+    acceptAnyImmediateMate: true,
+  },
 
   // =========================================================================
-  // 12 Master Puzzles (Forced Mate in 3, rating 1500..1850, 6 White + 6 Black)
+  // 20 Master Puzzles (Forced Mate in 3, rating 1500..1920, 10 White + 10 Black)
   // =========================================================================
   {
     id: 'mst_01_philidor_legacy',
@@ -1242,6 +1947,52 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     ],
     explanation:
       'Philidor\'s Legacy pairs a double check with a queen sacrifice to force the opponent to smother their own king.',
+    parSeconds: 42,
+    acceptAnyImmediateMate: true,
+  },
+  {
+    id: 'mst_13_reti_opera_sac',
+    title: "Réti's Double-Check Mate",
+    tier: 'master',
+    rating: 1515,
+    themes: ['mate_in_3', 'sacrifice', 'discovered_attack'],
+    side: 'w',
+    fen: '2b1kr2/1pp2ppp/p7/8/7Q/8/3B1PPP/3R2K1 b - - 0 1',
+    setupMove: { san: 'a5', from: 'a6', to: 'a5' },
+    solution: [
+      {
+        san: 'Qd8+',
+        from: 'h4',
+        to: 'd8',
+        note: 'Sacrifice the queen on d8 to drag the black king onto the open d-file.',
+      },
+      {
+        san: 'Kxd8',
+        from: 'e8',
+        to: 'd8',
+        note: 'Black is forced to capture the queen with the king.',
+      },
+      {
+        san: 'Bg5+',
+        from: 'd2',
+        to: 'g5',
+        note: 'Unleash a devastating double check from the bishop and d1 rook.',
+      },
+      {
+        san: 'Ke8',
+        from: 'd8',
+        to: 'e8',
+        note: 'With c8 and c7 blocked, Black must retreat to e8.',
+      },
+      {
+        san: 'Rd8#',
+        from: 'd1',
+        to: 'd8',
+        note: 'Finish Richard Réti\'s immortal pattern with checkmate on d8.',
+      },
+    ],
+    explanation:
+      'Inspired by Réti vs Tartakower (Vienna 1910), Qd8+ drags the king onto the d-file for the double check Bg5+ and Rd8#.',
     parSeconds: 42,
     acceptAnyImmediateMate: true,
   },
@@ -1338,6 +2089,52 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     acceptAnyImmediateMate: true,
   },
   {
+    id: 'mst_14_black_anastasia_full',
+    title: "Black's Full Anastasia Mate",
+    tier: 'master',
+    rating: 1575,
+    themes: ['mate_in_3', 'sacrifice'],
+    side: 'b',
+    fen: '6k1/5ppp/3r4/8/7q/P1n5/5PPP/5RK1 w - - 0 1',
+    setupMove: { san: 'a4', from: 'a3', to: 'a4' },
+    solution: [
+      {
+        san: 'Ne2+',
+        from: 'c3',
+        to: 'e2',
+        note: 'Leap into e2 with check to drive the white king into the h1 corner.',
+      },
+      {
+        san: 'Kh1',
+        from: 'g1',
+        to: 'h1',
+        note: 'White is forced into the corner.',
+      },
+      {
+        san: 'Qxh2+',
+        from: 'h4',
+        to: 'h2',
+        note: 'Sacrifice the queen on h2 to rip open the h-file for the rook.',
+      },
+      {
+        san: 'Kxh2',
+        from: 'h1',
+        to: 'h2',
+        note: 'The e2 knight seals g1, forcing Kxh2.',
+      },
+      {
+        san: 'Rh6#',
+        from: 'd6',
+        to: 'h6',
+        note: 'Swing the rook to h6 while Ne2 covers g1 and g3 for checkmate.',
+      },
+    ],
+    explanation:
+      'Ne2+ drives the king to h1 and seals the g-file, setting up the classic Anastasia queen sacrifice Qxh2+ and Rh6#.',
+    parSeconds: 42,
+    acceptAnyImmediateMate: true,
+  },
+  {
     id: 'mst_04_damiano_black',
     title: 'Black Damiano Sacrifice',
     tier: 'master',
@@ -1430,6 +2227,52 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     acceptAnyImmediateMate: true,
   },
   {
+    id: 'mst_15_greco_bishop_rook_mate3',
+    title: 'Knight-Sacrifice G-File Storm',
+    tier: 'master',
+    rating: 1635,
+    themes: ['mate_in_3', 'sacrifice'],
+    side: 'w',
+    fen: '5rk1/5ppp/p7/8/4N2Q/3R4/5PPP/6K1 b - - 0 1',
+    setupMove: { san: 'a5', from: 'a6', to: 'a5' },
+    solution: [
+      {
+        san: 'Nf6+',
+        from: 'e4',
+        to: 'f6',
+        note: 'Sacrifice the knight on f6 to shatter Black\'s kingside pawn shield.',
+      },
+      {
+        san: 'gxf6',
+        from: 'g7',
+        to: 'f6',
+        note: 'Black captures on f6 (Kh8 allows an immediate Qxh7#).',
+      },
+      {
+        san: 'Rg3+',
+        from: 'd3',
+        to: 'g3',
+        note: 'Swing the rook onto the newly opened g-file with check.',
+      },
+      {
+        san: 'Kh8',
+        from: 'g8',
+        to: 'h8',
+        note: 'The black king is forced into the h8 corner.',
+      },
+      {
+        san: 'Qxf6#',
+        from: 'h4',
+        to: 'f6',
+        note: 'Invade the weakened a1-h8 diagonal for checkmate while Rg3 seals the g-file.',
+      },
+    ],
+    explanation:
+      'Nf6+ forces gxf6 to avoid Qxh7#, opening the g-file for Rg3+ Kh8 and the decisive diagonal checkmate Qxf6#.',
+    parSeconds: 42,
+    acceptAnyImmediateMate: true,
+  },
+  {
     id: 'mst_06_triple_back_rank',
     title: 'Triple Battery Overload',
     tier: 'master',
@@ -1518,6 +2361,52 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     ],
     explanation:
       'Rg8+ uses a double check to force Kxg8 and clear the g-file, letting Qg4# and Bb2 finish in harmony.',
+    parSeconds: 42,
+    acceptAnyImmediateMate: true,
+  },
+  {
+    id: 'mst_16_black_back_rank_deflect3',
+    title: 'Diagonal-Backed Corridor Mate',
+    tier: 'master',
+    rating: 1695,
+    themes: ['mate_in_3', 'sacrifice', 'deflection'],
+    side: 'b',
+    fen: '4r1k1/5ppp/b7/4q3/2B5/P7/2N2PPP/6K1 w - - 0 1',
+    setupMove: { san: 'a4', from: 'a3', to: 'a4' },
+    solution: [
+      {
+        san: 'Qe1+',
+        from: 'e5',
+        to: 'e1',
+        note: 'Sacrifice the queen on e1 to deflect the defending knight.',
+      },
+      {
+        san: 'Nxe1',
+        from: 'c2',
+        to: 'e1',
+        note: 'White captures on e1 (Bf1 allows an immediate Qxf1# backed by Ba6).',
+      },
+      {
+        san: 'Rxe1+',
+        from: 'e8',
+        to: 'e1',
+        note: 'Follow up with the rook to force the bishop back to f1.',
+      },
+      {
+        san: 'Bf1',
+        from: 'c4',
+        to: 'f1',
+        note: 'White has only one legal interposition left.',
+      },
+      {
+        san: 'Rxf1#',
+        from: 'e1',
+        to: 'f1',
+        note: 'Capture on f1 with full support from the a6 bishop for checkmate.',
+      },
+    ],
+    explanation:
+      'Qe1+ clears the knight defender so Rxe1+ forces Bf1, allowing Rxf1# supported all the way from Ba6.',
     parSeconds: 42,
     acceptAnyImmediateMate: true,
   },
@@ -1615,6 +2504,52 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     acceptAnyImmediateMate: true,
   },
   {
+    id: 'mst_17_opera_mate_3',
+    title: 'Grand Opera Double Sacrifice',
+    tier: 'master',
+    rating: 1762,
+    themes: ['mate_in_3', 'sacrifice'],
+    side: 'w',
+    fen: '4kr2/3n1ppp/8/q5B1/8/1Q6/3R1PPP/3R2K1 b - - 0 1',
+    setupMove: { san: 'g6', from: 'g7', to: 'g6' },
+    solution: [
+      {
+        san: 'Qb8+',
+        from: 'b3',
+        to: 'b8',
+        note: 'Sacrifice the queen on b8 to deflect the d7 knight off the d-file.',
+      },
+      {
+        san: 'Nxb8',
+        from: 'd7',
+        to: 'b8',
+        note: 'Black is forced to capture on b8 with the knight.',
+      },
+      {
+        san: 'Rd8+',
+        from: 'd2',
+        to: 'd8',
+        note: 'Sacrifice the lead rook on d8 to eliminate the a5 queen\'s defense.',
+      },
+      {
+        san: 'Qxd8',
+        from: 'a5',
+        to: 'd8',
+        note: 'Black must capture the checking rook with the queen.',
+      },
+      {
+        san: 'Rxd8#',
+        from: 'd1',
+        to: 'd8',
+        note: 'Recapture with the second rook backed by Bg5 for a grand Opera Mate.',
+      },
+    ],
+    explanation:
+      'Qb8+ clears the knight, Rd8+ removes Black\'s queen from the diagonal, and Rxd8# completes the double-sacrifice Opera Mate.',
+    parSeconds: 42,
+    acceptAnyImmediateMate: true,
+  },
+  {
     id: 'mst_10_bishop_knight_storm',
     title: 'Bishop and Knight Storm',
     tier: 'master',
@@ -1707,6 +2642,52 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     acceptAnyImmediateMate: true,
   },
   {
+    id: 'mst_18_black_pin_corridor_mate3',
+    title: 'Pin-Induced Corridor Sacrifice',
+    tier: 'master',
+    rating: 1832,
+    themes: ['mate_in_3', 'sacrifice', 'pin_skewer'],
+    side: 'b',
+    fen: '6kr/1b3pp1/8/5q2/8/P7/5PP1/5RK1 w - - 0 1',
+    setupMove: { san: 'a4', from: 'a3', to: 'a4' },
+    solution: [
+      {
+        san: 'Rh1+',
+        from: 'h8',
+        to: 'h1',
+        note: 'Sacrifice the rook on h1 to drag the white king onto the b7-h1 diagonal.',
+      },
+      {
+        san: 'Kxh1',
+        from: 'g1',
+        to: 'h1',
+        note: 'White is forced to capture the rook, pinning the g2 pawn to the king.',
+      },
+      {
+        san: 'Qh3+',
+        from: 'f5',
+        to: 'h3',
+        note: 'Exploit the pinned g2 pawn to swing the queen onto h3 with check.',
+      },
+      {
+        san: 'Kg1',
+        from: 'h1',
+        to: 'g1',
+        note: 'Because g2 is pinned by Bb7, White can only retreat to g1.',
+      },
+      {
+        san: 'Qxg2#',
+        from: 'h3',
+        to: 'g2',
+        note: 'Finish the attack on g2 with support from the b7 bishop.',
+      },
+    ],
+    explanation:
+      'Rh1+ decoys the king onto h1 so Bb7 pins the g2 pawn. That lets Black play Qh3+ safely before mating with Qxg2#.',
+    parSeconds: 42,
+    acceptAnyImmediateMate: true,
+  },
+  {
     id: 'mst_12_queenside_grand_sac',
     title: 'Queenside Grand Finale',
     tier: 'master',
@@ -1749,6 +2730,99 @@ export const PUZZLES_CATALOG: readonly PuzzleDefinition[] = [
     ],
     explanation:
       'Qxa2+ opens the a-file by force. With Ne2 guarding c1 and Be5 supporting a1, Ra8+ and Ra1# are unstoppable.',
+    parSeconds: 42,
+    acceptAnyImmediateMate: true,
+  },
+  {
+    id: 'mst_19_white_pinned_rook_sac3',
+    title: 'Back-Rank Queen & Bishop Finale',
+    tier: 'master',
+    rating: 1885,
+    themes: ['mate_in_3', 'sacrifice', 'deflection'],
+    side: 'w',
+    fen: '5rk1/1p3ppp/8/6N1/1B6/5Q2/5PPP/4R1K1 b - - 0 1',
+    setupMove: { san: 'b6', from: 'b7', to: 'b6' },
+    solution: [
+      {
+        san: 'Qxf7+',
+        from: 'f3',
+        to: 'f7',
+        note: 'Sacrifice the queen on f7 backed by the g5 knight to deflect the f8 rook.',
+      },
+      {
+        san: 'Rxf7',
+        from: 'f8',
+        to: 'f7',
+        note: 'Black captures on f7 (Kh8 allows an immediate Qxf8#).',
+      },
+      {
+        san: 'Re8+',
+        from: 'e1',
+        to: 'e8',
+        note: 'Invade the back rank with check, forcing the rook back to f8.',
+      },
+      {
+        san: 'Rf8',
+        from: 'f7',
+        to: 'f8',
+        note: 'Black can only interpose the rook on f8.',
+      },
+      {
+        san: 'Rxf8#',
+        from: 'e8',
+        to: 'f8',
+        note: 'Capture the rook on f8 with long-diagonal support from the b4 bishop.',
+      },
+    ],
+    explanation:
+      'Qxf7+ strips the back-rank defender so Re8+ forces Rf8, allowing Rxf8# with Bb4 guarding f8 and Ng5 covering f7.',
+    parSeconds: 42,
+    acceptAnyImmediateMate: true,
+  },
+  {
+    id: 'mst_20_black_coronation_mate3',
+    title: 'Black Coronation Finale',
+    tier: 'master',
+    rating: 1920,
+    themes: ['mate_in_3', 'sacrifice', 'promotion'],
+    side: 'b',
+    fen: '3r2k1/5ppp/8/8/3q4/P7/2p2PPP/R1R3K1 w - - 0 1',
+    setupMove: { san: 'a4', from: 'a3', to: 'a4' },
+    solution: [
+      {
+        san: 'Qd1+',
+        from: 'd4',
+        to: 'd1',
+        note: 'Sacrifice the queen on d1 to start stripping White\'s first-rank defenders.',
+      },
+      {
+        san: 'Rxd1',
+        from: 'c1',
+        to: 'd1',
+        note: 'White is forced to recapture with the c1 rook.',
+      },
+      {
+        san: 'Rxd1+',
+        from: 'd8',
+        to: 'd1',
+        note: 'Sacrifice the rook too, dragging the second white rook onto d1.',
+      },
+      {
+        san: 'Rxd1',
+        from: 'a1',
+        to: 'd1',
+        note: 'White has no choice but to recapture on d1.',
+      },
+      {
+        san: 'cxd1=Q#',
+        from: 'c2',
+        to: 'd1',
+        promotion: 'q',
+        note: 'Capture and promote the c-pawn into a checkmating queen on d1.',
+      },
+    ],
+    explanation:
+      'Black sacrifices both queen and rook on d1 so the c2 pawn captures and crowns a queen with immediate checkmate.',
     parSeconds: 42,
     acceptAnyImmediateMate: true,
   },
@@ -1887,9 +2961,46 @@ export function summarizePuzzleMastery(
   };
 }
 
-function shuffleInPlace<T>(items: T[]): T[] {
+export interface PuzzleRushQueueOptions {
+  excludeIds?: ReadonlySet<string>;
+  progress?: Readonly<Record<string, PuzzleProgressEntry>>;
+  avoidLeadingIds?: ReadonlySet<string>;
+}
+
+export interface SmartNextPuzzleResult {
+  puzzle: PuzzleDefinition;
+  isRetryForThreeStars: boolean;
+}
+
+const PUZZLE_MAIN_ELO_BASE_BONUS: Record<PuzzleDifficultyTier, number> = {
+  beginner: 6,
+  tactical: 9,
+  club: 12,
+  master: 15,
+};
+
+function clampUnitRandom(value: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 0;
+  }
+  if (value <= 0) return 0;
+  if (value >= 1) return 0.999999999;
+  return value;
+}
+
+function getProgressEntry(
+  progress: Readonly<Record<string, PuzzleProgressEntry>> | undefined,
+  puzzleId: string,
+): PuzzleProgressEntry | undefined {
+  if (!progress) return undefined;
+  return Object.prototype.hasOwnProperty.call(progress, puzzleId)
+    ? progress[puzzleId]
+    : undefined;
+}
+
+function shuffleInPlace<T>(items: T[], rng: () => number = Math.random): T[] {
   for (let i = items.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(clampUnitRandom(rng()) * (i + 1));
     const tmp = items[i];
     items[i] = items[j];
     items[j] = tmp;
@@ -1897,25 +3008,240 @@ function shuffleInPlace<T>(items: T[]): T[] {
   return items;
 }
 
-export function buildPuzzleRushQueue(
-  excludeIds?: ReadonlySet<string>,
+function orderBandWithUnmasteredBias(
+  band: PuzzleDefinition[],
+  progress: Readonly<Record<string, PuzzleProgressEntry>> | undefined,
+  rng: () => number = Math.random,
 ): PuzzleDefinition[] {
+  if (!progress || band.length <= 1) {
+    return shuffleInPlace([...band], rng);
+  }
+
+  const unmastered: PuzzleDefinition[] = [];
+  const mastered: PuzzleDefinition[] = [];
+  for (const puzzle of band) {
+    const entry = getProgressEntry(progress, puzzle.id);
+    if (entry && entry.stars === 3) {
+      mastered.push(puzzle);
+    } else {
+      unmastered.push(puzzle);
+    }
+  }
+
+  shuffleInPlace(unmastered, rng);
+  shuffleInPlace(mastered, rng);
+
+  if (unmastered.length === 0) return mastered;
+  if (mastered.length === 0) return unmastered;
+
+  const merged: PuzzleDefinition[] = [];
+  let uIdx = 0;
+  let mIdx = 0;
+  while (uIdx < unmastered.length && mIdx < mastered.length) {
+    if (clampUnitRandom(rng()) < 0.65) {
+      merged.push(unmastered[uIdx++]);
+    } else {
+      merged.push(mastered[mIdx++]);
+    }
+  }
+  while (uIdx < unmastered.length) merged.push(unmastered[uIdx++]);
+  while (mIdx < mastered.length) merged.push(mastered[mIdx++]);
+  return merged;
+}
+
+function isReadonlySet(
+  value: PuzzleRushQueueOptions | ReadonlySet<string> | undefined,
+): value is ReadonlySet<string> {
+  return (
+    value !== undefined &&
+    value !== null &&
+    typeof (value as ReadonlySet<string>).has === 'function'
+  );
+}
+
+export function buildPuzzleRushQueue(
+  options?: PuzzleRushQueueOptions | ReadonlySet<string>,
+): PuzzleDefinition[] {
+  const normalized: PuzzleRushQueueOptions = isReadonlySet(options)
+    ? { excludeIds: options }
+    : options ?? {};
+
+  const { excludeIds, progress, avoidLeadingIds } = normalized;
   const queue: PuzzleDefinition[] = [];
+  let leadingBandHandled = false;
 
   for (const tier of TIER_ORDER) {
     const tierPuzzles = PUZZLES_CATALOG.filter(
       (p) => p.tier === tier && (!excludeIds || !excludeIds.has(p.id)),
     ).sort((a, b) => a.rating - b.rating);
 
-    // Split each tier into 3 ascending bands of 4 puzzles and shuffle locally
-    // so difficulty ramps smoothly from ~420 up to 1850 while keeping runs fresh.
-    const bandSize = 4;
-    for (let i = 0; i < tierPuzzles.length; i += bandSize) {
-      const band = tierPuzzles.slice(i, i + bandSize);
-      shuffleInPlace(band);
-      queue.push(...band);
+    if (tierPuzzles.length === 0) continue;
+
+    // Split each tier into 2 wide bands (first half and second half) so runs
+    // ramp smoothly across all 80 puzzles while staying varied and unpredictable.
+    const splitIndex = Math.ceil(tierPuzzles.length / 2);
+    const firstBandRaw = tierPuzzles.slice(0, splitIndex);
+    const secondBandRaw = tierPuzzles.slice(splitIndex);
+
+    const firstBand = orderBandWithUnmasteredBias(firstBandRaw, progress);
+    const secondBand = orderBandWithUnmasteredBias(secondBandRaw, progress);
+
+    if (!leadingBandHandled && avoidLeadingIds && avoidLeadingIds.size > 0) {
+      leadingBandHandled = true;
+      const leadingSlots = Math.min(3, firstBand.length);
+      for (let slot = 0; slot < leadingSlots; slot++) {
+        if (!avoidLeadingIds.has(firstBand[slot].id)) continue;
+        let swapIdx = -1;
+        for (let j = leadingSlots; j < firstBand.length; j++) {
+          if (!avoidLeadingIds.has(firstBand[j].id)) {
+            swapIdx = j;
+            break;
+          }
+        }
+        if (swapIdx === -1) {
+          for (let j = slot + 1; j < firstBand.length; j++) {
+            if (!avoidLeadingIds.has(firstBand[j].id)) {
+              swapIdx = j;
+              break;
+            }
+          }
+        }
+        if (swapIdx !== -1) {
+          const tmp = firstBand[slot];
+          firstBand[slot] = firstBand[swapIdx];
+          firstBand[swapIdx] = tmp;
+        }
+      }
+    } else if (!leadingBandHandled) {
+      leadingBandHandled = true;
     }
+
+    queue.push(...firstBand, ...secondBand);
   }
 
   return queue;
+}
+
+export function pickSmartNextLibraryPuzzle(
+  currentPuzzleId: string,
+  progress: Readonly<Record<string, PuzzleProgressEntry>>,
+  recentIds?: readonly string[],
+  rng?: () => number,
+): SmartNextPuzzleResult {
+  const random = typeof rng === 'function' ? rng : Math.random;
+  const pickRandom = (pool: readonly PuzzleDefinition[]): PuzzleDefinition => {
+    const idx = Math.floor(clampUnitRandom(random()) * pool.length);
+    return pool[idx];
+  };
+
+  const recentExclude = new Set<string>([currentPuzzleId]);
+  if (recentIds && recentIds.length > 0) {
+    const priorDistinct = recentIds.filter((id) => id !== currentPuzzleId);
+    const tail = priorDistinct.slice(-2);
+    for (const id of tail) {
+      recentExclude.add(id);
+    }
+  }
+
+  const allUnsolved: PuzzleDefinition[] = [];
+  const allImprovable: PuzzleDefinition[] = [];
+
+  for (const puzzle of PUZZLES_CATALOG) {
+    if (puzzle.id === currentPuzzleId) continue;
+    const entry = getProgressEntry(progress, puzzle.id);
+    if (!entry || (entry.stars === 0 && entry.solvedCount === 0)) {
+      allUnsolved.push(puzzle);
+    } else if (entry.stars < 3) {
+      allImprovable.push(puzzle);
+    }
+  }
+
+  const filterRecent = (pool: readonly PuzzleDefinition[]): PuzzleDefinition[] => {
+    const fresh = pool.filter((p) => !recentExclude.has(p.id));
+    return fresh.length > 0 ? fresh : [...pool];
+  };
+
+  const unsolved = filterRecent(allUnsolved);
+  const improvable = filterRecent(allImprovable);
+
+  const pickNaturalUnsolved = (pool: readonly PuzzleDefinition[]): PuzzleDefinition => {
+    const currentIdx = PUZZLES_CATALOG.findIndex((p) => p.id === currentPuzzleId);
+    const currentPuzzle = currentIdx >= 0 ? PUZZLES_CATALOG[currentIdx] : undefined;
+
+    if (currentPuzzle) {
+      const poolIds = new Set(pool.map((p) => p.id));
+      for (let i = currentIdx + 1; i < PUZZLES_CATALOG.length; i++) {
+        const candidate = PUZZLES_CATALOG[i];
+        if (candidate.tier !== currentPuzzle.tier) break;
+        if (poolIds.has(candidate.id)) {
+          return candidate;
+        }
+      }
+    }
+
+    for (const tier of TIER_ORDER) {
+      const tierCandidates = pool.filter((p) => p.tier === tier);
+      if (tierCandidates.length > 0) {
+        return tierCandidates[0];
+      }
+    }
+
+    return pool[0];
+  };
+
+  if (unsolved.length > 0 && improvable.length > 0) {
+    if (clampUnitRandom(random()) < 0.4) {
+      return {
+        puzzle: pickRandom(improvable),
+        isRetryForThreeStars: true,
+      };
+    }
+    return {
+      puzzle: pickNaturalUnsolved(unsolved),
+      isRetryForThreeStars: false,
+    };
+  }
+
+  if (unsolved.length === 0 && improvable.length > 0) {
+    return {
+      puzzle: pickRandom(improvable),
+      isRetryForThreeStars: true,
+    };
+  }
+
+  if (unsolved.length > 0) {
+    return {
+      puzzle: pickNaturalUnsolved(unsolved),
+      isRetryForThreeStars: false,
+    };
+  }
+
+  const fallbackAll = PUZZLES_CATALOG.filter((p) => p.id !== currentPuzzleId);
+  const fallbackPool = filterRecent(
+    fallbackAll.length > 0 ? fallbackAll : PUZZLES_CATALOG,
+  );
+  return {
+    puzzle: pickRandom(fallbackPool),
+    isRetryForThreeStars: false,
+  };
+}
+
+export function calculatePuzzleMainEloBonus(
+  currentMainElo: number,
+  tier: PuzzleDifficultyTier,
+  stars: PuzzleStarCount,
+): number {
+  if (typeof currentMainElo !== 'number' || !Number.isFinite(currentMainElo)) {
+    return 0;
+  }
+  if (stars <= 0) {
+    return 0;
+  }
+  const safeElo = Math.max(0, Math.round(currentMainElo));
+  if (safeElo >= PUZZLE_MAIN_ELO_CAP) {
+    return 0;
+  }
+  const base = PUZZLE_MAIN_ELO_BASE_BONUS[tier] ?? 0;
+  const rawBonus = base + (stars === 3 ? 2 : 0);
+  return Math.min(rawBonus, PUZZLE_MAIN_ELO_CAP - safeElo);
 }
