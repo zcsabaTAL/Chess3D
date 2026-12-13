@@ -757,30 +757,176 @@ def _build_white_rook(
     return torso_parts, head_parts, arm_parts, weapon_parts
 
 
+def _make_black_rook_materials(
+    base_mats: dict[str, bpy.types.Material],
+) -> dict[str, bpy.types.Material]:
+    """Build Bloom-calibrated, concept-accurate materials specifically for Black Rook (`02_rook.png`).
+
+    Key visual fixes for Three.js HDR + UnrealBloomPass:
+    - `carved_steel`: brighter cool gunmetal-titanium (#566C82) so 3-strand Celtic knotwork
+      catches crisp sculptural highlights against the deep ink-obsidian piers.
+    - `wave_glow`: calibrated cyan (Emission 1.35) so the 5-line oscilloscope ribbon glows
+      cleanly without blowing out into white glare.
+    - `circuit_wire`: subtle deep-teal inlay (Emission 0.98) for hairline PCB edge traces.
+    - `crystal_face` / `crystal_edge`: faceted translucent-look teal core (0.58) framed by
+      crisp bright cyan lattice edges (1.42) so every geometric facet reads cleanly.
+    """
+    from ..common.materials import hex_to_linear_rgba
+
+    def _make_mat(
+        name: str,
+        base_hex: str,
+        metallic: float,
+        roughness: float,
+        emit_hex: str | None = None,
+        emit_strength: float = 0.0,
+    ) -> bpy.types.Material:
+        existing = bpy.data.materials.get(name)
+        if existing is not None:
+            bpy.data.materials.remove(existing, do_unlink=True)
+        m = bpy.data.materials.new(name=name)
+        m.use_nodes = True
+        bsdf = m.node_tree.nodes.get("Principled BSDF")
+        bsdf.inputs["Base Color"].default_value = hex_to_linear_rgba(base_hex)
+        bsdf.inputs["Metallic"].default_value = metallic
+        bsdf.inputs["Roughness"].default_value = roughness
+        if "Specular IOR Level" in bsdf.inputs:
+            bsdf.inputs["Specular IOR Level"].default_value = 0.62
+        if emit_hex is not None and emit_strength > 0.0:
+            bsdf.inputs["Emission Color"].default_value = hex_to_linear_rgba(emit_hex)
+            bsdf.inputs["Emission Strength"].default_value = emit_strength
+        return m
+
+    return {
+        **base_mats,
+        "carved_steel": _make_mat(
+            "Mat_Black_Rook_CarvedSteel",
+            base_hex="#5A728A",
+            metallic=0.86,
+            roughness=0.25,
+            emit_hex="#1A3242",
+            emit_strength=0.14,
+        ),
+        "dark_trim": _make_mat(
+            "Mat_Black_Rook_DarkTrim",
+            base_hex="#2B3746",
+            metallic=0.80,
+            roughness=0.28,
+        ),
+        "wave_glow": _make_mat(
+            "Mat_Black_Rook_WaveGlow",
+            base_hex="#1CE6DC",
+            metallic=0.15,
+            roughness=0.22,
+            emit_hex="#29F0E2",
+            emit_strength=1.35,
+        ),
+        "circuit_wire": _make_mat(
+            "Mat_Black_Rook_CircuitWire",
+            base_hex="#14B8B0",
+            metallic=0.45,
+            roughness=0.26,
+            emit_hex="#1DD9CC",
+            emit_strength=0.98,
+        ),
+        "crystal_face": _make_mat(
+            "Mat_Black_Rook_CrystalFace",
+            base_hex="#0B4F5A",
+            metallic=0.25,
+            roughness=0.14,
+            emit_hex="#139CA8",
+            emit_strength=0.58,
+        ),
+        "crystal_edge": _make_mat(
+            "Mat_Black_Rook_CrystalEdge",
+            base_hex="#5AF9F0",
+            metallic=0.15,
+            roughness=0.18,
+            emit_hex="#3CF5E8",
+            emit_strength=1.42,
+        ),
+    }
+
+
+def _create_black_rook_pedestal(
+    prefix: str,
+    mats: dict[str, bpy.types.Material],
+) -> bpy.types.Object:
+    """Build sleek sculpted obsidian ogee pedestal matching `02_rook.png` (NO glowing neon base ring)."""
+    r = 0.352
+    h = 0.240
+    profile = [
+        (r * 0.94, 0.000 * h),
+        (r * 1.00, 0.055 * h),
+        (r * 1.00, 0.195 * h),
+        (r * 0.92, 0.275 * h),
+        (r * 0.87, 0.365 * h),
+        (r * 0.90, 0.445 * h),
+        (r * 0.81, 0.545 * h),
+        (r * 0.72, 0.680 * h),
+        (r * 0.74, 0.785 * h),
+        (r * 0.67, 0.885 * h),
+        (r * 0.63, 0.955 * h),
+        (r * 0.59, 1.000 * h),
+    ]
+    body = create_lathed_mesh(
+        f"{prefix}_ObsidianPedestalBody",
+        profile,
+        segments=48,
+        smooth=True,
+        material=mats["core"],
+    )
+    # Subtle dark gunmetal trim fillet (non-glowing) catching rim light cleanly
+    trim = create_lathed_mesh(
+        f"{prefix}_PedestalTrim",
+        [
+            (r * 0.715, 0.755 * h),
+            (r * 0.748, 0.785 * h),
+            (r * 0.715, 0.815 * h),
+        ],
+        segments=48,
+        smooth=True,
+        material=mats["dark_trim"],
+        cap_bottom=False,
+        cap_top=False,
+    )
+    from ..common.geometry import join_objects
+    return join_objects([body, trim], f"{prefix}_Pedestal")
+
+
 def _build_black_rook(
     prefix: str,
     mats: dict[str, bpy.types.Material],
 ) -> tuple[list[bpy.types.Object], list[bpy.types.Object], list[bpy.types.Object], list[bpy.types.Object]]:
-    """Build AAA 4-pier split obsidian monolith Rook matching `02_rook.png` Right."""
+    """Build AAA 4-pier split obsidian monolith Rook matching `02_rook.png` Right.
+
+    Faithfully reproduces:
+    - Wide hollow see-through central architectural shaft framed by 4 chamfered obsidian piers
+    - Bold sculpted 3-strand gunmetal-steel Celtic interlace relief clearly readable in Three.js
+    - Hairline subtle cyan neural-circuit veins tucked cleanly along pier flanks (no bloom wash)
+    - Razor-sharp asymmetrically beveled obsidian turret blades framing a faceted geodesic crystal
+    - Gossamer 5-line glowing cyan audio-waveform spectrogram ribbon + subtle inner crown collar
+    """
     torso_parts: list[bpy.types.Object] = []
     head_parts: list[bpy.types.Object] = []
     arm_parts: list[bpy.types.Object] = []
     weapon_parts: list[bpy.types.Object] = []
 
-    # 1. 4 razor-sharp faceted split obsidian monolith piers (z = 0.23 .. 1.12)
-    # Placed at 45, 135, 225, 315 deg so front (-Y) looks cleanly through the hollow central void!
+    # 1. 4 sleek razor-sharp split obsidian monolith piers (z = 0.23 .. 1.12)
+    # Placed at 45, 135, 225, 315 deg with sleeker width so the central hollow void reads
+    # dramatically from BOTH dead-front AND 3/4 Inspector camera angles!
     pillar_angles = (math.pi * 0.25, math.pi * 0.75, math.pi * 1.25, math.pi * 1.75)
 
     # (z, r_inner, r_outer, half_w_inner, half_w_outer)
     pier_specs = (
-        (0.230, 0.098, 0.232, 0.044, 0.082),
-        (0.295, 0.092, 0.218, 0.042, 0.075),
-        (0.480, 0.086, 0.203, 0.039, 0.068),
-        (0.720, 0.082, 0.190, 0.036, 0.063),
-        (0.960, 0.078, 0.178, 0.034, 0.059),
-        (1.035, 0.080, 0.180, 0.036, 0.062),
-        (1.090, 0.092, 0.212, 0.044, 0.078),
-        (1.120, 0.098, 0.220, 0.048, 0.082),
+        (0.230, 0.106, 0.226, 0.038, 0.072),
+        (0.295, 0.100, 0.214, 0.036, 0.066),
+        (0.480, 0.094, 0.200, 0.034, 0.061),
+        (0.720, 0.088, 0.186, 0.032, 0.057),
+        (0.960, 0.084, 0.174, 0.030, 0.054),
+        (1.035, 0.086, 0.178, 0.032, 0.056),
+        (1.090, 0.096, 0.206, 0.040, 0.070),
+        (1.125, 0.104, 0.218, 0.044, 0.075),
     )
     pier_outer_prof = [(s[0], s[2]) for s in pier_specs]
     pier_hw_prof = [(s[0], s[4]) for s in pier_specs]
@@ -791,18 +937,18 @@ def _build_black_rook(
         rad_dir = Vector((cos_t, sin_t, 0.0))
         tan_dir = Vector((-sin_t, cos_t, 0.0))
 
-        # 8-vertex sharply chamfered architectural obsidian cross-section (flat-shaded facets)
+        # 8-vertex sharply chamfered obsidian monolith cross-section
         pier_sections: list[list[tuple[float, float, float]]] = []
         for z, ri, ro, wi, wo in pier_specs:
             cham_r = 0.011
-            cham_w = 0.010
+            cham_w = 0.009
             pts = [
                 rad_dir * ri - tan_dir * (wi - cham_w * 0.6) + Vector((0, 0, z)),
                 rad_dir * (ri + cham_r) - tan_dir * (wi + 0.004) + Vector((0, 0, z)),
-                rad_dir * (ro - cham_r) - tan_dir * (wo + 0.005) + Vector((0, 0, z)),
+                rad_dir * (ro - cham_r) - tan_dir * (wo + 0.004) + Vector((0, 0, z)),
                 rad_dir * ro - tan_dir * (wo - cham_w) + Vector((0, 0, z)),
                 rad_dir * ro + tan_dir * (wo - cham_w) + Vector((0, 0, z)),
-                rad_dir * (ro - cham_r) + tan_dir * (wo + 0.005) + Vector((0, 0, z)),
+                rad_dir * (ro - cham_r) + tan_dir * (wo + 0.004) + Vector((0, 0, z)),
                 rad_dir * (ri + cham_r) + tan_dir * (wi + 0.004) + Vector((0, 0, z)),
                 rad_dir * ri + tan_dir * (wi - cham_w * 0.6) + Vector((0, 0, z)),
             ]
@@ -828,143 +974,124 @@ def _build_black_rook(
             p = _rad * ro_z + _tan * t_off + Vector((0.0, 0.0, z_val))
             return (p.x, p.y, p.z)
 
-        # Carved forged-steel Celtic/diamond interlaced relief on every pier's outer face
-        braid_steps = 34
-        for strand_sign, s_tag in ((-1.0, "A"), (1.0, "B")):
+        # Bold 3-strand sculpted gunmetal-steel Celtic interlace relief on every pier face!
+        # Same true over-under math as White Rook's braid, sculpted in cool gunmetal titanium
+        # so it gleams sharply against the obsidian face in Three.js!
+        braid_steps = 40
+        braid_cycles = 2.75
+        for k in range(3):
+            phi_k = (2.0 * math.pi * k) / 3.0
             b_pts: list[tuple[float, float, float]] = []
             b_prof: list[float] = []
             for i in range(braid_steps + 1):
                 t = i / braid_steps
-                z = 0.340 + 0.620 * t
-                hw = _interp_profile(z, pier_hw_prof) * 0.44
-                u = 5.0 * math.pi * t
-                # Sharp diamond-braid interlace with crisp over-under relief depth
-                wave = math.sin(u)
-                t_off = strand_sign * hw * wave
-                r_weave = 0.0032 + 0.0024 * strand_sign * math.cos(u)
+                z = 0.300 + 0.680 * t
+                hw = _interp_profile(z, pier_hw_prof) * 0.56
+                u = 2.0 * math.pi * braid_cycles * t + phi_k
+                t_off = hw * math.sin(u)
+                # Deep, sculptural over-under weave protruding cleanly out of the pier face
+                r_weave = 0.0052 + 0.0044 * math.sin(2.0 * u)
                 b_pts.append(_pier_face_pt(z, t_off, r_extra=r_weave))
-                b_prof.append(max(0.45, math.sin(math.pi * t) ** 0.25))
+                end_taper = math.sin(math.pi * min(1.0, max(0.0, t))) ** 0.20
+                b_prof.append(max(0.45, end_taper))
 
             torso_parts.append(
                 _create_bmesh_tube(
-                    f"{prefix}_PierSteelBraid_{p_idx}_{s_tag}",
+                    f"{prefix}_PierCelticBraid_{p_idx}_{k}",
                     b_pts,
-                    radius=0.0056,
+                    radius=0.0080,
                     sides=6,
                     radius_profile=b_prof,
-                    material=mats["steel"],
+                    material=mats["carved_steel"],
                     smooth=False,
                     uv_scale=2.5,
                 )
             )
 
-        # Crisp dark-steel outer bevel framing ribs along left & right edges of each pier face
+        # Crisp raised gunmetal architectural bevel borders framing each pier face
         for e_sign, e_tag in ((-1.0, "L"), (1.0, "R")):
-            edge_pts = [
-                _pier_face_pt(
-                    0.270 + 0.740 * (i / 10.0),
-                    e_sign * (_interp_profile(0.270 + 0.740 * (i / 10.0), pier_hw_prof) - 0.011),
-                    r_extra=0.0022,
-                )
-                for i in range(11)
-            ]
+            edge_pts = []
+            for i in range(13):
+                zf = 0.255 + 0.775 * (i / 12.0)
+                hw_e = _interp_profile(zf, pier_hw_prof) - 0.0085
+                edge_pts.append(_pier_face_pt(zf, e_sign * hw_e, r_extra=0.0038))
             torso_parts.append(
                 _create_bmesh_tube(
-                    f"{prefix}_PierFrame_{p_idx}_{e_tag}",
+                    f"{prefix}_PierBevelFrame_{p_idx}_{e_tag}",
                     edge_pts,
-                    radius=0.0036,
+                    radius=0.0042,
                     sides=4,
-                    material=mats["steel"],
+                    material=mats["carved_steel"],
                     smooth=False,
                 )
             )
 
-        # Ultra-fine inlaid glowing cyan circuit-line veins (Mat_Black_CyanWire, r=0.0026)
-        # Central neural spine + lower geometric diagonal branches + upper chevron traces
-        spine_z = (0.265, 0.420, 0.520, 0.650, 0.780, 0.880, 0.965)
-        spine_pts = [_pier_face_pt(z, 0.0, r_extra=0.0020) for z in spine_z]
-        torso_parts.append(
-            _create_bmesh_tube(
-                f"{prefix}_PierCyanSpine_{p_idx}",
-                spine_pts,
-                radius=0.0026,
-                sides=5,
-                material=mats["wire"],
-                smooth=False,
-            )
-        )
-
-        for b_sign, b_tag in ((-1.0, "L"), (1.0, "R")):
-            # Lower diagonal neural circuit branch sweeping down toward pedestal
-            low_pts = [
-                _pier_face_pt(0.455, b_sign * 0.008, r_extra=0.0022),
-                _pier_face_pt(0.405, b_sign * 0.028, r_extra=0.0022),
-                _pier_face_pt(0.325, b_sign * 0.032, r_extra=0.0022),
-                _pier_face_pt(0.265, b_sign * 0.044, r_extra=0.0022),
+            # Subtle, hairline cyan neural-circuit edge traces (r=0.0015, low bloom!)
+            # Tucked along the lower root flare & upper shoulder edges, leaving the Celtic braid clean
+            low_trace = [
+                _pier_face_pt(0.252, e_sign * 0.044, r_extra=0.0022),
+                _pier_face_pt(0.320, e_sign * 0.040, r_extra=0.0022),
+                _pier_face_pt(0.385, e_sign * 0.030, r_extra=0.0022),
+                _pier_face_pt(0.450, e_sign * 0.036, r_extra=0.0022),
             ]
             torso_parts.append(
                 _create_bmesh_tube(
-                    f"{prefix}_PierCyanLow_{p_idx}_{b_tag}",
-                    low_pts,
-                    radius=0.0026,
-                    sides=5,
-                    material=mats["wire"],
+                    f"{prefix}_PierCircuitLow_{p_idx}_{e_tag}",
+                    low_trace,
+                    radius=0.0016,
+                    sides=4,
+                    material=mats["circuit_wire"],
                     smooth=False,
                 )
             )
 
-            # Mid-upper geometric circuit inlay flanking the steel diamond braid
-            mid_pts = [
-                _pier_face_pt(0.560, b_sign * 0.010, r_extra=0.0022),
-                _pier_face_pt(0.625, b_sign * 0.030, r_extra=0.0022),
-                _pier_face_pt(0.760, b_sign * 0.028, r_extra=0.0022),
-                _pier_face_pt(0.840, b_sign * 0.012, r_extra=0.0022),
-                _pier_face_pt(0.955, b_sign * 0.022, r_extra=0.0022),
+            up_trace = [
+                _pier_face_pt(0.840, e_sign * 0.032, r_extra=0.0022),
+                _pier_face_pt(0.915, e_sign * 0.028, r_extra=0.0022),
+                _pier_face_pt(0.985, e_sign * 0.034, r_extra=0.0022),
+                _pier_face_pt(1.045, e_sign * 0.026, r_extra=0.0022),
             ]
             torso_parts.append(
                 _create_bmesh_tube(
-                    f"{prefix}_PierCyanMid_{p_idx}_{b_tag}",
-                    mid_pts,
-                    radius=0.0024,
-                    sides=5,
-                    material=mats["wire"],
+                    f"{prefix}_PierCircuitUp_{p_idx}_{e_tag}",
+                    up_trace,
+                    radius=0.0015,
+                    sides=4,
+                    material=mats["circuit_wire"],
                     smooth=False,
                 )
             )
 
     # Recessed dark-steel inner structural tie rings at base and upper neck of the hollow shaft
-    for r_idx, (rz, rr) in enumerate(((0.250, 0.162), (1.088, 0.150))):
+    for r_idx, (rz, rr) in enumerate(((0.248, 0.162), (1.095, 0.152))):
         tie = create_lathed_mesh(
             f"{prefix}_TieRing_{r_idx}",
             [
-                (rr - 0.022, rz - 0.016),
-                (rr + 0.020, rz - 0.012),
-                (rr + 0.020, rz + 0.012),
-                (rr - 0.022, rz + 0.016),
+                (rr - 0.022, rz - 0.015),
+                (rr + 0.018, rz - 0.011),
+                (rr + 0.018, rz + 0.011),
+                (rr - 0.022, rz + 0.015),
             ],
             segments=8,
             smooth=False,
-            material=mats["steel"],
+            material=mats["dark_trim"],
             cap_bottom=False,
             cap_top=False,
         )
         torso_parts.append(tie)
 
-    # 2. Museum-grade 5-line gossamer glowing cyan audio-waveform ribbon + 88 oscilloscope bars
-    # Sweeps gracefully from z=0.30 up through the upper crown neck at z=1.19 (turns=2.15),
-    # with wide holographic foreground sweep around z~0.57 and clean back passes visible right
-    # through the hollow obsidian void (matching 02_rook.png Right!).
-    wave_z_start = 0.300
-    wave_z_end = 1.190
-    wave_turns = 2.15
-    t_front_hero = 0.310
+    # 2. Crisp, Bloom-calibrated 5-line cyan audio-waveform ribbon + 136 fine oscilloscope bars
+    # Sweeps gracefully around the waist (z = 0.34 .. 1.16, 1.95 turns) matching `02_rook.png`!
+    wave_z_start = 0.335
+    wave_z_end = 1.155
+    wave_turns = 1.95
+    t_front_hero = 0.295
     wave_phase = -math.pi * 0.5 - 2.0 * math.pi * wave_turns * t_front_hero
 
     def _wave_r(t: float) -> float:
-        base = 0.242 * (1.0 - t) + 0.218 * t
-        # Dynamic orbital swell around the lower-mid hero sweep, tightening gracefully at crown
-        swell = 0.036 * math.exp(-((t - 0.34) / 0.24) ** 2)
-        crown_tuck = -0.018 * max(0.0, (t - 0.80) / 0.20) ** 1.2
+        base = 0.236 * (1.0 - t) + 0.214 * t
+        swell = 0.040 * math.exp(-((t - 0.32) / 0.22) ** 2)
+        crown_tuck = -0.018 * max(0.0, (t - 0.78) / 0.22) ** 1.2
         return base + swell + crown_tuck
 
     waveform_ribbon = create_helix_ribbon(
@@ -974,40 +1101,38 @@ def _build_black_rook(
         z_end=wave_z_end,
         turns=wave_turns,
         lines=5,
-        line_radius=0.0028,
-        material=mats["glow"],
-        steps_per_turn=72,
+        line_radius=0.0018,
+        material=mats["wave_glow"],
+        steps_per_turn=76,
         phase=wave_phase,
-        ribbon_height=0.072,
+        ribbon_height=0.068,
         waveform_amp=0.0,
     )
     torso_parts.append(waveform_ribbon)
 
-    # 120 crisp, ultra-fine vertical equalizer/oscilloscope pulse bars riding inside the 5-line ribbon
+    # 136 razor-fine vertical oscilloscope spectrogram pulse bars inside the 5-line ribbon
     eq_bm = bmesh.new()
-    eq_count = 120
+    eq_count = 136
     for i in range(eq_count):
         t = (i + 0.5) / eq_count
         th = wave_phase + 2.0 * math.pi * wave_turns * t
         r = _wave_r(t)
         z = wave_z_start + (wave_z_end - wave_z_start) * t
 
-        # Smooth multi-harmonic oscilloscope amplitude envelope with lively bursts & valleys
         env = math.sin(math.pi * t) ** 0.35
-        burst = 0.50 + 0.50 * math.sin(t * 11.0 * math.pi + 0.25)
+        burst = 0.45 + 0.55 * math.sin(t * 13.0 * math.pi + 0.25)
         carrier = abs(
-            0.50 * math.sin(t * 53.0 * math.pi)
-            + 0.32 * math.cos(t * 89.0 * math.pi + 0.7)
-            + 0.18 * math.sin(t * 137.0 * math.pi)
+            0.52 * math.sin(t * 59.0 * math.pi)
+            + 0.30 * math.cos(t * 97.0 * math.pi + 0.7)
+            + 0.18 * math.sin(t * 149.0 * math.pi)
         )
-        bar_h = max(0.010, (0.014 + 0.064 * (0.25 + 0.75 * burst) * carrier) * env)
+        bar_h = max(0.009, (0.012 + 0.062 * (0.20 + 0.80 * burst) * carrier) * env)
 
         rot_m = Matrix.Rotation(th, 4, "Z")
-        # Local X = radial depth (0.0034), Local Y = tangential width (0.0026), Local Z = pulse height
         xform = (
             Matrix.Translation((r * math.cos(th), r * math.sin(th), z))
             @ rot_m
-            @ Matrix.Diagonal((0.0034, 0.0026, bar_h, 1.0))
+            @ Matrix.Diagonal((0.0024, 0.0019, bar_h, 1.0))
         )
         bmesh.ops.create_cube(eq_bm, size=1.0, matrix=xform)
 
@@ -1019,26 +1144,27 @@ def _build_black_rook(
     link_object(eq_obj)
     add_auto_uv(eq_obj, mode="BOX", scale=3.0)
     set_smooth(eq_obj, False)
-    assign_material(eq_obj, mats["glow"])
+    assign_material(eq_obj, mats["wave_glow"])
     torso_parts.append(eq_obj)
 
-    # 3. Sharp angular split obsidian battlements capping each of the 4 piers (head bone, z=1.10..1.35)
+    # 3. Razor-sharp asymmetrically beveled obsidian turret blades (head bone, z=1.10..1.36)
+    # Matches the iconic split diagonal-sloped architectural crown in `02_rook.png`!
     for p_idx, theta in enumerate(pillar_angles):
         cos_t = math.cos(theta)
         sin_t = math.sin(theta)
         rad_dir = Vector((cos_t, sin_t, 0.0))
         tan_dir = Vector((-sin_t, cos_t, 0.0))
 
-        # Lower shared faceted turret crown base atop each pier (z = 1.10 .. 1.225)
+        # Flared faceted crown collar atop each pier (z = 1.10 .. 1.215)
         base_specs = (
-            (1.100, 0.105, 0.218, 0.056, 0.088),
-            (1.145, 0.112, 0.230, 0.064, 0.098),
-            (1.222, 0.116, 0.228, 0.066, 0.098),
+            (1.100, 0.104, 0.214, 0.048, 0.078),
+            (1.148, 0.112, 0.232, 0.058, 0.094),
+            (1.215, 0.116, 0.230, 0.060, 0.094),
         )
         base_sections: list[list[tuple[float, float, float]]] = []
         for z, ri, ro, wi, wo in base_specs:
             cr = 0.010
-            cw = 0.010
+            cw = 0.009
             pts = [
                 rad_dir * ri - tan_dir * (wi - cw * 0.6) + Vector((0, 0, z)),
                 rad_dir * (ri + cr) - tan_dir * (wi + 0.004) + Vector((0, 0, z)),
@@ -1061,128 +1187,164 @@ def _build_black_rook(
             )
         )
 
-        # Twin stepped notched parapet teeth atop each turret base (clean U-notch between them!)
-        # Inner tooth (slightly taller, framing the central crystal) + outer stepped tooth
-        tooth_defs = (
-            ("Inner", -0.056, -0.010, 1.215, 1.350, 0.120, 0.224),
-            ("Outer", +0.022, +0.090, 1.215, 1.334, 0.128, 0.228),
+        # Mirror asymmetry left/right across the front gap so the crown frames the crystal symmetrically!
+        # Piers 0 & 2 vs 1 & 3 mirror their inner sloped blade toward the cardinal center-lines.
+        mirror = 1.0 if p_idx in (0, 2) else -1.0
+
+        # A) Sleek tall outer rectangular blade fin (sharp chamfered monolith, z = 1.21 .. 1.355)
+        ta0, ta1 = (0.022 * mirror, 0.092 * mirror)
+        if ta0 > ta1:
+            ta0, ta1 = ta1, ta0
+        outer_specs = (
+            (1.208, 0.132, 0.230, ta0, ta1),
+            (1.310, 0.140, 0.228, ta0 + 0.002, ta1 - 0.002),
+            (1.355, 0.148, 0.222, ta0 + 0.006, ta1 - 0.006),
         )
-        for t_tag, t0, t1, z0, z1, ri, ro in tooth_defs:
-            t_specs = (
-                (z0, ri, ro, t0, t1),
-                (z1 - 0.010, ri, ro, t0, t1),
-                (z1, ri + 0.006, ro - 0.007, t0 + 0.005, t1 - 0.005),
+        outer_secs: list[list[tuple[float, float, float]]] = []
+        for z, r_in, r_out, ta, tb in outer_specs:
+            outer_secs.append([
+                tuple(rad_dir * r_in + tan_dir * (ta + 0.004) + Vector((0, 0, z))),
+                tuple(rad_dir * (r_in + 0.005) + tan_dir * ta + Vector((0, 0, z))),
+                tuple(rad_dir * (r_out - 0.005) + tan_dir * ta + Vector((0, 0, z))),
+                tuple(rad_dir * r_out + tan_dir * (ta + 0.004) + Vector((0, 0, z))),
+                tuple(rad_dir * r_out + tan_dir * (tb - 0.004) + Vector((0, 0, z))),
+                tuple(rad_dir * (r_out - 0.005) + tan_dir * tb + Vector((0, 0, z))),
+                tuple(rad_dir * (r_in + 0.005) + tan_dir * tb + Vector((0, 0, z))),
+                tuple(rad_dir * r_in + tan_dir * (tb - 0.004) + Vector((0, 0, z))),
+            ])
+        head_parts.append(
+            create_lofted_mesh(
+                f"{prefix}_TurretOuterBlade_{p_idx}",
+                outer_secs,
+                material=mats["core"],
+                smooth=False,
+                uv_scale=2.0,
             )
-            t_sections: list[list[tuple[float, float, float]]] = []
-            for z, r_in, r_out, ta, tb in t_specs:
-                pts = [
-                    rad_dir * r_in + tan_dir * (ta + 0.004) + Vector((0, 0, z)),
-                    rad_dir * (r_in + 0.006) + tan_dir * ta + Vector((0, 0, z)),
-                    rad_dir * (r_out - 0.006) + tan_dir * ta + Vector((0, 0, z)),
-                    rad_dir * r_out + tan_dir * (ta + 0.004) + Vector((0, 0, z)),
-                    rad_dir * r_out + tan_dir * (tb - 0.004) + Vector((0, 0, z)),
-                    rad_dir * (r_out - 0.006) + tan_dir * tb + Vector((0, 0, z)),
-                    rad_dir * (r_in + 0.006) + tan_dir * tb + Vector((0, 0, z)),
-                    rad_dir * r_in + tan_dir * (tb - 0.004) + Vector((0, 0, z)),
-                ]
-                t_sections.append([tuple(p) for p in pts])
+        )
 
-            head_parts.append(
-                create_lofted_mesh(
-                    f"{prefix}_TurretTooth_{p_idx}_{t_tag}",
-                    t_sections,
-                    material=mats["core"],
-                    smooth=False,
-                    uv_scale=2.0,
-                )
+        # B) Dramatic diagonal-beveled inner spire blade leaning sharply around the hollow crystal well!
+        # Separated from the outer blade by a crisp deep vertical notch (matching `02_rook.png`!).
+        tb0, tb1 = (-0.088 * mirror, -0.014 * mirror)
+        if tb0 > tb1:
+            tb0, tb1 = tb1, tb0
+        # Bevel the inner-most edge sharply upward to a sleek angled chisel tip at z = 1.352
+        inner_tip_a = tb0 + 0.016 if mirror > 0 else tb0 + 0.004
+        inner_tip_b = tb1 - 0.004 if mirror > 0 else tb1 - 0.016
+        inner_specs = (
+            (1.208, 0.118, 0.224, tb0, tb1),
+            (1.292, 0.124, 0.218, tb0 + 0.004, tb1 - 0.004),
+            (1.352, 0.136, 0.205, inner_tip_a, inner_tip_b),
+        )
+        inner_secs: list[list[tuple[float, float, float]]] = []
+        for z, r_in, r_out, ta, tb in inner_specs:
+            inner_secs.append([
+                tuple(rad_dir * r_in + tan_dir * (ta + 0.004) + Vector((0, 0, z))),
+                tuple(rad_dir * (r_in + 0.005) + tan_dir * ta + Vector((0, 0, z))),
+                tuple(rad_dir * (r_out - 0.005) + tan_dir * ta + Vector((0, 0, z))),
+                tuple(rad_dir * r_out + tan_dir * (ta + 0.004) + Vector((0, 0, z))),
+                tuple(rad_dir * r_out + tan_dir * (tb - 0.004) + Vector((0, 0, z))),
+                tuple(rad_dir * (r_out - 0.005) + tan_dir * tb + Vector((0, 0, z))),
+                tuple(rad_dir * (r_in + 0.005) + tan_dir * tb + Vector((0, 0, z))),
+                tuple(rad_dir * r_in + tan_dir * (tb - 0.004) + Vector((0, 0, z))),
+            ])
+        head_parts.append(
+            create_lofted_mesh(
+                f"{prefix}_TurretInnerBlade_{p_idx}",
+                inner_secs,
+                material=mats["core"],
+                smooth=False,
+                uv_scale=2.0,
             )
+        )
 
-    # Subtle glowing cyan energy collar ring tucked inside the crown neck beneath the diamond
-    inner_glow_ring = create_lathed_mesh(
-        f"{prefix}_CrownInnerCyanRing",
-        [
-            (0.114, 1.132),
-            (0.122, 1.138),
-            (0.122, 1.148),
-            (0.114, 1.154),
-        ],
-        segments=16,
-        smooth=False,
-        material=mats["wire"],
-        cap_bottom=False,
-        cap_top=False,
-    )
-    head_parts.append(inner_glow_ring)
+    # Crisp 3-line horizontal glowing cyan energy collar tucked inside the upper crown embrasures
+    # (visible right through the front slot below the floating diamond, matching `02_rook.png`!)
+    for c_idx, cz in enumerate((1.148, 1.168, 1.188)):
+        collar_ring = create_lathed_mesh(
+            f"{prefix}_CrownCyanCollar_{c_idx}",
+            [
+                (0.146, cz - 0.0022),
+                (0.152, cz - 0.0014),
+                (0.152, cz + 0.0014),
+                (0.146, cz + 0.0022),
+            ],
+            segments=32,
+            smooth=False,
+            material=mats["wave_glow"],
+            cap_bottom=False,
+            cap_top=False,
+        )
+        head_parts.append(collar_ring)
 
-    # 4. Hovering faceted inner obsidian/steel core (z=0.66, weapon_arm)
-    #    + Levitating double-lattice cyan wireframe diamond crown (z=1.34, apex 1.45, weapon)
+    # 4. Hovering faceted gunmetal/silver-obsidian inner core (z=0.66, weapon_arm)
+    #    + Crisp faceted translucent-look cyan geodesic diamond crown (z=1.34, apex 1.45, weapon)
     inner_core = create_octahedron(
         f"{prefix}_InnerHoverCore",
         center=(0.0, 0.0, 0.660),
-        radius=0.055,
+        radius=0.058,
         z_stretch=1.55,
         wireframe=False,
-        material=mats["steel"],
+        material=mats["carved_steel"],
     )
     inner_core_rim = create_octahedron(
         f"{prefix}_InnerHoverRim",
         center=(0.0, 0.0, 0.660),
-        radius=0.063,
+        radius=0.064,
         z_stretch=1.55,
         wireframe=True,
-        wire_thickness=0.0036,
-        material=mats["wire"],
+        wire_thickness=0.0022,
+        material=mats["circuit_wire"],
     )
     arm_parts.extend([inner_core, inner_core_rim])
 
-    # Outer razor-sharp cyan wireframe octahedron (center z=1.34, r=0.076, z_stretch=1.45 -> apex 1.450!)
+    # Translucent-look faceted dark-teal inner octahedron body so EVERY triangular face reads cleanly!
+    crown_octa_body = create_octahedron(
+        f"{prefix}_CrownOctaBody",
+        center=(0.0, 0.0, 1.340),
+        radius=0.072,
+        z_stretch=1.48,
+        wireframe=False,
+        material=mats["crystal_face"],
+    )
+
+    # Razor-sharp glowing cyan wireframe lattice hugging the faceted octahedron edges
     crown_octa_outer = create_octahedron(
         f"{prefix}_CrownOctaOuterWire",
         center=(0.0, 0.0, 1.340),
         radius=0.076,
-        z_stretch=1.45,
+        z_stretch=1.48,
         wireframe=True,
-        wire_thickness=0.0040,
-        material=mats["glow"],
+        wire_thickness=0.0026,
+        material=mats["crystal_edge"],
     )
 
-    # Inner nested double-lattice cyan wireframe octahedron (rotated 45 deg around Z for crisp holographic depth)
+    # Secondary rotated 45-deg wireframe lattice creating the geodesic multi-facet pattern from `02_rook.png`
     crown_octa_inner = create_octahedron(
-        f"{prefix}_CrownOctaInnerWire",
+        f"{prefix}_CrownOctaGeodesicWire",
         center=(0.0, 0.0, 1.340),
-        radius=0.052,
-        z_stretch=1.45,
+        radius=0.066,
+        z_stretch=1.48,
         wireframe=True,
-        wire_thickness=0.0030,
-        material=mats["wire"],
+        wire_thickness=0.0020,
+        material=mats["crystal_edge"],
     )
     pivot_c = Vector((0.0, 0.0, 1.340))
     rot_45 = Matrix.Translation(pivot_c) @ Matrix.Rotation(math.pi * 0.25, 4, "Z") @ Matrix.Translation(-pivot_c)
     crown_octa_inner.data.transform(rot_45)
     crown_octa_inner.data.update()
 
-    # Crisp glowing translucent-look inner crystal core
-    crown_octa_core = create_octahedron(
-        f"{prefix}_CrownOctaCore",
-        center=(0.0, 0.0, 1.340),
-        radius=0.032,
-        z_stretch=1.45,
-        wireframe=False,
-        material=mats["glow"],
-    )
-
-    # 4 delicate tiny floating cyan shard motes orbiting the apex (matching 02_rook.png!)
+    # 4 delicate tiny floating cyan shard motes orbiting the apex (matching `02_rook.png`!)
     crown_motes = create_floating_motes(
         f"{prefix}_CrownShardMotes",
         [
-            (-0.088, -0.025, 1.425, 0.0095),
-            (+0.084, -0.022, 1.418, 0.0085),
-            (+0.068, +0.055, 1.434, 0.0080),
-            (-0.064, +0.052, 1.408, 0.0080),
+            (-0.082, -0.022, 1.425, 0.0078),
+            (+0.078, -0.020, 1.418, 0.0072),
+            (+0.062, +0.048, 1.434, 0.0068),
+            (-0.058, +0.045, 1.410, 0.0068),
         ],
-        material=mats["glow"],
+        material=mats["crystal_edge"],
     )
-    weapon_parts.extend([crown_octa_outer, crown_octa_inner, crown_octa_core, crown_motes])
+    weapon_parts.extend([crown_octa_body, crown_octa_outer, crown_octa_inner, crown_motes])
 
     return torso_parts, head_parts, arm_parts, weapon_parts
 
@@ -1196,14 +1358,15 @@ def build_piece(theme: str = "white") -> tuple[bpy.types.Object, list[bpy.types.
     prefix = f"{canon.capitalize()}_Rook"
     target_h = PIECE_METADATA["rook"]["target_height"]
 
-    pedestal = create_chess_pedestal(prefix, canon, scale_r=0.98, height=0.24, materials=mats)
-
     if canon == "white":
+        pedestal = create_chess_pedestal(prefix, canon, scale_r=0.98, height=0.24, materials=mats)
         torso_parts, head_parts, arm_parts, weapon_parts = _build_white_rook(prefix, mats)
         weapon_pivot = (0.0, 0.0, 1.21)
         weapon_tip = (0.0, -0.02, 1.45)
     else:
-        torso_parts, head_parts, arm_parts, weapon_parts = _build_black_rook(prefix, mats)
+        black_mats = _make_black_rook_materials(mats)
+        pedestal = _create_black_rook_pedestal(prefix, black_mats)
+        torso_parts, head_parts, arm_parts, weapon_parts = _build_black_rook(prefix, black_mats)
         weapon_pivot = (0.0, 0.0, 1.26)
         weapon_tip = (0.0, -0.02, 1.45)
 

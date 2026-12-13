@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-13T15:16:15.725284+00:00",
+  "generatedAt": "2026-12-13T15:31:49.982735+00:00",
   "themes": [
     {
       "id": "white",
@@ -231,8 +231,8 @@
       "themeLabel": "The Modern / Human\u00d7AI Symbiote",
       "modelPath": "/assets/models/black_rook.glb",
       "conceptPath": "/assets/concepts/02_rook.png",
-      "fileSizeBytes": 2946296,
-      "triangleCount": 18552,
+      "fileSizeBytes": 2898144,
+      "triangleCount": 21240,
       "jointCount": 6,
       "animations": [
         "idle",
@@ -241,15 +241,15 @@
         "shatter"
       ],
       "bbox": {
-        "minX": -0.35227,
-        "maxX": 0.35227,
+        "minX": -0.35108,
+        "maxX": 0.35108,
         "minY": 0.0,
         "maxY": 1.45,
-        "minZ": -0.35227,
-        "maxZ": 0.35227,
-        "width": 0.70453,
+        "minZ": -0.35108,
+        "maxZ": 0.35108,
+        "width": 0.70217,
         "height": 1.45,
-        "depth": 0.70453
+        "depth": 0.70217
       }
     },
     {
