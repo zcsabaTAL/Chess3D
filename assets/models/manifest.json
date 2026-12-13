@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-11T19:14:07.973675+00:00",
+  "generatedAt": "2026-12-13T14:59:33.034266+00:00",
   "themes": [
     {
       "id": "white",
@@ -28,8 +28,8 @@
       "themeLabel": "The Old / Human Artisanal",
       "modelPath": "/assets/models/white_pawn.glb",
       "conceptPath": "/assets/concepts/01_pawn.png",
-      "fileSizeBytes": 2657320,
-      "triangleCount": 18088,
+      "fileSizeBytes": 5283788,
+      "triangleCount": 18068,
       "jointCount": 6,
       "animations": [
         "idle",
@@ -38,15 +38,15 @@
         "shatter"
       ],
       "bbox": {
-        "minX": -0.3459,
-        "maxX": 0.43169,
+        "minX": -0.28356,
+        "maxX": 0.37131,
         "minY": 0.0,
         "maxY": 1.15,
-        "minZ": -0.3459,
-        "maxZ": 0.3459,
-        "width": 0.77759,
+        "minZ": -0.25317,
+        "maxZ": 0.25317,
+        "width": 0.65487,
         "height": 1.15,
-        "depth": 0.6918
+        "depth": 0.50633
       }
     },
     {
@@ -86,8 +86,8 @@
       "themeLabel": "The Old / Human Artisanal",
       "modelPath": "/assets/models/white_knight.glb",
       "conceptPath": "/assets/concepts/03_knight.png",
-      "fileSizeBytes": 2469220,
-      "triangleCount": 15532,
+      "fileSizeBytes": 5409648,
+      "triangleCount": 19043,
       "jointCount": 6,
       "animations": [
         "idle",
@@ -96,15 +96,15 @@
         "shatter"
       ],
       "bbox": {
-        "minX": -0.372,
-        "maxX": 0.372,
+        "minX": -0.39064,
+        "maxX": 0.39064,
         "minY": 0.0,
         "maxY": 1.55,
-        "minZ": -0.40397,
-        "maxZ": 0.46317,
-        "width": 0.744,
+        "minZ": -0.43366,
+        "maxZ": 0.43547,
+        "width": 0.78129,
         "height": 1.55,
-        "depth": 0.86713
+        "depth": 0.86913
       }
     },
     {
@@ -115,8 +115,8 @@
       "themeLabel": "The Old / Human Artisanal",
       "modelPath": "/assets/models/white_bishop.glb",
       "conceptPath": "/assets/concepts/04_bishop.png",
-      "fileSizeBytes": 2760888,
-      "triangleCount": 21692,
+      "fileSizeBytes": 5278476,
+      "triangleCount": 19480,
       "jointCount": 6,
       "animations": [
         "idle",
@@ -125,15 +125,15 @@
         "shatter"
       ],
       "bbox": {
-        "minX": -0.3613,
-        "maxX": 0.45018,
+        "minX": -0.43578,
+        "maxX": 0.31271,
         "minY": 0.0,
         "maxY": 1.7,
-        "minZ": -0.3613,
-        "maxZ": 0.3613,
-        "width": 0.81148,
+        "minZ": -0.31437,
+        "maxZ": 0.31437,
+        "width": 0.74849,
         "height": 1.7,
-        "depth": 0.7226
+        "depth": 0.62875
       }
     },
     {
@@ -144,8 +144,8 @@
       "themeLabel": "The Old / Human Artisanal",
       "modelPath": "/assets/models/white_queen.glb",
       "conceptPath": "/assets/concepts/05_queen.png",
-      "fileSizeBytes": 3029780,
-      "triangleCount": 27524,
+      "fileSizeBytes": 5939120,
+      "triangleCount": 19732,
       "jointCount": 6,
       "animations": [
         "idle",
@@ -154,15 +154,15 @@
         "shatter"
       ],
       "bbox": {
-        "minX": -0.40224,
-        "maxX": 0.47221,
+        "minX": -0.40832,
+        "maxX": 0.37398,
         "minY": 0.0,
         "maxY": 1.95,
-        "minZ": -0.40224,
-        "maxZ": 0.40224,
-        "width": 0.87445,
+        "minZ": -0.37396,
+        "maxZ": 0.43885,
+        "width": 0.7823,
         "height": 1.95,
-        "depth": 0.80449
+        "depth": 0.81281
       }
     },
     {
@@ -173,8 +173,8 @@
       "themeLabel": "The Old / Human Artisanal",
       "modelPath": "/assets/models/white_king.glb",
       "conceptPath": "/assets/concepts/06_king.png",
-      "fileSizeBytes": 2688752,
-      "triangleCount": 19108,
+      "fileSizeBytes": 5188352,
+      "triangleCount": 18604,
       "jointCount": 6,
       "animations": [
         "idle",
@@ -183,15 +183,15 @@
         "shatter"
       ],
       "bbox": {
-        "minX": -0.396,
-        "maxX": 0.41394,
+        "minX": -0.45791,
+        "maxX": 0.42209,
         "minY": 0.0,
         "maxY": 2.15,
-        "minZ": -0.396,
-        "maxZ": 0.396,
-        "width": 0.80994,
+        "minZ": -0.36435,
+        "maxZ": 0.36435,
+        "width": 0.88,
         "height": 2.15,
-        "depth": 0.792
+        "depth": 0.72871
       }
     },
     {
@@ -202,8 +202,8 @@
       "themeLabel": "The Modern / Human\u00d7AI Symbiote",
       "modelPath": "/assets/models/black_pawn.glb",
       "conceptPath": "/assets/concepts/01_pawn.png",
-      "fileSizeBytes": 3780656,
-      "triangleCount": 22087,
+      "fileSizeBytes": 4913160,
+      "triangleCount": 19777,
       "jointCount": 6,
       "animations": [
         "idle",
@@ -212,15 +212,15 @@
         "shatter"
       ],
       "bbox": {
-        "minX": -0.34346,
-        "maxX": 0.38452,
+        "minX": -0.33759,
+        "maxX": 0.28582,
         "minY": 0.0,
         "maxY": 1.15,
-        "minZ": -0.34346,
-        "maxZ": 0.34346,
-        "width": 0.72799,
+        "minZ": -0.26556,
+        "maxZ": 0.27681,
+        "width": 0.62341,
         "height": 1.15,
-        "depth": 0.68693
+        "depth": 0.54237
       }
     },
     {
@@ -260,8 +260,8 @@
       "themeLabel": "The Modern / Human\u00d7AI Symbiote",
       "modelPath": "/assets/models/black_knight.glb",
       "conceptPath": "/assets/concepts/03_knight.png",
-      "fileSizeBytes": 2408500,
-      "triangleCount": 12740,
+      "fileSizeBytes": 5293980,
+      "triangleCount": 19448,
       "jointCount": 6,
       "animations": [
         "idle",
@@ -270,15 +270,15 @@
         "shatter"
       ],
       "bbox": {
-        "minX": -0.372,
-        "maxX": 0.372,
+        "minX": -0.3387,
+        "maxX": 0.3426,
         "minY": 0.0,
         "maxY": 1.55,
-        "minZ": -0.61227,
-        "maxZ": 0.46334,
-        "width": 0.744,
+        "minZ": -0.49316,
+        "maxZ": 0.38684,
+        "width": 0.68131,
         "height": 1.55,
-        "depth": 1.07561
+        "depth": 0.88
       }
     },
     {
@@ -289,8 +289,8 @@
       "themeLabel": "The Modern / Human\u00d7AI Symbiote",
       "modelPath": "/assets/models/black_bishop.glb",
       "conceptPath": "/assets/concepts/04_bishop.png",
-      "fileSizeBytes": 2556172,
-      "triangleCount": 11080,
+      "fileSizeBytes": 4853556,
+      "triangleCount": 19032,
       "jointCount": 6,
       "animations": [
         "idle",
@@ -299,15 +299,15 @@
         "shatter"
       ],
       "bbox": {
-        "minX": -0.3566,
-        "maxX": 0.4725,
+        "minX": -0.31271,
+        "maxX": 0.48236,
         "minY": 0.0,
         "maxY": 1.7,
-        "minZ": -0.3566,
-        "maxZ": 0.3566,
-        "width": 0.8291,
+        "minZ": -0.30772,
+        "maxZ": 0.30772,
+        "width": 0.79507,
         "height": 1.7,
-        "depth": 0.7132
+        "depth": 0.61543
       }
     },
     {
@@ -318,8 +318,8 @@
       "themeLabel": "The Modern / Human\u00d7AI Symbiote",
       "modelPath": "/assets/models/black_queen.glb",
       "conceptPath": "/assets/concepts/05_queen.png",
-      "fileSizeBytes": 3661968,
-      "triangleCount": 23364,
+      "fileSizeBytes": 5657112,
+      "triangleCount": 19325,
       "jointCount": 6,
       "animations": [
         "idle",
@@ -328,15 +328,15 @@
         "shatter"
       ],
       "bbox": {
-        "minX": -0.372,
-        "maxX": 0.39104,
+        "minX": -0.46363,
+        "maxX": 0.37205,
         "minY": 0.0,
         "maxY": 1.95,
-        "minZ": -0.372,
-        "maxZ": 0.372,
-        "width": 0.76304,
+        "minZ": -0.36061,
+        "maxZ": 0.39874,
+        "width": 0.83568,
         "height": 1.95,
-        "depth": 0.744
+        "depth": 0.75935
       }
     },
     {
@@ -347,8 +347,8 @@
       "themeLabel": "The Modern / Human\u00d7AI Symbiote",
       "modelPath": "/assets/models/black_king.glb",
       "conceptPath": "/assets/concepts/06_king.png",
-      "fileSizeBytes": 3597964,
-      "triangleCount": 21030,
+      "fileSizeBytes": 5167796,
+      "triangleCount": 21214,
       "jointCount": 6,
       "animations": [
         "idle",
@@ -357,15 +357,15 @@
         "shatter"
       ],
       "bbox": {
-        "minX": -0.39629,
-        "maxX": 0.47035,
+        "minX": -0.42523,
+        "maxX": 0.43937,
         "minY": 0.0,
         "maxY": 2.15,
-        "minZ": -0.39629,
-        "maxZ": 0.39629,
-        "width": 0.86664,
+        "minZ": -0.40052,
+        "maxZ": 0.40052,
+        "width": 0.8646,
         "height": 2.15,
-        "depth": 0.79259
+        "depth": 0.80105
       }
     }
   ]

@@ -289,7 +289,39 @@ function tuneTemplateMaterials(root: THREE.Object3D): void {
 
       if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
 
-      if (mat.name.includes('Mat_White_Marble')) {
+      if (mat.name.includes('Mat_White_Sculpt_PBR')) {
+        // Front-projected sculpted White PBR: preserve per-pixel gold-vs-marble metallic/roughness
+        // maps and keep base color untinted (0xffffff) so reference art colors stay faithful.
+        mat.color.setHex(0xffffff);
+        mat.customProgramCacheKey = () => 'chess3d_white_sculpt_pbr_fresnel_v1';
+        mat.onBeforeCompile = (shader) => {
+          shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <emissivemap_fragment>',
+            `#include <emissivemap_fragment>
+             {
+               float fresnelRim = pow(1.0 - saturate(dot(normalize(normal), normalize(vViewPosition))), 3.0);
+               totalEmissiveRadiance += vec3(0.22, 0.15, 0.06) * fresnelRim;
+             }`,
+          );
+        };
+        mat.needsUpdate = true;
+      } else if (mat.name.includes('Mat_Black_Sculpt_PBR')) {
+        // Front-projected sculpted Black PBR: preserve per-pixel metallic/roughness maps and
+        // attach crisp cool cyan Fresnel silhouette rim.
+        mat.color.setHex(0xffffff);
+        mat.customProgramCacheKey = () => 'chess3d_black_sculpt_pbr_fresnel_v1';
+        mat.onBeforeCompile = (shader) => {
+          shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <emissivemap_fragment>',
+            `#include <emissivemap_fragment>
+             {
+               float fresnelRim = pow(1.0 - saturate(dot(normalize(normal), normalize(vViewPosition))), 2.8);
+               totalEmissiveRadiance += vec3(0.06, 0.42, 0.44) * fresnelRim;
+             }`,
+          );
+        };
+        mat.needsUpdate = true;
+      } else if (mat.name.includes('Mat_White_Marble')) {
         // Warm museum ivory-parchment tint preserving albedo detail, silky carved marble roughness,
         // and subtle warm amber Fresnel rim sheen without overhead specular glare.
         mat.color.multiply(new THREE.Color(0xf5e8d0));
@@ -731,7 +763,13 @@ export class PieceManager {
             : mesh.material
               ? [mesh.material]
               : [];
-          if (mats.some((m) => m && m.name.includes('Mat_Black_Obsidian'))) {
+          if (
+            mats.some(
+              (m) =>
+                m &&
+                (m.name.includes('Mat_Black_Obsidian') || m.name.includes('Mat_Black_Sculpt_PBR')),
+            )
+          ) {
             obsidianSkinnedMeshes.push(mesh as THREE.SkinnedMesh);
           }
         }

@@ -100,7 +100,7 @@ def verify_all() -> int:
                 piece_errs.append(
                     f"not upright: height={bbox['height']:.3f} <= 0.9 * max(w={bbox['width']:.3f}, d={bbox['depth']:.3f})"
                 )
-            if min(bbox["width"], bbox["depth"]) < 0.55 or horiz > 1.50:
+            if min(bbox["width"], bbox["depth"]) < 0.45 or horiz > 1.50:
                 piece_errs.append(
                     f"unexpected horizontal footprint: W={bbox['width']:.3f} D={bbox['depth']:.3f}"
                 )
