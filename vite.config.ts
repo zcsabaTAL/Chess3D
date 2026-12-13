@@ -257,6 +257,6 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     assetsDir: 'bundle',
-    sourcemap: true,
+    sourcemap: false,
   },
 });
