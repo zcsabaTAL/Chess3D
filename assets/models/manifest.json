@@ -1,0 +1,372 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-13T15:31:49.982735+00:00",
+  "themes": [
+    {
+      "id": "white",
+      "label": "The Old / Human Artisanal"
+    },
+    {
+      "id": "black",
+      "label": "The Modern / Human\u00d7AI Symbiote"
+    }
+  ],
+  "pieceOrder": [
+    "pawn",
+    "rook",
+    "knight",
+    "bishop",
+    "queen",
+    "king"
+  ],
+  "pieces": [
+    {
+      "id": "white_pawn",
+      "theme": "white",
+      "pieceType": "pawn",
+      "label": "Pawn",
+      "themeLabel": "The Old / Human Artisanal",
+      "modelPath": "/assets/models/white_pawn.glb",
+      "conceptPath": "/assets/concepts/01_pawn.png",
+      "fileSizeBytes": 5283788,
+      "triangleCount": 18068,
+      "jointCount": 6,
+      "animations": [
+        "idle",
+        "move",
+        "attack",
+        "shatter"
+      ],
+      "bbox": {
+        "minX": -0.28356,
+        "maxX": 0.37131,
+        "minY": 0.0,
+        "maxY": 1.15,
+        "minZ": -0.25317,
+        "maxZ": 0.25317,
+        "width": 0.65487,
+        "height": 1.15,
+        "depth": 0.50633
+      }
+    },
+    {
+      "id": "white_rook",
+      "theme": "white",
+      "pieceType": "rook",
+      "label": "Rook",
+      "themeLabel": "The Old / Human Artisanal",
+      "modelPath": "/assets/models/white_rook.glb",
+      "conceptPath": "/assets/concepts/02_rook.png",
+      "fileSizeBytes": 3161384,
+      "triangleCount": 31968,
+      "jointCount": 6,
+      "animations": [
+        "idle",
+        "move",
+        "attack",
+        "shatter"
+      ],
+      "bbox": {
+        "minX": -0.35272,
+        "maxX": 0.35272,
+        "minY": 0.0,
+        "maxY": 1.45,
+        "minZ": -0.35272,
+        "maxZ": 0.35272,
+        "width": 0.70543,
+        "height": 1.45,
+        "depth": 0.70543
+      }
+    },
+    {
+      "id": "white_knight",
+      "theme": "white",
+      "pieceType": "knight",
+      "label": "Knight",
+      "themeLabel": "The Old / Human Artisanal",
+      "modelPath": "/assets/models/white_knight.glb",
+      "conceptPath": "/assets/concepts/03_knight.png",
+      "fileSizeBytes": 5409648,
+      "triangleCount": 19043,
+      "jointCount": 6,
+      "animations": [
+        "idle",
+        "move",
+        "attack",
+        "shatter"
+      ],
+      "bbox": {
+        "minX": -0.39064,
+        "maxX": 0.39064,
+        "minY": 0.0,
+        "maxY": 1.55,
+        "minZ": -0.43366,
+        "maxZ": 0.43547,
+        "width": 0.78129,
+        "height": 1.55,
+        "depth": 0.86913
+      }
+    },
+    {
+      "id": "white_bishop",
+      "theme": "white",
+      "pieceType": "bishop",
+      "label": "Bishop",
+      "themeLabel": "The Old / Human Artisanal",
+      "modelPath": "/assets/models/white_bishop.glb",
+      "conceptPath": "/assets/concepts/04_bishop.png",
+      "fileSizeBytes": 5278476,
+      "triangleCount": 19480,
+      "jointCount": 6,
+      "animations": [
+        "idle",
+        "move",
+        "attack",
+        "shatter"
+      ],
+      "bbox": {
+        "minX": -0.43578,
+        "maxX": 0.31271,
+        "minY": 0.0,
+        "maxY": 1.7,
+        "minZ": -0.31437,
+        "maxZ": 0.31437,
+        "width": 0.74849,
+        "height": 1.7,
+        "depth": 0.62875
+      }
+    },
+    {
+      "id": "white_queen",
+      "theme": "white",
+      "pieceType": "queen",
+      "label": "Queen",
+      "themeLabel": "The Old / Human Artisanal",
+      "modelPath": "/assets/models/white_queen.glb",
+      "conceptPath": "/assets/concepts/05_queen.png",
+      "fileSizeBytes": 5939120,
+      "triangleCount": 19732,
+      "jointCount": 6,
+      "animations": [
+        "idle",
+        "move",
+        "attack",
+        "shatter"
+      ],
+      "bbox": {
+        "minX": -0.40832,
+        "maxX": 0.37398,
+        "minY": 0.0,
+        "maxY": 1.95,
+        "minZ": -0.37396,
+        "maxZ": 0.43885,
+        "width": 0.7823,
+        "height": 1.95,
+        "depth": 0.81281
+      }
+    },
+    {
+      "id": "white_king",
+      "theme": "white",
+      "pieceType": "king",
+      "label": "King",
+      "themeLabel": "The Old / Human Artisanal",
+      "modelPath": "/assets/models/white_king.glb",
+      "conceptPath": "/assets/concepts/06_king.png",
+      "fileSizeBytes": 5188352,
+      "triangleCount": 18604,
+      "jointCount": 6,
+      "animations": [
+        "idle",
+        "move",
+        "attack",
+        "shatter"
+      ],
+      "bbox": {
+        "minX": -0.45791,
+        "maxX": 0.42209,
+        "minY": 0.0,
+        "maxY": 2.15,
+        "minZ": -0.36435,
+        "maxZ": 0.36435,
+        "width": 0.88,
+        "height": 2.15,
+        "depth": 0.72871
+      }
+    },
+    {
+      "id": "black_pawn",
+      "theme": "black",
+      "pieceType": "pawn",
+      "label": "Pawn",
+      "themeLabel": "The Modern / Human\u00d7AI Symbiote",
+      "modelPath": "/assets/models/black_pawn.glb",
+      "conceptPath": "/assets/concepts/01_pawn.png",
+      "fileSizeBytes": 4913160,
+      "triangleCount": 19777,
+      "jointCount": 6,
+      "animations": [
+        "idle",
+        "move",
+        "attack",
+        "shatter"
+      ],
+      "bbox": {
+        "minX": -0.33759,
+        "maxX": 0.28582,
+        "minY": 0.0,
+        "maxY": 1.15,
+        "minZ": -0.26556,
+        "maxZ": 0.27681,
+        "width": 0.62341,
+        "height": 1.15,
+        "depth": 0.54237
+      }
+    },
+    {
+      "id": "black_rook",
+      "theme": "black",
+      "pieceType": "rook",
+      "label": "Rook",
+      "themeLabel": "The Modern / Human\u00d7AI Symbiote",
+      "modelPath": "/assets/models/black_rook.glb",
+      "conceptPath": "/assets/concepts/02_rook.png",
+      "fileSizeBytes": 2898144,
+      "triangleCount": 21240,
+      "jointCount": 6,
+      "animations": [
+        "idle",
+        "move",
+        "attack",
+        "shatter"
+      ],
+      "bbox": {
+        "minX": -0.35108,
+        "maxX": 0.35108,
+        "minY": 0.0,
+        "maxY": 1.45,
+        "minZ": -0.35108,
+        "maxZ": 0.35108,
+        "width": 0.70217,
+        "height": 1.45,
+        "depth": 0.70217
+      }
+    },
+    {
+      "id": "black_knight",
+      "theme": "black",
+      "pieceType": "knight",
+      "label": "Knight",
+      "themeLabel": "The Modern / Human\u00d7AI Symbiote",
+      "modelPath": "/assets/models/black_knight.glb",
+      "conceptPath": "/assets/concepts/03_knight.png",
+      "fileSizeBytes": 5293980,
+      "triangleCount": 19448,
+      "jointCount": 6,
+      "animations": [
+        "idle",
+        "move",
+        "attack",
+        "shatter"
+      ],
+      "bbox": {
+        "minX": -0.3387,
+        "maxX": 0.3426,
+        "minY": 0.0,
+        "maxY": 1.55,
+        "minZ": -0.49316,
+        "maxZ": 0.38684,
+        "width": 0.68131,
+        "height": 1.55,
+        "depth": 0.88
+      }
+    },
+    {
+      "id": "black_bishop",
+      "theme": "black",
+      "pieceType": "bishop",
+      "label": "Bishop",
+      "themeLabel": "The Modern / Human\u00d7AI Symbiote",
+      "modelPath": "/assets/models/black_bishop.glb",
+      "conceptPath": "/assets/concepts/04_bishop.png",
+      "fileSizeBytes": 4853556,
+      "triangleCount": 19032,
+      "jointCount": 6,
+      "animations": [
+        "idle",
+        "move",
+        "attack",
+        "shatter"
+      ],
+      "bbox": {
+        "minX": -0.31271,
+        "maxX": 0.48236,
+        "minY": 0.0,
+        "maxY": 1.7,
+        "minZ": -0.30772,
+        "maxZ": 0.30772,
+        "width": 0.79507,
+        "height": 1.7,
+        "depth": 0.61543
+      }
+    },
+    {
+      "id": "black_queen",
+      "theme": "black",
+      "pieceType": "queen",
+      "label": "Queen",
+      "themeLabel": "The Modern / Human\u00d7AI Symbiote",
+      "modelPath": "/assets/models/black_queen.glb",
+      "conceptPath": "/assets/concepts/05_queen.png",
+      "fileSizeBytes": 5657112,
+      "triangleCount": 19325,
+      "jointCount": 6,
+      "animations": [
+        "idle",
+        "move",
+        "attack",
+        "shatter"
+      ],
+      "bbox": {
+        "minX": -0.46363,
+        "maxX": 0.37205,
+        "minY": 0.0,
+        "maxY": 1.95,
+        "minZ": -0.36061,
+        "maxZ": 0.39874,
+        "width": 0.83568,
+        "height": 1.95,
+        "depth": 0.75935
+      }
+    },
+    {
+      "id": "black_king",
+      "theme": "black",
+      "pieceType": "king",
+      "label": "King",
+      "themeLabel": "The Modern / Human\u00d7AI Symbiote",
+      "modelPath": "/assets/models/black_king.glb",
+      "conceptPath": "/assets/concepts/06_king.png",
+      "fileSizeBytes": 5167796,
+      "triangleCount": 21214,
+      "jointCount": 6,
+      "animations": [
+        "idle",
+        "move",
+        "attack",
+        "shatter"
+      ],
+      "bbox": {
+        "minX": -0.42523,
+        "maxX": 0.43937,
+        "minY": 0.0,
+        "maxY": 2.15,
+        "minZ": -0.40052,
+        "maxZ": 0.40052,
+        "width": 0.8646,
+        "height": 2.15,
+        "depth": 0.80105
+      }
+    }
+  ]
+}
