@@ -318,6 +318,20 @@ export interface ChessGameAppCallbacks {
   ) => Promise<PromotionPiece | null>;
 }
 
+function detectMobileViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
+  const uaMobile =
+    typeof navigator !== 'undefined' &&
+    /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+  const smallScreen =
+    window.innerWidth <= 768 ||
+    (window.innerWidth <= 920 && window.innerHeight <= 500);
+  return coarse || uaMobile || smallScreen;
+}
+
 function easeOutCubic(t: number): number {
   const c = THREE.MathUtils.clamp(t, 0, 1);
   return 1 - Math.pow(1 - c, 3);
@@ -376,6 +390,8 @@ export class ChessGameApp {
   private promotionSeq = 0;
 
   // Game & visual settings
+  private readonly isMobileDevice: boolean;
+  private lastAspect = 1;
   private playerColor: ChessColor = 'w';
   private difficulty: AIDifficulty = 'tactical';
   private quality: VisualQuality = 'high';
@@ -506,9 +522,14 @@ export class ChessGameApp {
     this.manifest = manifest;
     this.callbacks = callbacks;
 
+    this.isMobileDevice = detectMobileViewport();
+    this.quality = this.isMobileDevice ? 'balanced' : 'high';
+
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 240);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const initialAspect = width / height;
+    this.lastAspect = initialAspect;
+    const dpr = this.computeEffectiveDpr();
 
     // 1. WebGLRenderer
     this.renderer = new THREE.WebGLRenderer({
@@ -543,11 +564,13 @@ export class ChessGameApp {
     this.scene.environmentIntensity = 0.28;
 
     // 3. Camera & OrbitControls (starts on Lobby cinematic orbit hero angle)
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100);
+    this.camera = new THREE.PerspectiveCamera(42, initialAspect, 0.1, 100);
+    this.updateCameraProjectionForAspect(initialAspect);
+    const initialLobbyOrbit = this.getEffectiveLobbyOrbit();
     this.camera.position.set(
-      Math.sin(this.lobbyOrbitAngle) * LOBBY_ORBIT_RADIUS,
-      LOBBY_ORBIT_HEIGHT,
-      Math.cos(this.lobbyOrbitAngle) * LOBBY_ORBIT_RADIUS,
+      Math.sin(this.lobbyOrbitAngle) * initialLobbyOrbit.radius,
+      initialLobbyOrbit.height,
+      Math.cos(this.lobbyOrbitAngle) * initialLobbyOrbit.radius,
     );
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -555,7 +578,7 @@ export class ChessGameApp {
     this.controls.dampingFactor = 0.06;
     this.controls.enablePan = false;
     this.controls.minDistance = 6.5;
-    this.controls.maxDistance = 24;
+    this.controls.maxDistance = 38;
     this.controls.minPolarAngle = 0.12;
     this.controls.maxPolarAngle = Math.PI * 0.46;
     this.controls.target.copy(LOBBY_ORBIT_TARGET);
@@ -564,7 +587,9 @@ export class ChessGameApp {
     this.controls.addEventListener('end', this.handleControlsEnd);
 
     // 4. HDR MSAA Post-Processing Pipeline (true HDR selective bloom: threshold > 1.0)
-    const samples = this.renderer.capabilities.isWebGL2 ? 4 : 0;
+    // Disable MSAA on HalfFloat RenderTarget on mobile/iOS WebKit to avoid Apple TBDR tile blackouts.
+    const samples =
+      this.renderer.capabilities.isWebGL2 && !this.isMobileDevice ? 4 : 0;
     this.composerTarget = new THREE.WebGLRenderTarget(width, height, {
       type: THREE.HalfFloatType,
       samples,
@@ -577,6 +602,7 @@ export class ChessGameApp {
       0.42,
       1.08,
     );
+    this.bloomPass.enabled = this.bloomEnabled && this.quality === 'high';
     this.composer.addPass(this.bloomPass);
     this.outputPass = new OutputPass();
     this.composer.addPass(this.outputPass);
@@ -588,6 +614,7 @@ export class ChessGameApp {
 
     // 6. World Subsystems (Cathedral, Board, 32 Skinned Pieces, Shatter VFX, Procedural Audio)
     this.environment = new SanctumEnvironment();
+    this.environment.setQuality(this.quality);
     this.board = new ChessBoard3D();
     this.pieceManager = new PieceManager();
     this.shatterSystem = new ShatterSystem();
@@ -738,7 +765,7 @@ export class ChessGameApp {
       ratedDifficulty,
       matchSideSwitched: this.matchSideSwitched,
       quality: this.quality,
-      bloomEnabled: this.bloomEnabled,
+      bloomEnabled: this.bloomEnabled && this.quality === 'high',
       cameraPreset: this.cameraPreset,
       isLoading: this.isLoading,
       loadProgress: this.loadProgress ? { ...this.loadProgress } : null,
@@ -1515,9 +1542,15 @@ export class ChessGameApp {
     this.emitState();
   }
 
+  private computeEffectiveDpr(): number {
+    const maxDpr = this.isMobileDevice || this.quality === 'balanced' ? 1.5 : 2;
+    return Math.min(window.devicePixelRatio || 1, maxDpr);
+  }
+
   private applyQualitySetting(quality: VisualQuality): void {
     this.quality = quality;
     this.environment.setQuality(quality);
+    this.bloomPass.enabled = this.bloomEnabled && quality === 'high';
 
     // Adjust directional shadow map crispness cleanly for high vs balanced
     const targetSize = quality === 'high' ? 2048 : 1024;
@@ -1528,12 +1561,21 @@ export class ChessGameApp {
         this.keyLight.shadow.map = null;
       }
     }
+
+    // Enforce DPR cap (<= 1.5 on mobile or balanced quality, <= 2 on desktop high)
+    const dpr = this.computeEffectiveDpr();
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(width, height, false);
+    this.composer.setPixelRatio(dpr);
+    this.composer.setSize(width, height);
   }
 
   public setBloomEnabled(enabled: boolean): void {
     if (this.disposed || this.bloomEnabled === enabled) return;
     this.bloomEnabled = enabled;
-    this.bloomPass.enabled = enabled;
+    this.bloomPass.enabled = enabled && this.quality === 'high';
     this.emitState();
   }
 
@@ -2377,7 +2419,8 @@ export class ChessGameApp {
     const keyLight = new THREE.DirectionalLight(0xffebd2, 1.78);
     keyLight.position.set(9.4, 7.8, 5.6);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(2048, 2048);
+    const shadowSize = this.quality === 'high' ? 2048 : 1024;
+    keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     keyLight.shadow.camera.near = 2;
     keyLight.shadow.camera.far = 28;
     keyLight.shadow.camera.left = -6.2;
@@ -3930,8 +3973,74 @@ export class ChessGameApp {
     }
   };
 
+  private updateCameraProjectionForAspect(aspect: number): void {
+    const safeAspect = Math.max(aspect, 0.25);
+    const targetFov =
+      safeAspect >= 1.0
+        ? 42
+        : 42 + Math.min(1, (1 - safeAspect) / 0.55) * 10;
+    this.camera.aspect = safeAspect;
+    this.camera.fov = targetFov;
+    this.camera.updateProjectionMatrix();
+  }
+
+  private getEffectiveCameraPose(preset: CameraPreset): CameraPose {
+    const basePose = CAMERA_PRESETS[preset];
+    const aspect = this.camera.aspect;
+    if (aspect >= 1.0) {
+      return {
+        position: basePose.position.clone(),
+        target: basePose.target.clone(),
+      };
+    }
+
+    const offset = basePose.position.clone().sub(basePose.target);
+    const baseDist = offset.length();
+    const vFovRad = THREE.MathUtils.degToRad(this.camera.fov);
+    const visibleWidthAtBase =
+      2 * baseDist * Math.tan(vFovRad * 0.5) * Math.max(aspect, 0.35);
+    const requiredWidth =
+      preset === 'top' ? 10.6 : preset === 'cinematic' ? 10.2 : 11.0;
+    const distScale =
+      visibleWidthAtBase < requiredWidth
+        ? Math.min(2.1, requiredWidth / visibleWidthAtBase)
+        : 1.0;
+
+    const target = basePose.target.clone();
+    if (preset !== 'top') {
+      target.y -= 0.25;
+    }
+    const position = target.clone().addScaledVector(offset, distScale);
+    return { position, target };
+  }
+
+  private getEffectiveLobbyOrbit(): { radius: number; height: number } {
+    const aspect = this.camera.aspect;
+    if (aspect >= 1.0) {
+      return { radius: LOBBY_ORBIT_RADIUS, height: LOBBY_ORBIT_HEIGHT };
+    }
+    const baseDist = Math.hypot(
+      LOBBY_ORBIT_RADIUS,
+      LOBBY_ORBIT_HEIGHT - LOBBY_ORBIT_TARGET.y,
+    );
+    const vFovRad = THREE.MathUtils.degToRad(this.camera.fov);
+    const visibleWidthAtBase =
+      2 * baseDist * Math.tan(vFovRad * 0.5) * Math.max(aspect, 0.35);
+    const requiredWidth = 10.6;
+    const scale =
+      visibleWidthAtBase < requiredWidth
+        ? Math.min(1.85, requiredWidth / visibleWidthAtBase)
+        : 1.0;
+    return {
+      radius: LOBBY_ORBIT_RADIUS * scale,
+      height:
+        LOBBY_ORBIT_TARGET.y +
+        (LOBBY_ORBIT_HEIGHT - LOBBY_ORBIT_TARGET.y) * scale,
+    };
+  }
+
   private startCameraTransition(preset: CameraPreset, duration: number): void {
-    const pose = CAMERA_PRESETS[preset];
+    const pose = this.getEffectiveCameraPose(preset);
     this.cameraTransition = {
       startPos: this.camera.position.clone(),
       endPos: pose.position.clone(),
@@ -3964,15 +4073,28 @@ export class ChessGameApp {
     if (this.disposed) return;
     const width = Math.max(this.container.clientWidth, 1);
     const height = Math.max(this.container.clientHeight, 1);
+    const nextAspect = width / height;
+    const prevAspect = this.lastAspect;
+    this.lastAspect = nextAspect;
 
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
+    this.updateCameraProjectionForAspect(nextAspect);
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = this.computeEffectiveDpr();
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
     this.composer.setPixelRatio(dpr);
     this.composer.setSize(width, height);
+
+    const crossedOrientation = (prevAspect < 1.0) !== (nextAspect < 1.0);
+    const significantPortraitResize =
+      nextAspect < 1.0 && Math.abs(nextAspect - prevAspect) > 0.04;
+    if (
+      !this.inLobby &&
+      !this.isUserDraggingCamera &&
+      (crossedOrientation || significantPortraitResize)
+    ) {
+      this.startCameraTransition(this.cameraPreset, 0.35);
+    }
   }
 
   private emitState(): void {
@@ -3989,10 +4111,11 @@ export class ChessGameApp {
 
     if (this.inLobby && !this.isUserDraggingCamera && !this.cameraTransition) {
       this.lobbyOrbitAngle += delta * LOBBY_ORBIT_SPEED;
+      const lobbyOrbit = this.getEffectiveLobbyOrbit();
       this.lobbyScratchPos.set(
-        Math.sin(this.lobbyOrbitAngle) * LOBBY_ORBIT_RADIUS,
-        LOBBY_ORBIT_HEIGHT,
-        Math.cos(this.lobbyOrbitAngle) * LOBBY_ORBIT_RADIUS,
+        Math.sin(this.lobbyOrbitAngle) * lobbyOrbit.radius,
+        lobbyOrbit.height,
+        Math.cos(this.lobbyOrbitAngle) * lobbyOrbit.radius,
       );
       const blend = 1 - Math.exp(-3.2 * delta);
       this.camera.position.lerp(this.lobbyScratchPos, blend);
@@ -4023,9 +4146,10 @@ export class ChessGameApp {
     }
 
     try {
-      if (this.bloomEnabled) {
+      if (this.bloomEnabled && this.quality === 'high') {
         this.composer.render();
       } else {
+        this.renderer.setRenderTarget(null);
         this.renderer.render(this.scene, this.camera);
       }
     } finally {

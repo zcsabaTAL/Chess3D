@@ -293,13 +293,15 @@ function tuneTemplateMaterials(root: THREE.Object3D): void {
         // Front-projected sculpted White PBR: preserve per-pixel gold-vs-marble metallic/roughness
         // maps and keep base color untinted (0xffffff) so reference art colors stay faithful.
         mat.color.setHex(0xffffff);
-        mat.customProgramCacheKey = () => 'chess3d_white_sculpt_pbr_fresnel_v1';
+        mat.customProgramCacheKey = () => 'chess3d_white_sculpt_pbr_fresnel_v2';
         mat.onBeforeCompile = (shader) => {
           shader.fragmentShader = shader.fragmentShader.replace(
             '#include <emissivemap_fragment>',
             `#include <emissivemap_fragment>
              {
-               float fresnelRim = pow(1.0 - saturate(dot(normalize(normal), normalize(vViewPosition))), 3.0);
+               vec3 safeN = normalize(length(normal) > 1e-6 ? normal : vec3(0.0, 1.0, 0.0));
+               vec3 safeV = normalize(length(vViewPosition) > 1e-6 ? vViewPosition : vec3(0.0, 0.0, 1.0));
+               float fresnelRim = pow(max(1e-4, 1.0 - saturate(dot(safeN, safeV))), 3.0);
                totalEmissiveRadiance += vec3(0.22, 0.15, 0.06) * fresnelRim;
              }`,
           );
@@ -309,13 +311,15 @@ function tuneTemplateMaterials(root: THREE.Object3D): void {
         // Front-projected sculpted Black PBR: preserve per-pixel metallic/roughness maps and
         // attach crisp cool cyan Fresnel silhouette rim.
         mat.color.setHex(0xffffff);
-        mat.customProgramCacheKey = () => 'chess3d_black_sculpt_pbr_fresnel_v1';
+        mat.customProgramCacheKey = () => 'chess3d_black_sculpt_pbr_fresnel_v2';
         mat.onBeforeCompile = (shader) => {
           shader.fragmentShader = shader.fragmentShader.replace(
             '#include <emissivemap_fragment>',
             `#include <emissivemap_fragment>
              {
-               float fresnelRim = pow(1.0 - saturate(dot(normalize(normal), normalize(vViewPosition))), 2.8);
+               vec3 safeN = normalize(length(normal) > 1e-6 ? normal : vec3(0.0, 1.0, 0.0));
+               vec3 safeV = normalize(length(vViewPosition) > 1e-6 ? vViewPosition : vec3(0.0, 0.0, 1.0));
+               float fresnelRim = pow(max(1e-4, 1.0 - saturate(dot(safeN, safeV))), 2.8);
                totalEmissiveRadiance += vec3(0.06, 0.42, 0.44) * fresnelRim;
              }`,
           );
@@ -332,13 +336,15 @@ function tuneTemplateMaterials(root: THREE.Object3D): void {
           mat.roughnessMap = null;
         }
         mat.roughness = 0.44;
-        mat.customProgramCacheKey = () => 'chess3d_white_marble_fresnel_v1';
+        mat.customProgramCacheKey = () => 'chess3d_white_marble_fresnel_v2';
         mat.onBeforeCompile = (shader) => {
           shader.fragmentShader = shader.fragmentShader.replace(
             '#include <emissivemap_fragment>',
             `#include <emissivemap_fragment>
              {
-               float fresnelRim = pow(1.0 - saturate(dot(normalize(normal), normalize(vViewPosition))), 3.0);
+               vec3 safeN = normalize(length(normal) > 1e-6 ? normal : vec3(0.0, 1.0, 0.0));
+               vec3 safeV = normalize(length(vViewPosition) > 1e-6 ? vViewPosition : vec3(0.0, 0.0, 1.0));
+               float fresnelRim = pow(max(1e-4, 1.0 - saturate(dot(safeN, safeV))), 3.0);
                totalEmissiveRadiance += vec3(0.32, 0.21, 0.09) * fresnelRim;
              }`,
           );
@@ -367,13 +373,15 @@ function tuneTemplateMaterials(root: THREE.Object3D): void {
         }
         mat.roughness = 0.36;
         mat.metalness = 0.26;
-        mat.customProgramCacheKey = () => 'chess3d_black_obsidian_fresnel_v1';
+        mat.customProgramCacheKey = () => 'chess3d_black_obsidian_fresnel_v2';
         mat.onBeforeCompile = (shader) => {
           shader.fragmentShader = shader.fragmentShader.replace(
             '#include <emissivemap_fragment>',
             `#include <emissivemap_fragment>
              {
-               float fresnelRim = pow(1.0 - saturate(dot(normalize(normal), normalize(vViewPosition))), 2.8);
+               vec3 safeN = normalize(length(normal) > 1e-6 ? normal : vec3(0.0, 1.0, 0.0));
+               vec3 safeV = normalize(length(vViewPosition) > 1e-6 ? vViewPosition : vec3(0.0, 0.0, 1.0));
+               float fresnelRim = pow(max(1e-4, 1.0 - saturate(dot(safeN, safeV))), 2.8);
                totalEmissiveRadiance += vec3(0.06, 0.42, 0.44) * fresnelRim;
              }`,
           );

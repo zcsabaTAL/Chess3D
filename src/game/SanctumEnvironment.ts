@@ -161,8 +161,10 @@ function createGodRayMaterial(colorHex: number, intensity: number): THREE.Shader
       void main() {
         vUv = uv;
         vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        vViewNormal = normalize(normalMatrix * normal);
-        vViewDir = normalize(-mvPos.xyz);
+        vec3 rawN = normalMatrix * normal;
+        vViewNormal = normalize(length(rawN) > 1e-6 ? rawN : vec3(0.0, 1.0, 0.0));
+        vec3 rawV = -mvPos.xyz;
+        vViewDir = normalize(length(rawV) > 1e-6 ? rawV : vec3(0.0, 0.0, 1.0));
         gl_Position = projectionMatrix * mvPos;
       }
     `,
@@ -191,7 +193,9 @@ function createGodRayMaterial(colorHex: number, intensity: number): THREE.Shader
       }
 
       void main() {
-        float fresnel = pow(abs(dot(normalize(vViewNormal), normalize(vViewDir))), 2.15);
+        vec3 safeN = normalize(length(vViewNormal) > 1e-6 ? vViewNormal : vec3(0.0, 1.0, 0.0));
+        vec3 safeV = normalize(length(vViewDir) > 1e-6 ? vViewDir : vec3(0.0, 0.0, 1.0));
+        float fresnel = pow(max(1e-4, abs(dot(safeN, safeV))), 2.15);
         float verticalFade = smoothstep(0.0, 0.30, vUv.y) * smoothstep(1.0, 0.12, vUv.y);
         float streak1 = noise(vec2(vUv.x * 7.0 + uTime * 0.08, vUv.y * 2.5 - uTime * 0.12));
         float streak2 = noise(vec2(vUv.x * 13.0 - uTime * 0.05, vUv.y * 4.0 - uTime * 0.18));
@@ -316,7 +320,7 @@ function createMidlineSeamMaterial(): THREE.ShaderMaterial {
         float coreZ = smoothstep(0.5, 0.0, abs(vUv.y - 0.5));
         float pulse = 0.82 + 0.18 * sin(uTime * 1.4 + distX * 6.0);
         vec3 col = mix(uCoolColor, uWarmColor, smoothstep(0.25, 0.75, vUv.y));
-        float alpha = outerMask * pow(coreZ, 1.8) * pulse * uIntensity;
+        float alpha = outerMask * pow(max(1e-4, coreZ), 1.8) * pulse * uIntensity;
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -982,8 +986,8 @@ export class SanctumEnvironment {
       depthWrite: false,
     });
 
-    const radius = 16.2;
-    const baseY = 8.4;
+    const radius = 26.5;
+    const baseY = 14.5;
     const waveAmp = 0.95;
     const lineSpacing = 0.14;
     const samples = 56;

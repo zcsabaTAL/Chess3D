@@ -331,6 +331,12 @@ export class GameUI {
   // Overlap-free Flex HUD root & Topbar (hidden while in Lobby)
   private readonly hudRoot: HTMLElement;
   private readonly topbar: HTMLElement;
+  private readonly hudFlow: HTMLElement;
+  private readonly mobileTurnChip: HTMLElement;
+  private readonly mobileTurnDot: HTMLElement;
+  private readonly mobileTurnLabel: HTMLElement;
+  private readonly mobileQuickMuteBtn: HTMLButtonElement;
+  private readonly mobileMenuToggleBtn: HTMLButtonElement;
   private readonly lobbyBtn: HTMLButtonElement;
   private readonly openingsModeBtn: HTMLButtonElement;
   private readonly puzzlesModeBtn: HTMLButtonElement;
@@ -364,6 +370,8 @@ export class GameUI {
 
   // Compact Captured Pieces & Material Tray
   private readonly capturedTray: HTMLElement;
+  private readonly capturedWhiteRow: HTMLElement;
+  private readonly capturedBlackRow: HTMLElement;
   private readonly capturedWhitePieces: HTMLElement;
   private readonly capturedBlackPieces: HTMLElement;
   private readonly advWhiteBadge: HTMLElement;
@@ -600,6 +608,7 @@ export class GameUI {
   private puzzleRightCollapsed = false;
   private trainerLeftCollapsed = false;
   private trainerRightCollapsed = false;
+  private mobileDrawerOpen = false;
   private lastPuzzleWasRushOver = false;
 
   // Two-step confirmation & feedback timers
@@ -627,17 +636,55 @@ export class GameUI {
     this.topbar.dataset.testid = 'game-topbar';
 
     const leftCluster = el('div', 'topbar-cluster topbar-left');
+    const mobileHeaderRow = el('div', 'topbar-mobile-header');
     const brand = el('div', 'arena-brand');
     const brandDot = el('span', 'arena-brand-dot');
     brandDot.setAttribute('aria-hidden', 'true');
     const brandName = el('span', 'arena-brand-name', 'CHESS 3D');
     brand.append(brandDot, brandName);
 
+    const mobileHeaderMeta = el('div', 'topbar-mobile-meta');
+    this.mobileTurnChip = el('span', 'mobile-turn-chip');
+    this.mobileTurnChip.dataset.testid = 'mobile-turn-chip';
+    this.mobileTurnDot = el('span', 'turn-dot turn-dot-white');
+    this.mobileTurnDot.setAttribute('aria-hidden', 'true');
+    this.mobileTurnLabel = el('span', 'mobile-turn-label', `${STARTING_ELO} Elo`);
+    this.mobileTurnChip.append(this.mobileTurnDot, this.mobileTurnLabel);
+
+    this.mobileQuickMuteBtn = el('button', 'game-btn mobile-quick-mute', '🔊');
+    this.mobileQuickMuteBtn.type = 'button';
+    this.mobileQuickMuteBtn.dataset.testid = 'mobile-quick-mute';
+    this.mobileQuickMuteBtn.setAttribute('aria-pressed', 'false');
+    this.mobileQuickMuteBtn.setAttribute('aria-label', 'Mute audio (M)');
+    this.mobileQuickMuteBtn.title = 'Toggle Audio (M)';
+    this.mobileQuickMuteBtn.addEventListener('click', () => {
+      this.handlers.onToggleMute();
+    });
+
+    this.mobileMenuToggleBtn = el('button', 'game-btn mobile-menu-toggle', '☰ Menu');
+    this.mobileMenuToggleBtn.type = 'button';
+    this.mobileMenuToggleBtn.dataset.testid = 'mobile-menu-toggle';
+    this.mobileMenuToggleBtn.setAttribute('aria-expanded', 'false');
+    this.mobileMenuToggleBtn.setAttribute('aria-label', 'Open menu');
+    this.mobileMenuToggleBtn.addEventListener('click', () => {
+      this.setMobileDrawerOpen(!this.mobileDrawerOpen);
+    });
+
+    mobileHeaderMeta.append(
+      this.mobileTurnChip,
+      this.mobileQuickMuteBtn,
+      this.mobileMenuToggleBtn,
+    );
+    mobileHeaderRow.append(brand, mobileHeaderMeta);
+
+    const navCluster = el('div', 'topbar-nav-items');
+
     this.lobbyBtn = el('button', 'game-btn game-btn-lobby', 'Lobby');
     this.lobbyBtn.type = 'button';
     this.lobbyBtn.dataset.testid = 'btn-lobby';
     this.lobbyBtn.addEventListener('click', () => {
       this.disarmResign();
+      this.setMobileDrawerOpen(false);
       this.handlers.onOpenLobby();
     });
 
@@ -645,6 +692,7 @@ export class GameUI {
     this.openingsModeBtn.type = 'button';
     this.openingsModeBtn.dataset.testid = 'mode-openings';
     this.openingsModeBtn.addEventListener('click', () => {
+      this.setMobileDrawerOpen(false);
       if (this.currentInOpeningTrainer) return;
       this.disarmResign();
       this.handlers.onOpenOpeningTrainer();
@@ -654,6 +702,7 @@ export class GameUI {
     this.puzzlesModeBtn.type = 'button';
     this.puzzlesModeBtn.dataset.testid = 'mode-puzzles';
     this.puzzlesModeBtn.addEventListener('click', () => {
+      this.setMobileDrawerOpen(false);
       if (this.currentInPuzzleTrainer) return;
       this.disarmResign();
       this.handlers.onOpenPuzzleTrainer();
@@ -664,16 +713,17 @@ export class GameUI {
     inspectorModeBtn.dataset.testid = 'mode-inspector';
     inspectorModeBtn.addEventListener('click', () => {
       this.disarmResign();
+      this.setMobileDrawerOpen(false);
       this.handlers.onSwitchToInspector();
     });
 
-    leftCluster.append(
-      brand,
+    navCluster.append(
       this.lobbyBtn,
       this.openingsModeBtn,
       this.puzzlesModeBtn,
       inspectorModeBtn,
     );
+    leftCluster.append(mobileHeaderRow, navCluster);
 
     const actionsCluster = el('div', 'topbar-cluster topbar-actions');
 
@@ -682,6 +732,7 @@ export class GameUI {
     this.trainerToArenaBtn.dataset.testid = 'btn-trainer-to-arena';
     this.trainerToArenaBtn.hidden = true;
     this.trainerToArenaBtn.addEventListener('click', () => {
+      this.setMobileDrawerOpen(false);
       if (this.currentInPuzzleTrainer) {
         this.handlers.onExitPuzzleToArena();
       } else {
@@ -698,6 +749,7 @@ export class GameUI {
     this.playSideText = el('span', 'side-label', 'Play as White');
     this.playSideBtn.append(this.playSideDot, this.playSideText);
     this.playSideBtn.addEventListener('click', () => {
+      this.setMobileDrawerOpen(false);
       const next: ChessColor = this.currentPlayerColor === 'w' ? 'b' : 'w';
       this.handlers.onTogglePlayerColor(next);
     });
@@ -714,6 +766,7 @@ export class GameUI {
     }
     this.difficultySelect.value = 'tactical';
     this.difficultySelect.addEventListener('change', () => {
+      this.setMobileDrawerOpen(false);
       this.handlers.onChangeDifficulty(this.difficultySelect.value as AIDifficulty);
     });
 
@@ -722,13 +775,19 @@ export class GameUI {
     this.aiMoveBtn.dataset.testid = 'btn-ai-move';
     this.aiMoveBtn.title =
       'Ask AI to play a move for you (-20% max Elo gain this match)';
-    this.aiMoveBtn.addEventListener('click', () => this.handlers.onTriggerAIMove());
+    this.aiMoveBtn.addEventListener('click', () => {
+      this.setMobileDrawerOpen(false);
+      this.handlers.onTriggerAIMove();
+    });
 
     this.undoBtn = el('button', 'game-btn', 'Undo');
     this.undoBtn.type = 'button';
     this.undoBtn.dataset.testid = 'btn-undo';
     this.undoBtn.title = 'Undo last move (-10% max Elo gain this match)';
-    this.undoBtn.addEventListener('click', () => this.handlers.onUndo());
+    this.undoBtn.addEventListener('click', () => {
+      this.setMobileDrawerOpen(false);
+      this.handlers.onUndo();
+    });
 
     // Two-step safe Resign button
     this.resignBtn = el('button', 'game-btn game-btn-danger', 'Resign');
@@ -743,6 +802,7 @@ export class GameUI {
         this.armResign();
       } else {
         this.disarmResign();
+        this.setMobileDrawerOpen(false);
         this.handlers.onResign();
       }
     });
@@ -752,6 +812,7 @@ export class GameUI {
     this.newGameBtn.dataset.testid = 'btn-new-game';
     this.newGameBtn.addEventListener('click', () => {
       this.disarmResign();
+      this.setMobileDrawerOpen(false);
       this.handlers.onNewGame();
     });
 
@@ -806,14 +867,14 @@ export class GameUI {
     this.topbar.append(leftCluster, actionsCluster);
 
     // 3. Flow HUD Row beneath Topbar (left-aligned Captured Tray + centered Status & Telemetry)
-    const hudFlow = el('div', 'game-hud-flow');
+    this.hudFlow = el('div', 'game-hud-flow is-hud-hidden');
 
     // Compact Captured Pieces & Material Tray (left)
-    this.capturedTray = el('aside', 'captured-tray is-hud-hidden');
+    this.capturedTray = el('aside', 'captured-tray is-empty is-hud-hidden');
     this.capturedTray.dataset.testid = 'captured-tray';
     this.capturedTray.setAttribute('aria-label', 'Captured Pieces and Recent Moves');
 
-    const whiteRow = el('div', 'captured-row captured-row-white');
+    this.capturedWhiteRow = el('div', 'captured-row captured-row-white is-empty');
     const whiteHead = el('div', 'captured-row-head');
     const whiteDot = el('span', 'side-dot side-dot-white');
     whiteDot.setAttribute('aria-hidden', 'true');
@@ -824,9 +885,9 @@ export class GameUI {
     whiteHead.append(whiteDot, whiteTag, this.advWhiteBadge);
     this.capturedWhitePieces = el('div', 'captured-glyphs is-empty', '·');
     this.capturedWhitePieces.dataset.testid = 'captured-white-pieces';
-    whiteRow.append(whiteHead, this.capturedWhitePieces);
+    this.capturedWhiteRow.append(whiteHead, this.capturedWhitePieces);
 
-    const blackRow = el('div', 'captured-row captured-row-black');
+    this.capturedBlackRow = el('div', 'captured-row captured-row-black is-empty');
     const blackHead = el('div', 'captured-row-head');
     const blackDot = el('span', 'side-dot side-dot-black');
     blackDot.setAttribute('aria-hidden', 'true');
@@ -837,7 +898,7 @@ export class GameUI {
     blackHead.append(blackDot, blackTag, this.advBlackBadge);
     this.capturedBlackPieces = el('div', 'captured-glyphs is-empty', '·');
     this.capturedBlackPieces.dataset.testid = 'captured-black-pieces';
-    blackRow.append(blackHead, this.capturedBlackPieces);
+    this.capturedBlackRow.append(blackHead, this.capturedBlackPieces);
 
     this.recentMovesWrap = el('div', 'recent-moves-wrap');
     this.recentMovesWrap.hidden = true;
@@ -846,7 +907,11 @@ export class GameUI {
     this.recentMovesList.dataset.testid = 'recent-moves';
     this.recentMovesWrap.append(movesHeading, this.recentMovesList);
 
-    this.capturedTray.append(whiteRow, blackRow, this.recentMovesWrap);
+    this.capturedTray.append(
+      this.capturedWhiteRow,
+      this.capturedBlackRow,
+      this.recentMovesWrap,
+    );
 
     // Centered Status Pill + Live Elo / Timer / Max-Gain Telemetry Strip
     const centerStack = el('div', 'hud-center-stack');
@@ -917,8 +982,8 @@ export class GameUI {
     );
 
     centerStack.append(this.statusPill, this.telemetryStrip);
-    hudFlow.append(this.capturedTray, centerStack);
-    this.hudRoot.append(this.topbar, hudFlow);
+    this.hudFlow.append(this.capturedTray, centerStack);
+    this.hudRoot.append(this.topbar, this.hudFlow);
     rootOverlayHost.append(this.hudRoot);
 
     // 5. Bottom-Left Compact Camera & Visual Pills
@@ -2645,6 +2710,7 @@ export class GameUI {
     rootOverlayHost.append(this.puzzleHud);
 
     window.addEventListener('keydown', this.handleKeyDown);
+    document.addEventListener('pointerdown', this.handleDocumentPointerDown);
   }
 
   public promptPromotion(
@@ -2672,6 +2738,8 @@ export class GameUI {
 
   public syncState(state: GameUIState): void {
     const prevInLobby = this.currentInLobby;
+    const prevInOpeningTrainer = this.currentInOpeningTrainer;
+    const prevInPuzzleTrainer = this.currentInPuzzleTrainer;
     const prevPlayerColor = this.currentPlayerColor;
     const prevDifficulty = this.currentDifficulty;
 
@@ -2682,6 +2750,33 @@ export class GameUI {
     this.currentInOpeningTrainer = state.inOpeningTrainer;
     this.currentInPuzzleTrainer = state.inPuzzleTrainer;
     this.currentShowEndgameOverlay = state.showEndgameOverlay;
+
+    const enteredOpeningTrainer =
+      state.inOpeningTrainer &&
+      !state.inLobby &&
+      (!prevInOpeningTrainer || prevInLobby);
+    const enteredPuzzleTrainer =
+      state.inPuzzleTrainer &&
+      !state.inLobby &&
+      (!prevInPuzzleTrainer || prevInLobby);
+
+    if (
+      state.inLobby ||
+      state.showEndgameOverlay ||
+      enteredOpeningTrainer ||
+      enteredPuzzleTrainer
+    ) {
+      this.setMobileDrawerOpen(false);
+    }
+
+    if (this.isMobileViewport()) {
+      if (enteredOpeningTrainer) {
+        this.setOpeningListCollapsed(true);
+      }
+      if (enteredPuzzleTrainer) {
+        this.setPuzzleListCollapsed(true);
+      }
+    }
 
     const shouldSyncLobbyDraft =
       !this.lobbyDraftInitialized ||
@@ -2709,6 +2804,8 @@ export class GameUI {
     this.hudRoot.setAttribute('aria-hidden', String(hideArenaHud));
     this.topbar.classList.toggle('is-hud-hidden', hideArenaHud);
     this.topbar.setAttribute('aria-hidden', String(hideArenaHud));
+    this.hudFlow.classList.toggle('is-hud-hidden', hideMatchHud);
+    this.hudFlow.setAttribute('aria-hidden', String(hideMatchHud));
     this.statusPill.classList.toggle('is-hud-hidden', hideMatchHud);
     this.telemetryStrip.classList.toggle('is-hud-hidden', hideMatchHud);
     this.capturedTray.classList.toggle('is-hud-hidden', hideMatchHud);
@@ -2772,6 +2869,14 @@ export class GameUI {
     );
     this.muteIcon.textContent = state.isMuted ? '🔇' : '🔊';
     this.muteLabel.textContent = state.isMuted ? 'Muted' : 'Sound';
+
+    this.mobileQuickMuteBtn.classList.toggle('is-muted', state.isMuted);
+    this.mobileQuickMuteBtn.setAttribute('aria-pressed', String(state.isMuted));
+    this.mobileQuickMuteBtn.setAttribute(
+      'aria-label',
+      state.isMuted ? 'Unmute audio (M)' : 'Mute audio (M)',
+    );
+    this.mobileQuickMuteBtn.textContent = state.isMuted ? '🔇' : '🔊';
 
     this.lobbySfxBtn.classList.toggle('is-active', !state.isMuted);
     this.lobbySfxBtn.classList.toggle('is-muted', state.isMuted);
@@ -2868,6 +2973,33 @@ export class GameUI {
     this.hudEloBadge.textContent = `${state.activeProfile.name} · ${state.eloLedger.currentElo} Elo`;
     this.hudTimerBadge.textContent = formatMatchTime(state.matchElapsedSeconds);
 
+    // 2c. Compact mobile header turn / Elo chip
+    if (state.inOpeningTrainer) {
+      const openingSideWhite = state.trainerState.opening.side === 'w';
+      this.mobileTurnDot.className = openingSideWhite
+        ? 'turn-dot turn-dot-white'
+        : 'turn-dot turn-dot-black';
+      this.mobileTurnLabel.textContent = 'Openings';
+      this.mobileTurnChip.classList.remove('is-check');
+    } else if (state.inPuzzleTrainer && state.puzzleState) {
+      const puzzleSideWhite = state.puzzleState.puzzle.side === 'w';
+      this.mobileTurnDot.className = puzzleSideWhite
+        ? 'turn-dot turn-dot-white'
+        : 'turn-dot turn-dot-black';
+      this.mobileTurnLabel.textContent =
+        state.puzzleState.mode === 'rush'
+          ? `Rush · ${state.puzzleState.rushScore}`
+          : 'Puzzles';
+      this.mobileTurnChip.classList.remove('is-check');
+    } else {
+      this.mobileTurnDot.className = this.statusDot.className;
+      const inLiveCheck = status.inCheck && !status.isGameOver;
+      this.mobileTurnLabel.textContent = inLiveCheck
+        ? `CHECK · ${state.eloLedger.currentElo}`
+        : `${state.eloLedger.currentElo} Elo`;
+      this.mobileTurnChip.classList.toggle('is-check', inLiveCheck);
+    }
+
     const { cappedMaxWinElo, gainCapPct } = state.maxWinPreview;
     const capParts: string[] = [];
     if (state.matchSideSwitched) {
@@ -2954,12 +3086,51 @@ export class GameUI {
   public destroy(): void {
     this.destroyed = true;
     window.removeEventListener('keydown', this.handleKeyDown);
+    document.removeEventListener('pointerdown', this.handleDocumentPointerDown);
     this.disarmResign();
     this.disarmResetElo();
     this.disarmDeleteProfile();
     this.clearProfileFeedbackTimer();
     this.finishPromotion(null);
   }
+
+  private isMobileViewport(): boolean {
+    return typeof window !== 'undefined' && window.innerWidth <= 768;
+  }
+
+  private setMobileDrawerOpen(open: boolean): void {
+    if (this.mobileDrawerOpen === open) return;
+    this.mobileDrawerOpen = open;
+    this.topbar.classList.toggle('is-mobile-drawer-open', open);
+    this.hudRoot.classList.toggle('is-mobile-drawer-open', open);
+    this.mobileMenuToggleBtn.setAttribute('aria-expanded', String(open));
+    this.mobileMenuToggleBtn.setAttribute(
+      'aria-label',
+      open ? 'Close menu' : 'Open menu',
+    );
+    this.mobileMenuToggleBtn.textContent = open ? '✕ Close' : '☰ Menu';
+    if (!open) {
+      this.disarmResign();
+    }
+  }
+
+  private setOpeningListCollapsed(collapsed: boolean): void {
+    this.trainerLeftCollapsed = collapsed;
+    this.applyTrainerCollapseState();
+  }
+
+  private setPuzzleListCollapsed(collapsed: boolean): void {
+    this.puzzleLeftCollapsed = collapsed;
+    this.applyPuzzleCollapseState();
+  }
+
+  private handleDocumentPointerDown = (event: PointerEvent): void => {
+    if (!this.mobileDrawerOpen) return;
+    const target = event.target as Node | null;
+    if (target && !this.topbar.contains(target)) {
+      this.setMobileDrawerOpen(false);
+    }
+  };
 
   private armResign(): void {
     this.resignArmed = true;
@@ -3486,7 +3657,13 @@ export class GameUI {
     summary: CapturedSummary,
     recentMoves: readonly string[],
   ): void {
-    if (summary.capturedByWhite.length > 0) {
+    const whiteEmpty = summary.capturedByWhite.length === 0;
+    const blackEmpty = summary.capturedByBlack.length === 0;
+    this.capturedWhiteRow.classList.toggle('is-empty', whiteEmpty);
+    this.capturedBlackRow.classList.toggle('is-empty', blackEmpty);
+    this.capturedTray.classList.toggle('is-empty', whiteEmpty && blackEmpty);
+
+    if (!whiteEmpty) {
       this.capturedWhitePieces.textContent = summary.capturedByWhite
         .map((kind) => PIECE_UNICODE_BLACK[kind])
         .join('');
@@ -3496,7 +3673,7 @@ export class GameUI {
       this.capturedWhitePieces.classList.add('is-empty');
     }
 
-    if (summary.capturedByBlack.length > 0) {
+    if (!blackEmpty) {
       this.capturedBlackPieces.textContent = summary.capturedByBlack
         .map((kind) => PIECE_UNICODE_WHITE[kind])
         .join('');
@@ -3833,6 +4010,9 @@ export class GameUI {
 
       btn.addEventListener('click', () => {
         this.handlers.onSelectTrainerOpening(opening.id);
+        if (this.isMobileViewport()) {
+          this.setOpeningListCollapsed(true);
+        }
       });
 
       this.trainerOpeningList.append(btn);
@@ -3901,10 +4081,17 @@ export class GameUI {
     this.lastTrainerOpeningId = trainerState.opening.id;
 
     this.applyTrainerCollapseState();
-    this.trainerLeftExpandBtn.textContent = `Openings (${openingMastery.totalStars}/${openingMastery.maxStars} ★) ▸`;
-    this.trainerRightExpandBtn.textContent = trainerState.completed
-      ? '◂ Complete!'
-      : '◂ Coach';
+    const isMobile = this.isMobileViewport();
+    this.trainerLeftExpandBtn.textContent = isMobile
+      ? 'Openings ▾'
+      : `Openings (${openingMastery.totalStars}/${openingMastery.maxStars} ★) ▸`;
+    this.trainerRightExpandBtn.textContent = isMobile
+      ? trainerState.completed
+        ? 'Complete! ▴'
+        : 'Coach ▴'
+      : trainerState.completed
+        ? '◂ Complete!'
+        : '◂ Coach';
     this.trainerRightExpandBtn.classList.toggle(
       'is-highlight',
       trainerState.completed,
@@ -4130,6 +4317,9 @@ export class GameUI {
 
       btn.addEventListener('click', () => {
         this.handlers.onSelectPuzzle(puzzle.id);
+        if (this.isMobileViewport()) {
+          this.setPuzzleListCollapsed(true);
+        }
       });
 
       this.puzzleList.append(btn);
@@ -4161,24 +4351,36 @@ export class GameUI {
     this.applyPuzzleCollapseState();
 
     // Dynamic telemetry on collapsed corner expand pills
+    const isMobile = this.isMobileViewport();
+    const aliveHearts = '♥'.repeat(Math.max(0, ps.rushLives));
+    const lostHearts = '♡'.repeat(Math.max(0, ps.rushMaxLives - ps.rushLives));
     if (isLibrary) {
-      this.puzzleLeftExpandBtn.textContent = `Puzzles (${puzzleMastery.solvedCount}/${puzzleMastery.totalPuzzles}) ▸`;
+      this.puzzleLeftExpandBtn.textContent = isMobile
+        ? 'Puzzles ▾'
+        : `Puzzles (${puzzleMastery.solvedCount}/${puzzleMastery.totalPuzzles}) ▸`;
       this.puzzleLeftExpandBtn.classList.remove('is-rush');
     } else {
-      const aliveHearts = '♥'.repeat(Math.max(0, ps.rushLives));
-      const lostHearts = '♡'.repeat(Math.max(0, ps.rushMaxLives - ps.rushLives));
-      this.puzzleLeftExpandBtn.textContent = `Rush ${aliveHearts}${lostHearts} · ${ps.rushScore} ▸`;
+      this.puzzleLeftExpandBtn.textContent = isMobile
+        ? `Rush ${aliveHearts}${lostHearts} · ${ps.rushScore} ▾`
+        : `Rush ${aliveHearts}${lostHearts} · ${ps.rushScore} ▸`;
       this.puzzleLeftExpandBtn.classList.add('is-rush');
     }
 
     if (isRushOver) {
-      this.puzzleRightExpandBtn.textContent = '◂ Rush Over';
+      this.puzzleRightExpandBtn.textContent = isMobile
+        ? 'Rush Over ▴'
+        : '◂ Rush Over';
       this.puzzleRightExpandBtn.classList.add('is-highlight');
     } else if (isLibrary && ps.status === 'solved') {
-      this.puzzleRightExpandBtn.textContent = '◂ Solved!';
+      this.puzzleRightExpandBtn.textContent = isMobile
+        ? 'Solved! ▴'
+        : '◂ Solved!';
       this.puzzleRightExpandBtn.classList.add('is-highlight');
+    } else if (isMobile && isRush) {
+      this.puzzleRightExpandBtn.textContent = `Puzzle ${aliveHearts}${lostHearts} · ${ps.rushScore} ▴`;
+      this.puzzleRightExpandBtn.classList.remove('is-highlight');
     } else {
-      this.puzzleRightExpandBtn.textContent = '◂ Coach';
+      this.puzzleRightExpandBtn.textContent = isMobile ? 'Puzzle ▴' : '◂ Coach';
       this.puzzleRightExpandBtn.classList.remove('is-highlight');
     }
 
@@ -4359,6 +4561,9 @@ export class GameUI {
 
   private handleKeyDown = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') {
+      if (this.mobileDrawerOpen) {
+        this.setMobileDrawerOpen(false);
+      }
       if (this.resignArmed) {
         this.disarmResign();
       }

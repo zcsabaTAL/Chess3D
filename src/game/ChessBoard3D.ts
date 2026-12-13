@@ -135,7 +135,7 @@ function createFileEdgeCanvasTexture(
   if (ctx) {
     ctx.clearRect(0, 0, width, height);
 
-    // Abstract glowing inlaid musical-line (warm) or harmonic waveform (cool) — ZERO quotes/text
+    // Abstract glowing inlaid musical-line (warm) or harmonic waveform (cool), zero quotes/text
     ctx.save();
     if (side === 'warm') {
       ctx.strokeStyle = 'rgba(255, 184, 77, 0.34)';
@@ -511,7 +511,7 @@ function createEchoRippleMaterial(): THREE.ShaderMaterial {
       void main() {
         float r = length(vUv - 0.5);
         // Ease-out expansion from pedestal radius outward across neighboring squares
-        float eased = 1.0 - pow(1.0 - uProgress, 2.4);
+        float eased = 1.0 - pow(max(1e-4, 1.0 - clamp(uProgress, 0.0, 1.0)), 2.4);
         float ringRadius = mix(0.09, 0.48, eased);
         float thickness = mix(0.024, 0.009, uProgress);
         float ring = smoothstep(thickness, 0.002, abs(r - ringRadius));
