@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-13T14:59:33.034266+00:00",
+  "generatedAt": "2026-12-13T15:16:15.725284+00:00",
   "themes": [
     {
       "id": "white",
@@ -57,8 +57,8 @@
       "themeLabel": "The Old / Human Artisanal",
       "modelPath": "/assets/models/white_rook.glb",
       "conceptPath": "/assets/concepts/02_rook.png",
-      "fileSizeBytes": 2559284,
-      "triangleCount": 18364,
+      "fileSizeBytes": 3161384,
+      "triangleCount": 31968,
       "jointCount": 6,
       "animations": [
         "idle",
@@ -67,15 +67,15 @@
         "shatter"
       ],
       "bbox": {
-        "minX": -0.3526,
-        "maxX": 0.3526,
+        "minX": -0.35272,
+        "maxX": 0.35272,
         "minY": 0.0,
         "maxY": 1.45,
-        "minZ": -0.3526,
-        "maxZ": 0.3526,
-        "width": 0.70519,
+        "minZ": -0.35272,
+        "maxZ": 0.35272,
+        "width": 0.70543,
         "height": 1.45,
-        "depth": 0.70519
+        "depth": 0.70543
       }
     },
     {
@@ -231,8 +231,8 @@
       "themeLabel": "The Modern / Human\u00d7AI Symbiote",
       "modelPath": "/assets/models/black_rook.glb",
       "conceptPath": "/assets/concepts/02_rook.png",
-      "fileSizeBytes": 2105188,
-      "triangleCount": 6488,
+      "fileSizeBytes": 2946296,
+      "triangleCount": 18552,
       "jointCount": 6,
       "animations": [
         "idle",
@@ -241,15 +241,15 @@
         "shatter"
       ],
       "bbox": {
-        "minX": -0.35107,
-        "maxX": 0.35107,
+        "minX": -0.35227,
+        "maxX": 0.35227,
         "minY": 0.0,
         "maxY": 1.45,
-        "minZ": -0.35107,
-        "maxZ": 0.35107,
-        "width": 0.70214,
+        "minZ": -0.35227,
+        "maxZ": 0.35227,
+        "width": 0.70453,
         "height": 1.45,
-        "depth": 0.70214
+        "depth": 0.70453
       }
     },
     {
