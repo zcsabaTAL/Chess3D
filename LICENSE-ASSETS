@@ -1,0 +1,77 @@
+Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)
+
+Copyright (c) 2026 Zoltán CSABA (CSABA Zoltán)
+Project: Chess3D: Sanctum Dichotomy
+Live Play: https://zcsabatal.github.io/Chess3D/
+Repository: https://github.com/zcsabaTAL/Chess3D
+
+================================================================================
+
+SCOPE OF THIS ASSET LICENSE
+
+This license applies to all creative assets stored under `assets/` in this
+repository, including:
+
+1. 3D Chess Piece Models & Rig Manifest
+   - `assets/models/*.glb`
+   - `assets/models/manifest.json`
+2. Surface & Arena Textures
+   - `assets/textures/*.png`
+3. Concept Art & Visual References
+   - `assets/concepts/*.png`
+4. Original Instrumental Audio Soundtrack (composed with Suno)
+   - `assets/audio/*.mp3`
+
+Source code (`src/`, `scripts/`, configuration, and build files) is licensed
+separately under the PolyForm Noncommercial License 1.0.0. See `LICENSE`.
+
+================================================================================
+
+CANONICAL LEGAL CODE
+
+These creative assets are licensed under the Creative Commons
+Attribution-NonCommercial 4.0 International Public License (CC BY-NC 4.0).
+
+Full Legal Code:
+https://creativecommons.org/licenses/by-nc/4.0/legalcode
+
+Human-Readable Deed:
+https://creativecommons.org/licenses/by-nc/4.0/
+
+================================================================================
+
+SUMMARY OF TERMS (FOR CONVENIENCE ONLY)
+
+You are free to:
+- Share: Copy and redistribute the material in any medium or format.
+- Adapt: Remix, transform, and build upon the material.
+
+Under the following terms:
+- Attribution: You must give appropriate credit, provide a link to the license,
+  and indicate if changes were made. You may do so in any reasonable manner,
+  but not in any way that suggests the licensor endorses you or your use.
+- NonCommercial: You may not use the material for commercial purposes.
+- No additional restrictions: You may not apply legal terms or technological
+  measures that legally restrict others from doing anything the license permits.
+
+This summary is not a substitute for the canonical CC BY-NC 4.0 legal code at
+https://creativecommons.org/licenses/by-nc/4.0/legalcode. In the event of any
+conflict, the full legal code controls.
+
+================================================================================
+
+ATTRIBUTION TEMPLATE
+
+When crediting any 3D model, texture, concept artwork, or audio track from this
+repository, use the following attribution notice (and state if changes were
+made):
+
+Chess3D: Sanctum Dichotomy by Zoltán CSABA (https://github.com/zcsabaTAL/Chess3D), licensed under CC BY-NC 4.0.
+
+================================================================================
+
+COMMERCIAL LICENSING
+
+For commercial use of any 3D assets, concept art, textures, or audio tracks
+from Chess3D: Sanctum Dichotomy, contact Zoltán CSABA via the repository at
+https://github.com/zcsabaTAL/Chess3D to arrange a separate commercial license.

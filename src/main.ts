@@ -174,6 +174,15 @@ function mountArena(
     onRequestPuzzleHint: () => app.requestPuzzleHint(),
     onNextLibraryPuzzle: () => app.nextLibraryPuzzle(),
     onPlayPositionFromPuzzle: () => app.playPositionFromPuzzle(),
+    onSignInGoogle: () => {
+      void app.signInWithGoogle();
+    },
+    onSignOutGoogle: () => {
+      void app.signOutGoogle();
+    },
+    onRefreshGlobalLeaderboard: () => {
+      void app.refreshGlobalLeaderboard();
+    },
   });
 
   ui.syncState(app.getState());

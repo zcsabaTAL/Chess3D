@@ -36,10 +36,12 @@ import type {
   PromotionPiece,
 } from '../chess/types';
 import type {
+  CloudUIState,
   EnterArenaConfig,
   GameUIState,
   PromotionRequest,
 } from './ChessGameApp';
+import type { GlobalLeaderboardEntry } from '../cloud/cloudMerge';
 import type { CameraPreset, VisualQuality } from './types';
 
 export interface GameUIHandlers {
@@ -90,6 +92,9 @@ export interface GameUIHandlers {
   onRequestPuzzleHint: () => void;
   onNextLibraryPuzzle: () => void;
   onPlayPositionFromPuzzle: () => void;
+  onSignInGoogle: () => void;
+  onSignOutGoogle: () => void;
+  onRefreshGlobalLeaderboard: () => void;
 }
 
 const CAMERA_PRESET_ITEMS: ReadonlyArray<{ preset: CameraPreset; label: string }> = [
@@ -277,6 +282,49 @@ function formatAssistSummary(aiHintsUsed: number, undosUsed: number): string {
   return parts.join(', ');
 }
 
+function createGoogleGIcon(): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.classList.add('lobby-google-icon');
+
+  const paths: Array<{ d: string; fill: string }> = [
+    {
+      d: 'M21.805 10.023H12v3.955h5.617c-.242 1.273-.977 2.352-2.082 3.074v2.555h3.367c1.97-1.812 3.105-4.484 3.105-7.66 0-.648-.058-1.277-.202-1.924z',
+      fill: '#4285F4',
+    },
+    {
+      d: 'M12 22c2.809 0 5.164-.93 6.887-2.516l-3.367-2.555c-.93.625-2.121.996-3.52.996-2.707 0-5.004-1.828-5.824-4.285H2.695v2.637C4.41 19.68 7.934 22 12 22z',
+      fill: '#34A853',
+    },
+    {
+      d: 'M6.176 13.64A5.996 5.996 0 0 1 5.859 12c0-.57.102-1.125.317-1.64V7.723H2.695A9.995 9.995 0 0 0 2 12c0 1.613.387 3.141 1.074 4.277l3.102-2.637z',
+      fill: '#FBBC05',
+    },
+    {
+      d: 'M12 6.075c1.527 0 2.898.523 3.977 1.555l2.984-2.984C17.16 2.973 14.805 2 12 2 7.934 2 4.41 4.32 2.695 7.723l3.481 2.637C6.996 7.903 9.293 6.075 12 6.075z',
+      fill: '#EA4335',
+    },
+  ];
+
+  for (const item of paths) {
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', item.d);
+    path.setAttribute('fill', item.fill);
+    svg.append(path);
+  }
+  return svg;
+}
+
+function getDisplayInitial(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return 'S';
+  return trimmed[0].toUpperCase();
+}
+
 export class GameUI {
   private readonly handlers: GameUIHandlers;
 
@@ -366,7 +414,22 @@ export class GameUI {
   private readonly lobbyStreakValue: HTMLElement;
   private readonly lobbyResetEloBtn: HTMLButtonElement;
   private readonly lobbyLeaderboardSection: HTMLElement;
+  private readonly lobbyLbGlobalTabBtn: HTMLButtonElement;
+  private readonly lobbyLbLocalTabBtn: HTMLButtonElement;
+  private readonly lobbyLbRefreshBtn: HTMLButtonElement;
+  private readonly lobbyLbHeadRow: HTMLTableRowElement;
   private readonly lobbyLeaderboardBody: HTMLTableSectionElement;
+  private readonly lobbyCloudBar: HTMLElement;
+  private readonly lobbyCloudGuestWrap: HTMLElement;
+  private readonly lobbyGoogleSignInBtn: HTMLButtonElement;
+  private readonly lobbyCloudGuestPill: HTMLElement;
+  private readonly lobbyCloudUserWrap: HTMLElement;
+  private readonly lobbyCloudAvatarImg: HTMLImageElement;
+  private readonly lobbyCloudAvatarFallback: HTMLElement;
+  private readonly lobbyCloudUserName: HTMLElement;
+  private readonly lobbyCloudSyncPill: HTMLElement;
+  private readonly lobbyGoogleSignOutBtn: HTMLButtonElement;
+  private readonly lobbyCloudStatusNote: HTMLElement;
   private readonly lobbySideWhiteBtn: HTMLButtonElement;
   private readonly lobbySideBlackBtn: HTMLButtonElement;
   private readonly lobbyDiffButtons = new Map<AIDifficulty, HTMLButtonElement>();
@@ -518,6 +581,10 @@ export class GameUI {
   private destroyed = false;
   private lastProfilesKey = '';
   private lastLeaderboardKey = '';
+  private lobbyLeaderboardTab: 'global' | 'local' = 'global';
+  private lastCloudState: CloudUIState | null = null;
+  private lastLocalLeaderboardRows: readonly LeaderboardRow[] = [];
+  private lastCloudPhotoUrl: string | null = null;
   private trainerSideFilter: 'all' | ChessColor = 'all';
   private lastTrainerListKey = '';
   private lastOpeningProgress: Record<string, OpeningProgressEntry> = {};
@@ -1147,7 +1214,95 @@ export class GameUI {
       'lobby-tagline',
       'Human Artisanal · White  vs  Human×AI Symbiote · Black',
     );
-    lobbyHeader.append(lobbyHeaderTop, lobbyTagline);
+
+    // Google Account / Cloud Sync bar
+    this.lobbyCloudBar = el('div', 'lobby-cloud-bar');
+    this.lobbyCloudBar.dataset.testid = 'lobby-cloud-bar';
+
+    this.lobbyCloudGuestWrap = el('div', 'lobby-cloud-row');
+    this.lobbyGoogleSignInBtn = el(
+      'button',
+      'lobby-pill lobby-google-btn',
+    );
+    this.lobbyGoogleSignInBtn.type = 'button';
+    this.lobbyGoogleSignInBtn.dataset.testid = 'btn-google-signin';
+    const googleBtnLabel = el('span', 'lobby-google-btn-label', 'Sign in with Google');
+    this.lobbyGoogleSignInBtn.append(createGoogleGIcon(), googleBtnLabel);
+    this.lobbyGoogleSignInBtn.addEventListener('click', () => {
+      this.handlers.onSignInGoogle();
+    });
+
+    this.lobbyCloudGuestPill = el(
+      'span',
+      'lobby-cloud-pill is-guest',
+      'Guest · Local Save',
+    );
+    this.lobbyCloudGuestPill.dataset.testid = 'lobby-cloud-guest-pill';
+    this.lobbyCloudGuestWrap.append(
+      this.lobbyGoogleSignInBtn,
+      this.lobbyCloudGuestPill,
+    );
+
+    this.lobbyCloudUserWrap = el('div', 'lobby-cloud-row');
+    this.lobbyCloudUserWrap.hidden = true;
+
+    const cloudIdentityWrap = el('div', 'lobby-cloud-identity');
+    const avatarWrap = el('span', 'lobby-cloud-avatar-wrap');
+    this.lobbyCloudAvatarImg = document.createElement('img');
+    this.lobbyCloudAvatarImg.className = 'lobby-cloud-avatar-img';
+    this.lobbyCloudAvatarImg.alt = '';
+    this.lobbyCloudAvatarImg.referrerPolicy = 'no-referrer';
+    this.lobbyCloudAvatarImg.hidden = true;
+    this.lobbyCloudAvatarFallback = el('span', 'lobby-cloud-avatar-fallback', 'S');
+    this.lobbyCloudAvatarFallback.setAttribute('aria-hidden', 'true');
+    this.lobbyCloudAvatarImg.addEventListener('error', () => {
+      this.lobbyCloudAvatarImg.hidden = true;
+      this.lobbyCloudAvatarFallback.hidden = false;
+    });
+    avatarWrap.append(this.lobbyCloudAvatarImg, this.lobbyCloudAvatarFallback);
+
+    this.lobbyCloudUserName = el('span', 'lobby-cloud-username', 'Sanctum Player');
+    this.lobbyCloudUserName.dataset.testid = 'lobby-cloud-username';
+    cloudIdentityWrap.append(avatarWrap, this.lobbyCloudUserName);
+
+    const cloudControlsWrap = el('div', 'lobby-cloud-controls');
+    this.lobbyCloudSyncPill = el(
+      'span',
+      'lobby-cloud-pill is-synced',
+      'Cloud Synced',
+    );
+    this.lobbyCloudSyncPill.dataset.testid = 'lobby-cloud-sync-pill';
+
+    this.lobbyGoogleSignOutBtn = el(
+      'button',
+      'lobby-mini-btn lobby-signout-btn',
+      'Sign Out',
+    );
+    this.lobbyGoogleSignOutBtn.type = 'button';
+    this.lobbyGoogleSignOutBtn.dataset.testid = 'btn-google-signout';
+    this.lobbyGoogleSignOutBtn.addEventListener('click', () => {
+      this.handlers.onSignOutGoogle();
+    });
+
+    cloudControlsWrap.append(
+      this.lobbyCloudSyncPill,
+      this.lobbyGoogleSignOutBtn,
+    );
+    this.lobbyCloudUserWrap.append(cloudIdentityWrap, cloudControlsWrap);
+
+    this.lobbyCloudStatusNote = el('div', 'lobby-cloud-note', '');
+    this.lobbyCloudStatusNote.dataset.testid = 'lobby-cloud-note';
+    this.lobbyCloudStatusNote.setAttribute('role', 'status');
+    this.lobbyCloudStatusNote.setAttribute('aria-live', 'polite');
+    this.lobbyCloudStatusNote.hidden = true;
+
+    this.lobbyCloudBar.append(
+      this.lobbyCloudGuestWrap,
+      this.lobbyCloudUserWrap,
+      this.lobbyCloudStatusNote,
+    );
+
+    lobbyHeader.append(lobbyHeaderTop, lobbyTagline, this.lobbyCloudBar);
 
     // Loading progress inside Lobby card
     this.lobbyLoadingSection = el('div', 'lobby-loading');
@@ -1393,27 +1548,72 @@ export class GameUI {
       this.lobbyResetEloBtn,
     );
 
-    // Compact Local Leaderboard (shown when >= 2 profiles)
+    // Dual-Tab Leaderboard (Global Top 50 + Local Profiles)
     this.lobbyLeaderboardSection = el('div', 'lobby-leaderboard');
     this.lobbyLeaderboardSection.dataset.testid = 'lobby-leaderboard';
-    this.lobbyLeaderboardSection.hidden = true;
 
-    const lbHeading = el('div', 'lobby-section-label', 'Local Leaderboard');
+    const lbHeader = el('div', 'lobby-leaderboard-header');
+    const lbTabs = el('div', 'lobby-lb-tabs');
+    lbTabs.setAttribute('role', 'tablist');
+    lbTabs.setAttribute('aria-label', 'Leaderboard views');
+
+    this.lobbyLbGlobalTabBtn = el(
+      'button',
+      'lobby-lb-tab is-active',
+      'Global Top 50',
+    );
+    this.lobbyLbGlobalTabBtn.type = 'button';
+    this.lobbyLbGlobalTabBtn.setAttribute('role', 'tab');
+    this.lobbyLbGlobalTabBtn.setAttribute('aria-selected', 'true');
+    this.lobbyLbGlobalTabBtn.dataset.testid = 'lb-tab-global';
+    this.lobbyLbGlobalTabBtn.addEventListener('click', () => {
+      if (this.lobbyLeaderboardTab === 'global') return;
+      this.lobbyLeaderboardTab = 'global';
+      this.lastLeaderboardKey = '';
+      if (this.lastCloudState) {
+        this.syncLeaderboard(this.lastLocalLeaderboardRows, this.lastCloudState);
+      }
+    });
+
+    this.lobbyLbLocalTabBtn = el('button', 'lobby-lb-tab', 'Local Profiles');
+    this.lobbyLbLocalTabBtn.type = 'button';
+    this.lobbyLbLocalTabBtn.setAttribute('role', 'tab');
+    this.lobbyLbLocalTabBtn.setAttribute('aria-selected', 'false');
+    this.lobbyLbLocalTabBtn.dataset.testid = 'lb-tab-local';
+    this.lobbyLbLocalTabBtn.addEventListener('click', () => {
+      if (this.lobbyLeaderboardTab === 'local') return;
+      this.lobbyLeaderboardTab = 'local';
+      this.lastLeaderboardKey = '';
+      if (this.lastCloudState) {
+        this.syncLeaderboard(this.lastLocalLeaderboardRows, this.lastCloudState);
+      }
+    });
+
+    lbTabs.append(this.lobbyLbGlobalTabBtn, this.lobbyLbLocalTabBtn);
+
+    this.lobbyLbRefreshBtn = el(
+      'button',
+      'lobby-mini-btn lobby-lb-refresh-btn',
+      '↻ Refresh',
+    );
+    this.lobbyLbRefreshBtn.type = 'button';
+    this.lobbyLbRefreshBtn.dataset.testid = 'lb-refresh-global';
+    this.lobbyLbRefreshBtn.title = 'Refresh Global Top 50 Leaderboard';
+    this.lobbyLbRefreshBtn.addEventListener('click', () => {
+      this.handlers.onRefreshGlobalLeaderboard();
+    });
+
+    lbHeader.append(lbTabs, this.lobbyLbRefreshBtn);
+
     const lbScroll = el('div', 'lobby-leaderboard-scroll');
     const lbTable = el('table', 'lobby-leaderboard-table');
     const lbHead = document.createElement('thead');
-    const lbHeadRow = document.createElement('tr');
-    for (const colTitle of ['#', 'Player', 'Elo', 'Peak', 'W/D/L', 'Streak']) {
-      const th = document.createElement('th');
-      th.scope = 'col';
-      th.textContent = colTitle;
-      lbHeadRow.append(th);
-    }
-    lbHead.append(lbHeadRow);
+    this.lobbyLbHeadRow = document.createElement('tr');
+    lbHead.append(this.lobbyLbHeadRow);
     this.lobbyLeaderboardBody = document.createElement('tbody');
     lbTable.append(lbHead, this.lobbyLeaderboardBody);
     lbScroll.append(lbTable);
-    this.lobbyLeaderboardSection.append(lbHeading, lbScroll);
+    this.lobbyLeaderboardSection.append(lbHeader, lbScroll);
 
     // Faction selector
     const factionSection = el('div', 'lobby-section');
@@ -1602,6 +1802,20 @@ export class GameUI {
 
     lobbyAudioBar.append(this.lobbyTrackLabel, lobbyFooterControls);
 
+    // Discreet Credits & Dual License Footer
+    const lobbyCreditsFooter = el('footer', 'lobby-credits-footer');
+    lobbyCreditsFooter.dataset.testid = 'lobby-credits-footer';
+    const creditsPrefix = document.createTextNode(
+      'Created by Zoltán CSABA · Code: PolyForm Noncommercial 1.0.0 · 3D & Audio: CC BY-NC 4.0 · ',
+    );
+    const githubLink = document.createElement('a');
+    githubLink.className = 'lobby-credits-link';
+    githubLink.href = 'https://github.com/zcsabaTAL/Chess3D';
+    githubLink.target = '_blank';
+    githubLink.rel = 'noopener noreferrer';
+    githubLink.textContent = 'GitHub';
+    lobbyCreditsFooter.append(creditsPrefix, githubLink);
+
     lobbyCard.append(
       lobbyHeader,
       this.lobbyLoadingSection,
@@ -1613,6 +1827,7 @@ export class GameUI {
       qualitySection,
       lobbyActions,
       lobbyAudioBar,
+      lobbyCreditsFooter,
     );
     this.lobbyOverlay.append(lobbyCard);
     rootOverlayHost.append(this.lobbyOverlay);
@@ -2969,34 +3184,188 @@ export class GameUI {
     }
   }
 
-  private syncLeaderboard(rows: readonly LeaderboardRow[]): void {
-    const visible = rows.length >= 2;
-    this.lobbyLeaderboardSection.hidden = !visible;
-    if (!visible) {
-      this.lastLeaderboardKey = '';
+  private syncCloudBar(cloud: CloudUIState): void {
+    const isSignedIn = cloud.user !== null;
+    this.lobbyCloudGuestWrap.hidden = isSignedIn;
+    this.lobbyCloudUserWrap.hidden = !isSignedIn;
+
+    if (!isSignedIn) {
+      const signingIn = cloud.syncStatus === 'signing_in';
+      this.lobbyGoogleSignInBtn.disabled = signingIn;
+      const labelEl = this.lobbyGoogleSignInBtn.querySelector('.lobby-google-btn-label');
+      if (labelEl) {
+        labelEl.textContent = signingIn ? 'Signing in...' : 'Sign in with Google';
+      }
+      this.lobbyCloudGuestPill.textContent = signingIn
+        ? 'Connecting...'
+        : 'Guest · Local Save';
+      if (cloud.statusMessage && !signingIn) {
+        this.lobbyCloudStatusNote.textContent = cloud.statusMessage;
+        this.lobbyCloudStatusNote.className = 'lobby-cloud-note is-error';
+        this.lobbyCloudStatusNote.hidden = false;
+      } else {
+        this.lobbyCloudStatusNote.hidden = true;
+      }
       return;
     }
 
-    const key = rows
-      .map((r) =>
-        [
-          String(r.rank),
-          r.profileId,
-          r.name,
-          r.isActive ? '1' : '0',
-          String(r.currentElo),
-          String(r.peakElo),
-          String(r.wins),
-          String(r.draws),
-          String(r.losses),
-          String(r.winStreak),
-          r.hasSavedMatch ? '1' : '0',
-        ].join('\x1f'),
-      )
-      .join('\x1e');
-    if (key === this.lastLeaderboardKey) return;
-    this.lastLeaderboardKey = key;
+    const user = cloud.user!;
+    this.lobbyCloudUserName.textContent = user.displayName;
+    this.lobbyCloudUserName.title = user.displayName;
+    this.lobbyCloudAvatarFallback.textContent = getDisplayInitial(user.displayName);
 
+    if (user.photoURL !== this.lastCloudPhotoUrl) {
+      this.lastCloudPhotoUrl = user.photoURL;
+      if (user.photoURL) {
+        this.lobbyCloudAvatarImg.src = user.photoURL;
+        this.lobbyCloudAvatarImg.hidden = false;
+        this.lobbyCloudAvatarFallback.hidden = true;
+      } else {
+        this.lobbyCloudAvatarImg.removeAttribute('src');
+        this.lobbyCloudAvatarImg.hidden = true;
+        this.lobbyCloudAvatarFallback.hidden = false;
+      }
+    }
+
+    this.lobbyCloudSyncPill.classList.remove('is-synced', 'is-syncing', 'is-error');
+    if (cloud.syncStatus === 'syncing') {
+      this.lobbyCloudSyncPill.classList.add('is-syncing');
+      this.lobbyCloudSyncPill.textContent = 'Syncing...';
+      this.lobbyCloudSyncPill.title = 'Syncing profile to Sanctum Cloud';
+      this.lobbyCloudStatusNote.hidden = true;
+    } else if (cloud.syncStatus === 'error') {
+      this.lobbyCloudSyncPill.classList.add('is-error');
+      this.lobbyCloudSyncPill.textContent = 'Sync Issue';
+      this.lobbyCloudSyncPill.title =
+        cloud.statusMessage ?? 'Unable to sync right now';
+      this.lobbyCloudStatusNote.textContent =
+        cloud.statusMessage ?? 'Unable to sync right now. Saved locally.';
+      this.lobbyCloudStatusNote.className = 'lobby-cloud-note is-error';
+      this.lobbyCloudStatusNote.hidden = false;
+    } else {
+      this.lobbyCloudSyncPill.classList.add('is-synced');
+      this.lobbyCloudSyncPill.textContent = cloud.statusMessage
+        ? 'Cloud Paused'
+        : 'Cloud Synced';
+      this.lobbyCloudSyncPill.title =
+        cloud.statusMessage ?? 'Progress and leaderboard synced to cloud';
+      if (cloud.statusMessage) {
+        this.lobbyCloudStatusNote.textContent = cloud.statusMessage;
+        this.lobbyCloudStatusNote.className = 'lobby-cloud-note';
+        this.lobbyCloudStatusNote.hidden = false;
+      } else {
+        this.lobbyCloudStatusNote.hidden = true;
+      }
+    }
+  }
+
+  private renderLeaderboardHeader(columns: readonly string[]): void {
+    this.lobbyLbHeadRow.replaceChildren();
+    for (const colTitle of columns) {
+      const th = document.createElement('th');
+      th.scope = 'col';
+      th.textContent = colTitle;
+      this.lobbyLbHeadRow.append(th);
+    }
+  }
+
+  private renderGlobalLeaderboardRows(
+    rows: readonly GlobalLeaderboardEntry[],
+    currentUid: string | null,
+    isLoading: boolean,
+    errorText: string | null,
+  ): void {
+    this.renderLeaderboardHeader([
+      '#',
+      'Player',
+      'Elo (Peak)',
+      'W/D/L',
+      'Rush',
+      'Stars',
+    ]);
+    this.lobbyLeaderboardBody.replaceChildren();
+
+    if (isLoading && rows.length === 0) {
+      const tr = document.createElement('tr');
+      const td = el('td', 'lb-empty-cell', 'Loading Global Top 50...');
+      td.colSpan = 6;
+      tr.append(td);
+      this.lobbyLeaderboardBody.append(tr);
+      return;
+    }
+
+    if (errorText && rows.length === 0) {
+      const tr = document.createElement('tr');
+      const td = el('td', 'lb-empty-cell is-error', errorText);
+      td.colSpan = 6;
+      tr.append(td);
+      this.lobbyLeaderboardBody.append(tr);
+      return;
+    }
+
+    if (rows.length === 0) {
+      const tr = document.createElement('tr');
+      const td = el(
+        'td',
+        'lb-empty-cell',
+        'No ranked Sanctum players yet. Sign in with Google to claim #1.',
+      );
+      td.colSpan = 6;
+      tr.append(td);
+      this.lobbyLeaderboardBody.append(tr);
+      return;
+    }
+
+    rows.forEach((row, index) => {
+      const isSelf = currentUid !== null && row.uid === currentUid;
+      const tr = document.createElement('tr');
+      if (isSelf) {
+        tr.className = 'is-active-row';
+      }
+
+      const tdRank = el('td', 'lb-col-num', String(index + 1));
+
+      const tdName = el('td', 'lb-col-player');
+      const nameWrap = el('span', 'lb-player-wrap');
+      const nameText = el('span', 'lb-player-name', row.displayName);
+      nameText.title = row.displayName;
+      nameWrap.append(nameText);
+      if (isSelf) {
+        const youBadge = el('span', 'lb-you-badge', 'YOU');
+        nameWrap.append(youBadge);
+      }
+      tdName.append(nameWrap);
+
+      const tdElo = el('td', 'lb-col-num is-accent');
+      const eloMain = el('span', 'lb-elo-main', String(row.currentElo));
+      const eloPeak = el('span', 'lb-elo-peak', ` (${row.peakElo})`);
+      tdElo.append(eloMain, eloPeak);
+
+      const tdWdl = el(
+        'td',
+        'lb-col-num',
+        `${row.wins}/${row.draws}/${row.losses}`,
+      );
+      const tdRush = el('td', 'lb-col-num', String(row.bestRushScore));
+
+      const totalStars = row.openingStars + row.puzzleStars;
+      const tdStars = el('td', 'lb-col-num lb-col-stars', `${totalStars} ★`);
+      tdStars.title = `Openings: ${row.openingStars} ★ · Puzzles: ${row.puzzleStars} ★`;
+
+      tr.append(tdRank, tdName, tdElo, tdWdl, tdRush, tdStars);
+      this.lobbyLeaderboardBody.append(tr);
+    });
+  }
+
+  private renderLocalLeaderboardRows(rows: readonly LeaderboardRow[]): void {
+    this.renderLeaderboardHeader([
+      '#',
+      'Player',
+      'Elo',
+      'Peak',
+      'W/D/L',
+      'Streak',
+    ]);
     this.lobbyLeaderboardBody.replaceChildren();
     for (const row of rows) {
       const tr = document.createElement('tr');
@@ -3030,6 +3399,87 @@ export class GameUI {
       tr.append(tdRank, tdName, tdElo, tdPeak, tdWdl, tdStreak);
       this.lobbyLeaderboardBody.append(tr);
     }
+  }
+
+  private syncLeaderboard(
+    localRows: readonly LeaderboardRow[],
+    cloud: CloudUIState,
+  ): void {
+    this.lastLocalLeaderboardRows = localRows;
+    this.lastCloudState = cloud;
+    this.lobbyLeaderboardSection.hidden = false;
+
+    const isGlobal = this.lobbyLeaderboardTab === 'global';
+    this.lobbyLbGlobalTabBtn.classList.toggle('is-active', isGlobal);
+    this.lobbyLbGlobalTabBtn.setAttribute('aria-selected', String(isGlobal));
+    this.lobbyLbLocalTabBtn.classList.toggle('is-active', !isGlobal);
+    this.lobbyLbLocalTabBtn.setAttribute('aria-selected', String(!isGlobal));
+
+    this.lobbyLbRefreshBtn.hidden = !isGlobal;
+    this.lobbyLbRefreshBtn.disabled = cloud.globalLeaderboardLoading;
+    this.lobbyLbRefreshBtn.textContent = cloud.globalLeaderboardLoading
+      ? '↻ Syncing...'
+      : '↻ Refresh';
+
+    if (isGlobal) {
+      const currentUid = cloud.user?.uid ?? '';
+      const key =
+        'global|' +
+        currentUid +
+        '|' +
+        (cloud.globalLeaderboardLoading ? '1' : '0') +
+        '|' +
+        (cloud.globalLeaderboardError ?? '') +
+        '|' +
+        cloud.globalLeaderboard
+          .map((r) =>
+            [
+              r.uid,
+              r.displayName,
+              String(r.currentElo),
+              String(r.peakElo),
+              String(r.wins),
+              String(r.draws),
+              String(r.losses),
+              String(r.bestRushScore),
+              String(r.openingStars),
+              String(r.puzzleStars),
+            ].join('\x1f'),
+          )
+          .join('\x1e');
+      if (key === this.lastLeaderboardKey) return;
+      this.lastLeaderboardKey = key;
+      this.renderGlobalLeaderboardRows(
+        cloud.globalLeaderboard,
+        cloud.user?.uid ?? null,
+        cloud.globalLeaderboardLoading,
+        cloud.globalLeaderboardError,
+      );
+      return;
+    }
+
+    const key =
+      'local|' +
+      localRows
+        .map((r) =>
+          [
+            String(r.rank),
+            r.profileId,
+            r.name,
+            r.isActive ? '1' : '0',
+            String(r.currentElo),
+            String(r.peakElo),
+            String(r.wins),
+            String(r.draws),
+            String(r.losses),
+            String(r.winStreak),
+            r.hasSavedMatch ? '1' : '0',
+          ].join('\x1f'),
+        )
+        .join('\x1e');
+    if (key === this.lastLeaderboardKey) return;
+    this.lastLeaderboardKey = key;
+    this.renderLocalLeaderboardRows(localRows);
   }
 
   private syncCapturedTray(
@@ -3108,8 +3558,9 @@ export class GameUI {
       this.closeProfileForms();
     }
 
+    this.syncCloudBar(state.cloud);
     this.syncProfileChips(state);
-    this.syncLeaderboard(state.leaderboard);
+    this.syncLeaderboard(state.leaderboard, state.cloud);
 
     const canDelete = state.profiles.length > 1;
     this.deleteProfileBtn.disabled = !canDelete;

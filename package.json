@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Chess3D PoC — Headless Blender 5.3 Procedural GLB Asset Pipeline + Three.js Rig & Asset Inspector",
+  "description": "Chess3D: Sanctum Dichotomy. Playable 3D Wizard's Chess with Headless Blender 5.3 Assets, Three.js Arena, Openings, Tactics Puzzles and Firebase Cloud Sync",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "chess.js": "^1.4.0",
+    "firebase": "^13.5.0",
     "three": "^0.170.0"
   },
   "devDependencies": {

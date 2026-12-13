@@ -88,6 +88,15 @@ import {
   PUZZLE_PLAYLIST,
   buildShuffledPlaylistCycle,
 } from '../audio/MusicPlayer.ts';
+import {
+  DEFAULT_CLOUD_DISPLAY_NAME,
+  buildCloudUserProfileDoc,
+  buildLeaderboardDoc,
+  mergeLocalAndCloudProfile,
+  normalizeDisplayName,
+  normalizePhotoUrl,
+  type CloudUserProfileDoc,
+} from '../cloud/cloudMerge.ts';
 import type { AIDifficulty } from './types.ts';
 
 test('initializes 32 pieces with stable IDs across moves and undo', () => {
@@ -3008,4 +3017,432 @@ test('MusicPlayer exports 8-track GAME_PLAYLIST, 3-track PUZZLE_PLAYLIST, and no
       }
     }
   }
+});
+
+test('cloudMerge normalizePhotoUrl and normalizeDisplayName enforce strict Firestore rules bounds', () => {
+  assert.equal(
+    normalizePhotoUrl('  https://lh3.googleusercontent.com/a/avatar-123  '),
+    'https://lh3.googleusercontent.com/a/avatar-123',
+  );
+  assert.equal(normalizePhotoUrl('http://example.com/avatar.png'), null);
+  assert.equal(normalizePhotoUrl('javascript:alert(1)'), null);
+  assert.equal(normalizePhotoUrl('data:image/png;base64,AAA'), null);
+  assert.equal(normalizePhotoUrl('https://'), null);
+  assert.equal(normalizePhotoUrl('https://example.com/has space.png'), null);
+  assert.equal(normalizePhotoUrl('https://example.com/' + 'a'.repeat(500)), null);
+  assert.equal(
+    normalizePhotoUrl('https://example.com/' + 'a'.repeat(492))?.length,
+    512,
+  );
+  assert.equal(normalizePhotoUrl(null), null);
+  assert.equal(normalizePhotoUrl(12345), null);
+
+  assert.equal(normalizeDisplayName('  Magnus\u0000\tCarlsen\n '), 'Magnus Carlsen');
+  assert.equal(normalizeDisplayName('   \u0007\u001f  '), DEFAULT_CLOUD_DISPLAY_NAME);
+  assert.equal(normalizeDisplayName(undefined), DEFAULT_CLOUD_DISPLAY_NAME);
+  assert.equal(normalizeDisplayName('A'.repeat(60)).length, 40);
+});
+
+test('cloudMerge mergeLocalAndCloudProfile merges ledger, stars, puzzle stats, and activeMatch without data loss', () => {
+  const openingA = OPENINGS_CATALOG[0].id;
+  const openingB = OPENINGS_CATALOG[1].id;
+  const puzzleA = PUZZLES_CATALOG[0].id;
+  const puzzleB = PUZZLES_CATALOG[1].id;
+
+  const baseStore = createDefaultProfileStore();
+  const localProfile = getActiveProfile(baseStore);
+
+  const localWithData = {
+    ...localProfile,
+    name: DEFAULT_PROFILE_NAME,
+    ledger: {
+      currentElo: 1180,
+      peakElo: 1210,
+      gamesPlayed: 8,
+      wins: 5,
+      draws: 1,
+      losses: 2,
+      resignations: 1,
+      winStreak: 2,
+      bestStreak: 3,
+      recentMatches: Array.from({ length: 12 }, (_, idx) => ({
+        timestamp: 1700000000000 + idx * 1000,
+        difficulty: 'tactical' as const,
+        opponentElo: 1400,
+        outcome: 'win' as const,
+        isResigned: false,
+        eloBefore: 1000 + idx * 10,
+        eloAfter: 1015 + idx * 10,
+        appliedDelta: 15,
+        fullMoves: 24,
+        elapsedSeconds: 180,
+        aiHintsUsed: 0,
+        undosUsed: 0,
+      })),
+    },
+    activeMatch: {
+      movesSan: ['e4', 'e5'],
+      playerColor: 'w' as const,
+      difficulty: 'casual' as const,
+      ratedDifficulty: 'casual' as const,
+      matchSideSwitched: false,
+      elapsedSeconds: 45,
+      aiHintsUsed: 0,
+      undosUsed: 0,
+      savedAt: '2026-12-10T10:00:00.000Z',
+    },
+    openingProgress: {
+      [openingA]: {
+        stars: 2 as const,
+        bestTimeSec: 18.5,
+        completions: 2,
+        updatedAt: '2026-12-10T10:00:00.000Z',
+      },
+    },
+    puzzleProgress: {
+      [puzzleA]: {
+        stars: 3 as const,
+        bestTimeSec: 9.2,
+        solvedCount: 4,
+        updatedAt: '2026-12-11T10:00:00.000Z',
+      },
+    },
+    puzzleStats: {
+      rating: 1120,
+      peakRating: 1150,
+      solvedTotal: 12,
+      currentStreak: 3,
+      bestStreak: 5,
+      bestRushScore: 9,
+      rushRuns: 2,
+    },
+  };
+
+  const cloudDoc: CloudUserProfileDoc = {
+    version: 1,
+    displayName: 'Sanctum Champion',
+    photoURL: 'https://lh3.googleusercontent.com/a/champ',
+    ledger: {
+      currentElo: 1340,
+      peakElo: 1420,
+      gamesPlayed: 11,
+      wins: 7,
+      draws: 3,
+      losses: 4,
+      resignations: 0,
+      winStreak: 4,
+      bestStreak: 6,
+      recentMatches: Array.from({ length: 14 }, (_, idx) => ({
+        timestamp: 1700000005000 + idx * 1000,
+        difficulty: 'master' as const,
+        opponentElo: 1680,
+        outcome: 'win' as const,
+        isResigned: false,
+        eloBefore: 1200 + idx * 8,
+        eloAfter: 1212 + idx * 8,
+        appliedDelta: 12,
+        fullMoves: 30,
+        elapsedSeconds: 240,
+        aiHintsUsed: 0,
+        undosUsed: 0,
+      })),
+    },
+    activeMatch: {
+      movesSan: ['d4', 'd5', 'c4', 'e6'],
+      playerColor: 'b',
+      difficulty: 'master',
+      ratedDifficulty: 'master',
+      matchSideSwitched: false,
+      elapsedSeconds: 125,
+      aiHintsUsed: 1,
+      undosUsed: 0,
+      savedAt: '2026-12-12T15:30:00.000Z',
+    },
+    openingProgress: {
+      [openingA]: {
+        stars: 3,
+        bestTimeSec: 14.1,
+        completions: 5,
+        updatedAt: '2026-12-12T08:00:00.000Z',
+      },
+      [openingB]: {
+        stars: 1,
+        bestTimeSec: null,
+        completions: 1,
+        updatedAt: '2026-12-12T09:00:00.000Z',
+      },
+    },
+    puzzleProgress: {
+      [puzzleA]: {
+        stars: 2,
+        bestTimeSec: 12.0,
+        solvedCount: 2,
+        updatedAt: '2026-12-09T10:00:00.000Z',
+      },
+      [puzzleB]: {
+        stars: 2,
+        bestTimeSec: 7.4,
+        solvedCount: 1,
+        updatedAt: '2026-12-12T11:00:00.000Z',
+      },
+    },
+    puzzleStats: {
+      rating: 1290,
+      peakRating: 1310,
+      solvedTotal: 19,
+      currentStreak: 4,
+      bestStreak: 4,
+      bestRushScore: 15,
+      rushRuns: 5,
+    },
+    updatedAt: '2026-12-12T15:30:00.000Z',
+  };
+
+  const merged = mergeLocalAndCloudProfile(localWithData, cloudDoc, {
+    displayName: 'Sanctum Champion',
+    photoURL: 'https://lh3.googleusercontent.com/a/champ',
+  });
+
+  // Ledger merges cleanly with strict monotonicity and gamesPlayed >= W+D+L
+  assert.equal(merged.name, 'Sanctum Champion');
+  assert.equal(merged.ledger.currentElo, 1340);
+  assert.equal(merged.ledger.peakElo, 1420);
+  assert.ok(merged.ledger.peakElo >= merged.ledger.currentElo);
+  assert.equal(merged.ledger.wins, 7);
+  assert.equal(merged.ledger.draws, 3);
+  assert.equal(merged.ledger.losses, 4);
+  assert.equal(merged.ledger.gamesPlayed, 14);
+  assert.ok(
+    merged.ledger.gamesPlayed >=
+      merged.ledger.wins + merged.ledger.draws + merged.ledger.losses,
+  );
+  assert.equal(merged.ledger.bestStreak, 6);
+  assert.ok(merged.ledger.bestStreak >= merged.ledger.winStreak);
+  assert.equal(merged.ledger.recentMatches.length, 20);
+  assert.ok(
+    merged.ledger.recentMatches[0].timestamp >=
+      merged.ledger.recentMatches[19].timestamp,
+  );
+
+  // Opening & puzzle progress take max stars, min non-null bestTimeSec, max counts, latest updatedAt
+  assert.equal(merged.openingProgress[openingA].stars, 3);
+  assert.equal(merged.openingProgress[openingA].bestTimeSec, 14.1);
+  assert.equal(merged.openingProgress[openingA].completions, 5);
+  assert.equal(
+    merged.openingProgress[openingA].updatedAt,
+    '2026-12-12T08:00:00.000Z',
+  );
+  assert.equal(merged.openingProgress[openingB].stars, 1);
+  assert.equal(merged.puzzleProgress[puzzleA].stars, 3);
+  assert.equal(merged.puzzleProgress[puzzleA].bestTimeSec, 9.2);
+  assert.equal(merged.puzzleProgress[puzzleA].solvedCount, 4);
+  assert.equal(merged.puzzleProgress[puzzleB].stars, 2);
+
+  // Puzzle stats merge cleanly
+  assert.equal(merged.puzzleStats.rating, 1290);
+  assert.equal(merged.puzzleStats.peakRating, 1310);
+  assert.equal(merged.puzzleStats.solvedTotal, 19);
+  assert.equal(merged.puzzleStats.bestStreak, 5);
+  assert.ok(merged.puzzleStats.bestStreak >= merged.puzzleStats.currentStreak);
+  assert.equal(merged.puzzleStats.bestRushScore, 15);
+  assert.equal(merged.puzzleStats.rushRuns, 5);
+
+  // Active match chooses newer savedAt
+  assert.ok(merged.activeMatch !== null);
+  assert.deepEqual(merged.activeMatch.movesSan, ['d4', 'd5', 'c4', 'e6']);
+  assert.equal(merged.activeMatch.savedAt, '2026-12-12T15:30:00.000Z');
+});
+
+test('buildCloudUserProfileDoc and buildLeaderboardDoc match exact firestore.rules schemas with zero email field', () => {
+  const store = createDefaultProfileStore();
+  const baseProfile = getActiveProfile(store);
+  const openingA = OPENINGS_CATALOG[0].id;
+  const openingB = OPENINGS_CATALOG[1].id;
+  const puzzleA = PUZZLES_CATALOG[0].id;
+  const puzzleB = PUZZLES_CATALOG[1].id;
+
+  const noisyProfile = {
+    ...baseProfile,
+    ledger: {
+      currentElo: 3999.7,
+      peakElo: 1200.2,
+      gamesPlayed: 5,
+      wins: 4,
+      draws: 2,
+      losses: 1,
+      resignations: -3,
+      winStreak: 8.6,
+      bestStreak: 2,
+      recentMatches: Array.from({ length: 28 }, (_, i) => ({
+        timestamp: 1700000000000 + i * 1000,
+        difficulty: 'tactical' as const,
+        opponentElo: 1400,
+        outcome: 'win' as const,
+        isResigned: false,
+        eloBefore: 900,
+        eloAfter: 920,
+        appliedDelta: 20,
+        fullMoves: 20,
+        elapsedSeconds: 120,
+        aiHintsUsed: 0,
+        undosUsed: 0,
+      })),
+    },
+    activeMatch: {
+      movesSan: Array.from({ length: 520 }, () => 'Nf3'),
+      playerColor: 'w' as const,
+      difficulty: 'master' as const,
+      ratedDifficulty: 'tactical' as const,
+      matchSideSwitched: false,
+      elapsedSeconds: 999999,
+      aiHintsUsed: 1500,
+      undosUsed: -4,
+      savedAt: 'not-a-valid-date',
+    },
+    openingProgress: {
+      [openingA]: {
+        stars: 3 as const,
+        bestTimeSec: 12.2,
+        completions: 2,
+        updatedAt: '2026-12-12T10:00:00.000Z',
+      },
+      [openingB]: {
+        stars: 2 as const,
+        bestTimeSec: 21.4,
+        completions: 1,
+        updatedAt: '2026-12-12T10:05:00.000Z',
+      },
+    },
+    puzzleProgress: {
+      [puzzleA]: {
+        stars: 3 as const,
+        bestTimeSec: 5.1,
+        solvedCount: 1,
+        updatedAt: '2026-12-12T10:10:00.000Z',
+      },
+      [puzzleB]: {
+        stars: 1 as const,
+        bestTimeSec: null,
+        solvedCount: 1,
+        updatedAt: '2026-12-12T10:15:00.000Z',
+      },
+    },
+    puzzleStats: {
+      rating: 4500.4,
+      peakRating: 1000,
+      solvedTotal: 15.9,
+      currentStreak: 7.2,
+      bestStreak: 2,
+      bestRushScore: 700,
+      rushRuns: 3.4,
+    },
+  };
+
+  const nowIso = '2026-12-13T17:30:00.000Z';
+  const identity = {
+    displayName: '  Test\u0000Knight  ',
+    photoURL: 'http://insecure.example.com/pic.jpg',
+  };
+
+  const userDoc = buildCloudUserProfileDoc(noisyProfile, identity, nowIso);
+  assert.deepEqual(Object.keys(userDoc).sort(), [
+    'activeMatch',
+    'displayName',
+    'ledger',
+    'openingProgress',
+    'photoURL',
+    'puzzleProgress',
+    'puzzleStats',
+    'updatedAt',
+    'version',
+  ]);
+  assert.equal('email' in (userDoc as unknown as Record<string, unknown>), false);
+  assert.equal(userDoc.version, 1);
+  assert.equal(userDoc.displayName, 'TestKnight');
+  assert.equal(userDoc.photoURL, null);
+  assert.equal(userDoc.updatedAt, nowIso);
+
+  assert.deepEqual(Object.keys(userDoc.ledger).sort(), [
+    'bestStreak',
+    'currentElo',
+    'draws',
+    'gamesPlayed',
+    'losses',
+    'peakElo',
+    'recentMatches',
+    'resignations',
+    'winStreak',
+    'wins',
+  ]);
+  assert.equal(userDoc.ledger.currentElo, 3500);
+  assert.equal(userDoc.ledger.peakElo, 3500);
+  assert.equal(userDoc.ledger.gamesPlayed, 7);
+  assert.equal(userDoc.ledger.resignations, 0);
+  assert.equal(userDoc.ledger.winStreak, 9);
+  assert.equal(userDoc.ledger.bestStreak, 9);
+  assert.equal(userDoc.ledger.recentMatches.length, 20);
+
+  assert.ok(userDoc.activeMatch !== null);
+  assert.equal(userDoc.activeMatch.movesSan.length, 500);
+  assert.equal(userDoc.activeMatch.elapsedSeconds, 604800);
+  assert.equal(userDoc.activeMatch.aiHintsUsed, 1000);
+  assert.equal(userDoc.activeMatch.undosUsed, 0);
+  assert.equal(userDoc.activeMatch.savedAt, nowIso);
+
+  assert.deepEqual(Object.keys(userDoc.puzzleStats).sort(), [
+    'bestRushScore',
+    'bestStreak',
+    'currentStreak',
+    'peakRating',
+    'rating',
+    'rushRuns',
+    'solvedTotal',
+  ]);
+  assert.equal(userDoc.puzzleStats.rating, 4000);
+  assert.equal(userDoc.puzzleStats.peakRating, 4000);
+  assert.equal(userDoc.puzzleStats.bestStreak, 7);
+  assert.equal(userDoc.puzzleStats.bestRushScore, 500);
+
+  const lbDoc = buildLeaderboardDoc('uid_abc_123', noisyProfile, {
+    displayName: 'TestKnight',
+    photoURL: 'https://lh3.googleusercontent.com/a/valid-photo',
+  }, nowIso);
+  assert.deepEqual(Object.keys(lbDoc).sort(), [
+    'bestRushScore',
+    'currentElo',
+    'displayName',
+    'draws',
+    'losses',
+    'openingStars',
+    'peakElo',
+    'photoURL',
+    'puzzleRating',
+    'puzzleStars',
+    'uid',
+    'updatedAt',
+    'winStreak',
+    'wins',
+  ]);
+  assert.equal(Object.keys(lbDoc).length, 14);
+  assert.equal('email' in (lbDoc as unknown as Record<string, unknown>), false);
+  assert.equal(lbDoc.uid, 'uid_abc_123');
+  assert.equal(
+    lbDoc.photoURL,
+    'https://lh3.googleusercontent.com/a/valid-photo',
+  );
+  assert.equal(lbDoc.currentElo, 3500);
+  assert.equal(lbDoc.peakElo, 3500);
+  assert.equal(lbDoc.puzzleRating, 4000);
+  assert.equal(lbDoc.bestRushScore, 500);
+  assert.equal(
+    lbDoc.openingStars,
+    summarizeOpeningMastery(noisyProfile.openingProgress).totalStars,
+  );
+  assert.equal(lbDoc.openingStars, 5);
+  assert.equal(
+    lbDoc.puzzleStars,
+    summarizePuzzleMastery(noisyProfile.puzzleProgress).totalStars,
+  );
+  assert.equal(lbDoc.puzzleStars, 4);
+  assert.equal(lbDoc.updatedAt, nowIso);
 });

@@ -1,0 +1,382 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (Chess3D: Sanctum Dichotomy)
+// ===============================================================
+//
+// This security rules file assumes two top-level collections ONLY.
+// All other collections and subcollections are strictly denied by default.
+//
+// ---------------------------------------------------------------
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID)
+// Access: Private to the authenticated owner (request.auth.uid == uid).
+//         Never publicly readable and never readable by other users.
+// Fields (strict hasOnly + hasAll):
+//   - version: int (required, immutable, must equal 1)
+//   - displayName: string (required, 1..40 chars)
+//   - photoURL: null | string (required key, nullable; if string, <= 512 chars and starts with https://)
+//   - ledger: map (required, strict hasOnly)
+//       - currentElo: int (0..3500)
+//       - peakElo: int (0..3500, >= currentElo)
+//       - wins: int (0..100000)
+//       - draws: int (0..100000)
+//       - losses: int (0..100000)
+//       - gamesPlayed: int (0..300000)
+//       - winStreak: int (0..10000)
+//       - bestStreak / bestWinStreak: int (at least one required, 0..10000, >= winStreak)
+//         Note: src/chess/scoring.ts uses EloLedger.bestStreak; bestWinStreak is also accepted.
+//       - resignations: int (0..100000)
+//       - recentMatches: list (<= 25 entries)
+//   - activeMatch: null | map (required key, nullable; if map, <= 16 keys, strict hasOnly)
+//       - movesSan / sanHistory: list (at least one required, <= 500 entries)
+//         Note: src/chess/profileStore.ts uses SavedMatchSnapshot.movesSan; sanHistory is also accepted.
+//       - playerColor: optional string ('w' | 'b')
+//       - difficulty: optional string (AIDifficulty enum)
+//       - ratedDifficulty: optional string (AIDifficulty enum)
+//       - matchSideSwitched: optional bool
+//       - elapsedSeconds: optional int (0..604800)
+//       - aiHintsUsed: optional int (0..1000)
+//       - undosUsed: optional int (0..1000)
+//       - savedAt: optional timestamp | ISO 8601 string (<= 40 chars)
+//       - fen: optional string (<= 128 chars)
+//   - openingProgress: map (required, <= 100 entries)
+//   - puzzleProgress: map (required, <= 250 entries)
+//   - puzzleStats: map (required, strict hasOnly + hasAll)
+//       - rating: int (0..4000)
+//       - peakRating: int (0..4000, >= rating)
+//       - solvedTotal: int (0..100000)
+//       - currentStreak: int (0..100000)
+//       - bestStreak: int (0..100000, >= currentStreak)
+//       - bestRushScore: int (0..500)
+//       - rushRuns: int (0..100000)
+//   - updatedAt: timestamp | ISO 8601 string (required, if string 1..40 chars)
+//
+// ---------------------------------------------------------------
+// Collection: leaderboard
+// Document ID: {uid} (Firebase Auth UID)
+// Access: Public read (get, and list with limit 1..100) for the Global Top 50 Leaderboard.
+//         ZERO PII. Email and private profile fields are strictly forbidden.
+//         Create, update, and delete restricted to the authenticated owner.
+// Fields (strict hasOnly + hasAll):
+//   - uid: string (required, immutable, must equal document ID {uid} and request.auth.uid)
+//   - displayName: string (required, 1..40 chars)
+//   - photoURL: null | string (required key, nullable; if string, <= 512 chars and starts with https://)
+//   - currentElo: int (required, 0..3500)
+//   - peakElo: int (required, 0..3500, >= currentElo)
+//   - wins: int (required, 0..100000)
+//   - draws: int (required, 0..100000)
+//   - losses: int (required, 0..100000)
+//   - winStreak: int (required, 0..10000)
+//   - puzzleRating: int (required, 0..4000)
+//   - bestRushScore: int (required, 0..500)
+//   - openingStars: int (required, 0..300)
+//   - puzzleStars: int (required, 0..600)
+//   - updatedAt: timestamp | ISO 8601 string (required, if string 1..40 chars)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the caller is authenticated via Firebase Auth.
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated caller owns the path {userId}.
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify uid field matches the authenticated user on create.
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field cannot be modified on update.
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == resource.data.uid;
+    }
+
+    // Check that a value is a strict integer within [minVal, maxVal].
+    function isIntInRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    // Check that a value is a non-empty string within [minLen, maxLen].
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Check that a URL is null or an HTTPS URL within maxLen characters.
+    function isValidNullableHttpsUrl(val, maxLen) {
+      return val == null ||
+             (val is string && val.size() <= maxLen && val.matches('^https://.*'));
+    }
+
+    // Validate ISO 8601 date string format (e.g. 2026-12-13T16:56:22.123Z).
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+             dateStr.size() >= 1 &&
+             dateStr.size() <= 40 &&
+             dateStr.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})$');
+    }
+
+    // Accept either a Firestore Timestamp (e.g. serverTimestamp()) or an ISO 8601 string.
+    function isValidUpdatedAt(val) {
+      return val is timestamp || isValidDateString(val);
+    }
+
+    // Validate AIDifficulty enum values from src/chess/types.ts.
+    function isValidDifficulty(val) {
+      return val in [
+        'beginner',
+        'novice',
+        'apprentice',
+        'casual',
+        'tactical',
+        'master',
+        'grandmaster'
+      ];
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidLedger(ledger) {
+      return ledger is map &&
+             ledger.keys().hasOnly([
+               'currentElo',
+               'peakElo',
+               'wins',
+               'draws',
+               'losses',
+               'gamesPlayed',
+               'winStreak',
+               'bestStreak',
+               'bestWinStreak',
+               'resignations',
+               'recentMatches'
+             ]) &&
+             ledger.keys().hasAll([
+               'currentElo',
+               'peakElo',
+               'wins',
+               'draws',
+               'losses',
+               'gamesPlayed',
+               'winStreak',
+               'resignations',
+               'recentMatches'
+             ]) &&
+             ('bestStreak' in ledger || 'bestWinStreak' in ledger) &&
+             isIntInRange(ledger.currentElo, 0, 3500) &&
+             isIntInRange(ledger.peakElo, 0, 3500) &&
+             ledger.peakElo >= ledger.currentElo &&
+             isIntInRange(ledger.wins, 0, 100000) &&
+             isIntInRange(ledger.draws, 0, 100000) &&
+             isIntInRange(ledger.losses, 0, 100000) &&
+             isIntInRange(ledger.gamesPlayed, 0, 300000) &&
+             isIntInRange(ledger.winStreak, 0, 10000) &&
+             (!('bestStreak' in ledger) ||
+               (isIntInRange(ledger.bestStreak, 0, 10000) && ledger.bestStreak >= ledger.winStreak)) &&
+             (!('bestWinStreak' in ledger) ||
+               (isIntInRange(ledger.bestWinStreak, 0, 10000) && ledger.bestWinStreak >= ledger.winStreak)) &&
+             isIntInRange(ledger.resignations, 0, 100000) &&
+             ledger.recentMatches is list &&
+             ledger.recentMatches.size() <= 25;
+    }
+
+    function isValidActiveMatch(activeMatch) {
+      return activeMatch == null ||
+             (activeMatch is map &&
+              activeMatch.size() <= 16 &&
+              activeMatch.keys().hasOnly([
+                'movesSan',
+                'sanHistory',
+                'playerColor',
+                'difficulty',
+                'ratedDifficulty',
+                'matchSideSwitched',
+                'elapsedSeconds',
+                'aiHintsUsed',
+                'undosUsed',
+                'savedAt',
+                'fen'
+              ]) &&
+              ('movesSan' in activeMatch || 'sanHistory' in activeMatch) &&
+              (!('movesSan' in activeMatch) ||
+                (activeMatch.movesSan is list && activeMatch.movesSan.size() <= 500)) &&
+              (!('sanHistory' in activeMatch) ||
+                (activeMatch.sanHistory is list && activeMatch.sanHistory.size() <= 500)) &&
+              (!('playerColor' in activeMatch) || activeMatch.playerColor in ['w', 'b']) &&
+              (!('difficulty' in activeMatch) || isValidDifficulty(activeMatch.difficulty)) &&
+              (!('ratedDifficulty' in activeMatch) || isValidDifficulty(activeMatch.ratedDifficulty)) &&
+              (!('matchSideSwitched' in activeMatch) || activeMatch.matchSideSwitched is bool) &&
+              (!('elapsedSeconds' in activeMatch) || isIntInRange(activeMatch.elapsedSeconds, 0, 604800)) &&
+              (!('aiHintsUsed' in activeMatch) || isIntInRange(activeMatch.aiHintsUsed, 0, 1000)) &&
+              (!('undosUsed' in activeMatch) || isIntInRange(activeMatch.undosUsed, 0, 1000)) &&
+              (!('savedAt' in activeMatch) || isValidUpdatedAt(activeMatch.savedAt)) &&
+              (!('fen' in activeMatch) || isBoundedString(activeMatch.fen, 1, 128)));
+    }
+
+    function isValidPuzzleStats(stats) {
+      return stats is map &&
+             stats.keys().hasOnly([
+               'rating',
+               'peakRating',
+               'solvedTotal',
+               'currentStreak',
+               'bestStreak',
+               'bestRushScore',
+               'rushRuns'
+             ]) &&
+             stats.keys().hasAll([
+               'rating',
+               'peakRating',
+               'solvedTotal',
+               'currentStreak',
+               'bestStreak',
+               'bestRushScore',
+               'rushRuns'
+             ]) &&
+             isIntInRange(stats.rating, 0, 4000) &&
+             isIntInRange(stats.peakRating, 0, 4000) &&
+             stats.peakRating >= stats.rating &&
+             isIntInRange(stats.solvedTotal, 0, 100000) &&
+             isIntInRange(stats.currentStreak, 0, 100000) &&
+             isIntInRange(stats.bestStreak, 0, 100000) &&
+             stats.bestStreak >= stats.currentStreak &&
+             isIntInRange(stats.bestRushScore, 0, 500) &&
+             isIntInRange(stats.rushRuns, 0, 100000);
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasOnly([
+               'version',
+               'displayName',
+               'photoURL',
+               'ledger',
+               'activeMatch',
+               'openingProgress',
+               'puzzleProgress',
+               'puzzleStats',
+               'updatedAt'
+             ]) &&
+             data.keys().hasAll([
+               'version',
+               'displayName',
+               'photoURL',
+               'ledger',
+               'activeMatch',
+               'openingProgress',
+               'puzzleProgress',
+               'puzzleStats',
+               'updatedAt'
+             ]) &&
+             data.version is int && data.version == 1 &&
+             isBoundedString(data.displayName, 1, 40) &&
+             isValidNullableHttpsUrl(data.photoURL, 512) &&
+             isValidLedger(data.ledger) &&
+             isValidActiveMatch(data.activeMatch) &&
+             data.openingProgress is map && data.openingProgress.size() <= 100 &&
+             data.puzzleProgress is map && data.puzzleProgress.size() <= 250 &&
+             isValidPuzzleStats(data.puzzleStats) &&
+             isValidUpdatedAt(data.updatedAt);
+    }
+
+    function isValidLeaderboardEntry(data, userId) {
+      return !('email' in data) &&
+             data.keys().hasOnly([
+               'uid',
+               'displayName',
+               'photoURL',
+               'currentElo',
+               'peakElo',
+               'wins',
+               'draws',
+               'losses',
+               'winStreak',
+               'puzzleRating',
+               'bestRushScore',
+               'openingStars',
+               'puzzleStars',
+               'updatedAt'
+             ]) &&
+             data.keys().hasAll([
+               'uid',
+               'displayName',
+               'photoURL',
+               'currentElo',
+               'peakElo',
+               'wins',
+               'draws',
+               'losses',
+               'winStreak',
+               'puzzleRating',
+               'bestRushScore',
+               'openingStars',
+               'puzzleStars',
+               'updatedAt'
+             ]) &&
+             data.uid is string && data.uid == userId &&
+             isBoundedString(data.displayName, 1, 40) &&
+             isValidNullableHttpsUrl(data.photoURL, 512) &&
+             isIntInRange(data.currentElo, 0, 3500) &&
+             isIntInRange(data.peakElo, 0, 3500) &&
+             data.peakElo >= data.currentElo &&
+             isIntInRange(data.wins, 0, 100000) &&
+             isIntInRange(data.draws, 0, 100000) &&
+             isIntInRange(data.losses, 0, 100000) &&
+             isIntInRange(data.winStreak, 0, 10000) &&
+             isIntInRange(data.puzzleRating, 0, 4000) &&
+             isIntInRange(data.bestRushScore, 0, 500) &&
+             isIntInRange(data.openingStars, 0, 300) &&
+             isIntInRange(data.puzzleStars, 0, 600) &&
+             isValidUpdatedAt(data.updatedAt);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Private Cloud Profile per authenticated user.
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) &&
+                       isValidUserProfile(request.resource.data);
+      allow update: if isOwner(uid) &&
+                       request.resource.data.version == resource.data.version &&
+                       isValidUserProfile(request.resource.data);
+      allow delete: if isOwner(uid);
+    }
+
+    // 2. Public Global Top 50 Leaderboard (ZERO PII, no email).
+    match /leaderboard/{uid} {
+      allow get: if true;
+      allow list: if request.query.limit is int &&
+                     request.query.limit > 0 &&
+                     request.query.limit <= 100;
+      allow create: if isOwner(uid) &&
+                       uidUnchanged() &&
+                       isValidLeaderboardEntry(request.resource.data, uid);
+      allow update: if isOwner(uid) &&
+                       uidNotModified() &&
+                       isValidLeaderboardEntry(request.resource.data, uid);
+      allow delete: if isOwner(uid);
+    }
+
+    // Default deny for all other collections and subcollections.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

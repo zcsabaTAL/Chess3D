@@ -69,6 +69,19 @@ import {
 } from '../chess/profileStore';
 import { SoundEngine } from '../audio/SoundEngine';
 import { MusicPlayer, type MusicMode } from '../audio/MusicPlayer';
+import {
+  mergeLocalAndCloudProfile,
+  type GlobalLeaderboardEntry,
+} from '../cloud/cloudMerge';
+import {
+  fetchGlobalLeaderboard,
+  loadCloudUserProfile,
+  saveCloudProfileAndLeaderboard,
+  signInWithGooglePopup,
+  signOutCloud,
+  subscribeAuthState,
+  type CloudAuthUser,
+} from '../cloud/cloudService';
 import type {
   AIDifficulty,
   AIWorkerRequest,
@@ -223,6 +236,22 @@ export interface PuzzleUIState {
   canPracticePosition: boolean;
 }
 
+export type CloudSyncStatus =
+  | 'guest'
+  | 'signing_in'
+  | 'syncing'
+  | 'synced'
+  | 'error';
+
+export interface CloudUIState {
+  user: CloudAuthUser | null;
+  syncStatus: CloudSyncStatus;
+  statusMessage: string | null;
+  globalLeaderboard: GlobalLeaderboardEntry[];
+  globalLeaderboardLoading: boolean;
+  globalLeaderboardError: string | null;
+}
+
 export interface GameUIState {
   status: GameStatus;
   playerColor: ChessColor;
@@ -279,6 +308,7 @@ export interface GameUIState {
   puzzleStats: PuzzleStats;
   puzzleMastery: PuzzleMasterySummary;
   puzzleState: PuzzleUIState | null;
+  cloud: CloudUIState;
 }
 
 export interface ChessGameAppCallbacks {
@@ -452,6 +482,21 @@ export class ChessGameApp {
   private rushBestBeforeRun = 0;
   private rushIsNewBest = false;
 
+  // Firebase Auth, Cloud Profile Sync & Global Top 50 Leaderboard state
+  private cloudUser: CloudAuthUser | null = null;
+  private cloudSyncStatus: CloudSyncStatus = 'guest';
+  private cloudStatusMessage: string | null = null;
+  private globalLeaderboard: GlobalLeaderboardEntry[] = [];
+  private globalLeaderboardLoading = false;
+  private globalLeaderboardError: string | null = null;
+  private authUnsubscribe: (() => void) | null = null;
+  private cloudSyncTimer: number | null = null;
+  private cloudAuthSeq = 0;
+  private cloudSyncSeq = 0;
+  private cloudHydratedUid: string | null = null;
+  private cloudLinkedProfileId: string | null = null;
+  private leaderboardReqSeq = 0;
+
   constructor(
     container: HTMLElement,
     manifest: AssetManifest,
@@ -580,7 +625,13 @@ export class ChessGameApp {
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.container);
 
-    // 9. Start Render Loop
+    // 9. Firebase Auth & Global Leaderboard Boot (non-blocking; degrades cleanly to Guest Mode)
+    this.authUnsubscribe = subscribeAuthState((user) => {
+      void this.handleAuthStateChanged(user);
+    });
+    void this.refreshGlobalLeaderboard();
+
+    // 10. Start Render Loop
     this.clock.start();
     this.animate();
   }
@@ -772,6 +823,14 @@ export class ChessGameApp {
       puzzleState: this.inPuzzleTrainer
         ? this.buildPuzzleUIState(puzzleStats, status)
         : null,
+      cloud: {
+        user: this.cloudUser ? { ...this.cloudUser } : null,
+        syncStatus: this.cloudSyncStatus,
+        statusMessage: this.cloudStatusMessage,
+        globalLeaderboard: this.globalLeaderboard.map((row) => ({ ...row })),
+        globalLeaderboardLoading: this.globalLeaderboardLoading,
+        globalLeaderboardError: this.globalLeaderboardError,
+      },
     };
   }
 
@@ -1615,6 +1674,262 @@ export class ChessGameApp {
     this.emitState();
   }
 
+  public async signInWithGoogle(): Promise<void> {
+    if (this.disposed) return;
+    if (this.cloudSyncStatus === 'signing_in') return;
+    this.cloudSyncStatus = 'signing_in';
+    this.cloudStatusMessage = 'Opening Google Sign-In...';
+    this.emitState();
+
+    try {
+      const signedInUser = await signInWithGooglePopup();
+      if (this.disposed) return;
+      await this.handleAuthStateChanged(signedInUser);
+    } catch (err) {
+      if (this.disposed) return;
+      this.cloudSyncStatus = this.cloudUser ? 'error' : 'guest';
+      this.cloudStatusMessage =
+        err instanceof Error ? err.message : 'Google Sign-In failed.';
+      this.emitState();
+    }
+  }
+
+  public async signOutGoogle(): Promise<void> {
+    if (this.disposed) return;
+    this.cancelCloudSyncTimer();
+    const outSeq = ++this.cloudAuthSeq;
+    this.cloudSyncSeq += 1;
+    this.cloudUser = null;
+    this.cloudHydratedUid = null;
+    this.cloudLinkedProfileId = null;
+    this.cloudSyncStatus = 'guest';
+    this.cloudStatusMessage = null;
+    this.emitState();
+
+    try {
+      await signOutCloud();
+    } catch {
+      // Local cloud state is already cleared even if signOut hits a network hiccup
+    }
+    if (this.disposed || outSeq !== this.cloudAuthSeq) return;
+    this.emitState();
+  }
+
+  public async refreshGlobalLeaderboard(): Promise<void> {
+    if (this.disposed) return;
+    const reqSeq = ++this.leaderboardReqSeq;
+    this.globalLeaderboardLoading = true;
+    this.globalLeaderboardError = null;
+    this.emitState();
+
+    try {
+      const rows = await fetchGlobalLeaderboard(50);
+      if (this.disposed || reqSeq !== this.leaderboardReqSeq) return;
+      this.globalLeaderboard = rows;
+      this.globalLeaderboardLoading = false;
+      this.globalLeaderboardError = null;
+      this.emitState();
+    } catch (err) {
+      if (this.disposed || reqSeq !== this.leaderboardReqSeq) return;
+      this.globalLeaderboardLoading = false;
+      this.globalLeaderboardError =
+        err instanceof Error
+          ? err.message
+          : 'Unable to load Global Top 50 right now.';
+      this.emitState();
+    }
+  }
+
+  private cancelCloudSyncTimer(): void {
+    if (this.cloudSyncTimer !== null) {
+      window.clearTimeout(this.cloudSyncTimer);
+      this.cloudSyncTimer = null;
+    }
+  }
+
+  private isActiveProfileCloudLinked(): boolean {
+    if (!this.cloudUser || this.cloudHydratedUid !== this.cloudUser.uid) {
+      return false;
+    }
+    if (!this.cloudLinkedProfileId) {
+      return false;
+    }
+    return getActiveProfile(this.profileStore).id === this.cloudLinkedProfileId;
+  }
+
+  private persistProfileStore(immediateCloudSync = false): void {
+    saveProfileStore(this.profileStore);
+    if (this.disposed || !this.isActiveProfileCloudLinked()) {
+      return;
+    }
+    if (immediateCloudSync) {
+      this.cancelCloudSyncTimer();
+      void this.flushCloudSync(true);
+      return;
+    }
+    this.cancelCloudSyncTimer();
+    this.cloudSyncTimer = window.setTimeout(() => {
+      this.cloudSyncTimer = null;
+      void this.flushCloudSync(false);
+    }, 1200);
+  }
+
+  private async flushCloudSync(refreshLeaderboardAfter: boolean): Promise<void> {
+    if (this.disposed || !this.cloudUser || !this.isActiveProfileCloudLinked()) {
+      return;
+    }
+    const user = this.cloudUser;
+    const linkedId = this.cloudLinkedProfileId;
+    const syncSeq = ++this.cloudSyncSeq;
+    const activeProfile = getActiveProfile(this.profileStore);
+    if (activeProfile.id !== linkedId) {
+      return;
+    }
+
+    this.cloudSyncStatus = 'syncing';
+    this.cloudStatusMessage = null;
+    this.emitState();
+
+    try {
+      await saveCloudProfileAndLeaderboard(user.uid, activeProfile, {
+        displayName: user.displayName,
+        photoURL: user.photoURL,
+      });
+      if (
+        this.disposed ||
+        syncSeq !== this.cloudSyncSeq ||
+        this.cloudUser?.uid !== user.uid
+      ) {
+        return;
+      }
+      this.cloudSyncStatus = 'synced';
+      this.cloudStatusMessage = null;
+      this.emitState();
+      if (refreshLeaderboardAfter) {
+        void this.refreshGlobalLeaderboard();
+      }
+    } catch (err) {
+      if (
+        this.disposed ||
+        syncSeq !== this.cloudSyncSeq ||
+        this.cloudUser?.uid !== user.uid
+      ) {
+        return;
+      }
+      this.cloudSyncStatus = 'error';
+      this.cloudStatusMessage =
+        err instanceof Error ? err.message : 'Cloud sync failed.';
+      this.emitState();
+    }
+  }
+
+  private async handleAuthStateChanged(
+    user: CloudAuthUser | null,
+  ): Promise<void> {
+    if (this.disposed) return;
+
+    if (!user) {
+      this.cloudAuthSeq += 1;
+      this.cloudSyncSeq += 1;
+      this.cancelCloudSyncTimer();
+      this.cloudUser = null;
+      this.cloudHydratedUid = null;
+      this.cloudLinkedProfileId = null;
+      if (this.cloudSyncStatus !== 'signing_in') {
+        this.cloudSyncStatus = 'guest';
+        this.cloudStatusMessage = null;
+      }
+      this.emitState();
+      return;
+    }
+
+    if (
+      this.cloudUser?.uid === user.uid &&
+      (this.cloudSyncStatus === 'syncing' ||
+        (this.cloudSyncStatus === 'synced' && this.cloudHydratedUid === user.uid))
+    ) {
+      this.cloudUser = user;
+      this.emitState();
+      return;
+    }
+
+    const authSeq = ++this.cloudAuthSeq;
+    this.cloudSyncSeq += 1;
+    this.cancelCloudSyncTimer();
+    this.cloudUser = user;
+    this.cloudHydratedUid = null;
+    this.cloudLinkedProfileId = null;
+    this.cloudSyncStatus = 'syncing';
+    this.cloudStatusMessage = 'Syncing cloud profile...';
+    this.emitState();
+
+    try {
+      const cloudDoc = await loadCloudUserProfile(user.uid);
+      if (this.disposed || authSeq !== this.cloudAuthSeq) return;
+
+      const activeBefore = getActiveProfile(this.profileStore);
+      const mergedRaw = mergeLocalAndCloudProfile(activeBefore, cloudDoc, {
+        displayName: user.displayName,
+        photoURL: user.photoURL,
+      });
+
+      const nameTakenBySibling = this.profileStore.profiles.some(
+        (p) =>
+          p.id !== activeBefore.id &&
+          p.name.toLowerCase() === mergedRaw.name.toLowerCase(),
+      );
+      const mergedProfile = nameTakenBySibling
+        ? { ...mergedRaw, name: activeBefore.name }
+        : mergedRaw;
+
+      const activeMatchChanged =
+        JSON.stringify(mergedProfile.activeMatch) !==
+        JSON.stringify(activeBefore.activeMatch);
+
+      this.profileStore = {
+        ...this.profileStore,
+        profiles: this.profileStore.profiles.map((p) =>
+          p.id === activeBefore.id ? mergedProfile : p,
+        ),
+      };
+      this.eloLedger = mergedProfile.ledger;
+      saveProfileStore(this.profileStore);
+
+      if (
+        activeMatchChanged &&
+        this.inLobby &&
+        !this.inOpeningTrainer &&
+        !this.inPuzzleTrainer &&
+        !this.isPracticeMatch
+      ) {
+        this.restoreActiveProfileMatch();
+      }
+
+      this.cancelCloudSyncTimer();
+      const linkedProfile =
+        this.profileStore.profiles.find((p) => p.id === activeBefore.id) ??
+        mergedProfile;
+      await saveCloudProfileAndLeaderboard(user.uid, linkedProfile, {
+        displayName: user.displayName,
+        photoURL: user.photoURL,
+      });
+      if (this.disposed || authSeq !== this.cloudAuthSeq) return;
+
+      this.cloudLinkedProfileId = activeBefore.id;
+      this.cloudHydratedUid = user.uid;
+      this.cloudSyncStatus = 'synced';
+      this.cloudStatusMessage = null;
+      this.emitState();
+      void this.refreshGlobalLeaderboard();
+    } catch (err) {
+      if (this.disposed || authSeq !== this.cloudAuthSeq) return;
+      this.cloudSyncStatus = 'error';
+      this.cloudStatusMessage =
+        err instanceof Error ? err.message : 'Cloud sync failed.';
+      this.emitState();
+    }
+  }
+
   public selectProfile(profileId: string): void {
     if (this.disposed) return;
     const currentActive = getActiveProfile(this.profileStore);
@@ -1622,8 +1937,15 @@ export class ChessGameApp {
     if (!this.profileStore.profiles.some((p) => p.id === profileId)) return;
 
     this.persistActiveMatchSnapshot();
+    this.cancelCloudSyncTimer();
     this.profileStore = selectProfileInStore(this.profileStore, profileId);
     saveProfileStore(this.profileStore);
+    if (this.cloudUser && this.cloudLinkedProfileId) {
+      this.cloudStatusMessage =
+        profileId === this.cloudLinkedProfileId
+          ? null
+          : 'Local profile active (Google Cloud sync paused)';
+    }
     this.resetTrainerModesForProfileSwitch();
     this.restoreActiveProfileMatch();
     this.emitState();
@@ -1638,8 +1960,13 @@ export class ChessGameApp {
     if ('error' in created) {
       return { ok: false, error: created.error };
     }
+    this.cancelCloudSyncTimer();
     this.profileStore = selectProfileInStore(created.state, created.profile.id);
     saveProfileStore(this.profileStore);
+    if (this.cloudUser && this.cloudLinkedProfileId) {
+      this.cloudStatusMessage =
+        'Local profile active (Google Cloud sync paused)';
+    }
     this.resetTrainerModesForProfileSwitch();
     this.restoreActiveProfileMatch();
     this.emitState();
@@ -1658,7 +1985,7 @@ export class ChessGameApp {
       return { ok: false, error: renamed.error };
     }
     this.profileStore = renamed.state;
-    saveProfileStore(this.profileStore);
+    this.persistProfileStore(false);
     this.eloLedger = getActiveProfile(this.profileStore).ledger;
     this.emitState();
     return { ok: true };
@@ -1670,6 +1997,12 @@ export class ChessGameApp {
     if (this.disposed) {
       return { ok: false, error: 'Application is closed.' };
     }
+    if (this.cloudUser && this.cloudLinkedProfileId === profileId) {
+      return {
+        ok: false,
+        error: 'Sign out of Google before deleting your cloud-linked profile.',
+      };
+    }
     const activeBefore = getActiveProfile(this.profileStore).id;
     if (activeBefore !== profileId) {
       this.persistActiveMatchSnapshot();
@@ -1678,9 +2011,16 @@ export class ChessGameApp {
     if ('error' in deleted) {
       return { ok: false, error: deleted.error };
     }
+    this.cancelCloudSyncTimer();
     this.profileStore = deleted.state;
     saveProfileStore(this.profileStore);
     const activeAfter = getActiveProfile(this.profileStore).id;
+    if (this.cloudUser && this.cloudLinkedProfileId) {
+      this.cloudStatusMessage =
+        activeAfter === this.cloudLinkedProfileId
+          ? null
+          : 'Local profile active (Google Cloud sync paused)';
+    }
     if (activeAfter !== activeBefore) {
       this.resetTrainerModesForProfileSwitch();
       this.restoreActiveProfileMatch();
@@ -1697,7 +2037,7 @@ export class ChessGameApp {
       this.profileStore,
       createDefaultLedger(),
     );
-    saveProfileStore(this.profileStore);
+    this.persistProfileStore(true);
     this.eloLedger = getActiveProfile(this.profileStore).ledger;
     this.lastMatchElo = null;
     this.emitState();
@@ -1721,7 +2061,7 @@ export class ChessGameApp {
       return { ok: false, error: imported.error };
     }
     this.profileStore = imported.state;
-    saveProfileStore(this.profileStore);
+    this.persistProfileStore(true);
     this.resetTrainerModesForProfileSwitch();
     this.restoreActiveProfileMatch();
     this.emitState();
@@ -1756,7 +2096,7 @@ export class ChessGameApp {
     const status = this.game.getStatus();
     if (status.isGameOver || status.moveCount === 0) {
       this.profileStore = saveActiveMatchInStore(this.profileStore, null);
-      saveProfileStore(this.profileStore);
+      this.persistProfileStore(false);
       this.eloLedger = getActiveProfile(this.profileStore).ledger;
       return;
     }
@@ -1773,7 +2113,7 @@ export class ChessGameApp {
       savedAt: new Date().toISOString(),
     };
     this.profileStore = saveActiveMatchInStore(this.profileStore, snapshot);
-    saveProfileStore(this.profileStore);
+    this.persistProfileStore(false);
     this.eloLedger = getActiveProfile(this.profileStore).ledger;
   }
 
@@ -1827,7 +2167,7 @@ export class ChessGameApp {
 
       if (saved !== null) {
         this.profileStore = saveActiveMatchInStore(this.profileStore, null);
-        saveProfileStore(this.profileStore);
+        this.persistProfileStore(false);
         this.eloLedger = getActiveProfile(this.profileStore).ledger;
       }
     }
@@ -1892,7 +2232,7 @@ export class ChessGameApp {
     const nextLedger = applyMatchToLedger(this.eloLedger, breakdown);
     this.profileStore = updateActiveProfileLedger(this.profileStore, nextLedger);
     this.profileStore = saveActiveMatchInStore(this.profileStore, null);
-    saveProfileStore(this.profileStore);
+    this.persistProfileStore(true);
     this.eloLedger = getActiveProfile(this.profileStore).ledger;
     this.lastMatchElo = breakdown;
     this.matchScoreRecorded = true;
@@ -1951,7 +2291,7 @@ export class ChessGameApp {
       !this.inPuzzleTrainer
     ) {
       this.profileStore = saveActiveMatchInStore(this.profileStore, null);
-      saveProfileStore(this.profileStore);
+      this.persistProfileStore(false);
       this.eloLedger = getActiveProfile(this.profileStore).ledger;
     }
 
@@ -1985,6 +2325,11 @@ export class ChessGameApp {
     this.cancelEndgameTimer();
     this.cancelTrainerReplyTimer();
     this.cancelPuzzleTimer();
+    this.cancelCloudSyncTimer();
+    if (this.authUnsubscribe) {
+      this.authUnsubscribe();
+      this.authUnsubscribe = null;
+    }
     this.board.clearTrainerHint();
 
     if (this.aiWorker) {
@@ -2442,7 +2787,7 @@ export class ChessGameApp {
         opening.id,
         evalResult,
       );
-      saveProfileStore(this.profileStore);
+      this.persistProfileStore(true);
     }
   }
 
@@ -2532,7 +2877,7 @@ export class ChessGameApp {
       this.profileStore,
       this.rushScore,
     );
-    saveProfileStore(this.profileStore);
+    this.persistProfileStore(true);
     const isPerfect = this.rushScore >= this.rushQueue.length;
     this.puzzleStatus = 'rush_over';
     this.puzzlePending = false;
@@ -2763,7 +3108,7 @@ export class ChessGameApp {
       this.rushLives = Math.max(0, this.rushLives - 1);
       const miss = recordPuzzleMissInStore(this.profileStore, puzzle.rating);
       this.profileStore = miss.store;
-      saveProfileStore(this.profileStore);
+      this.persistProfileStore(false);
       this.puzzleLastRatingDelta = miss.ratingDelta;
       this.rushRatingDeltaTotal += miss.ratingDelta;
       this.board.setTrainerHint(expected.from, expected.to);
@@ -2777,7 +3122,7 @@ export class ChessGameApp {
           this.profileStore,
           this.rushScore,
         );
-        saveProfileStore(this.profileStore);
+        this.persistProfileStore(true);
         this.puzzleStatus = 'rush_over';
         this.puzzlePending = false;
         this.soundEngine.playGameOver('loss');
@@ -3015,7 +3360,7 @@ export class ChessGameApp {
       );
       this.profileStore = result.store;
       this.eloLedger = getActiveProfile(this.profileStore).ledger;
-      saveProfileStore(this.profileStore);
+      this.persistProfileStore(true);
       this.puzzleRatingUpdatedForCurrent = true;
       this.puzzleLastRatingDelta = shouldUpdateRating
         ? result.ratingDelta
@@ -3047,7 +3392,7 @@ export class ChessGameApp {
     );
     this.profileStore = result.store;
     this.eloLedger = getActiveProfile(this.profileStore).ledger;
-    saveProfileStore(this.profileStore);
+    this.persistProfileStore(true);
     this.puzzleRatingUpdatedForCurrent = true;
     this.puzzleLastRatingDelta = result.ratingDelta;
     this.puzzleLastMainEloDelta =

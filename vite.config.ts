@@ -213,9 +213,35 @@ function rootAssetsPlugin(): Plugin {
     writeBundle() {
       const srcAssets = path.resolve(projectRoot, 'assets');
       const destAssets = path.resolve(projectRoot, outDir, 'assets');
+      const excludedTopLevelDirs = new Set([
+        'models_raw',
+        'models_procedural_backup',
+      ]);
+      const excludedSubPaths = new Set(['concepts/clean']);
+
       if (fs.existsSync(srcAssets)) {
         fs.mkdirSync(destAssets, { recursive: true });
-        fs.cpSync(srcAssets, destAssets, { recursive: true });
+        fs.cpSync(srcAssets, destAssets, {
+          recursive: true,
+          filter(src) {
+            if (path.basename(src) === '.DS_Store') {
+              return false;
+            }
+            const rel = path.relative(srcAssets, src);
+            if (!rel) {
+              return true;
+            }
+            const posixRel = rel.split(path.sep).join('/');
+            const topDir = posixRel.split('/')[0];
+            if (excludedTopLevelDirs.has(topDir)) {
+              return false;
+            }
+            if (excludedSubPaths.has(posixRel)) {
+              return false;
+            }
+            return true;
+          },
+        });
       }
     },
   };
