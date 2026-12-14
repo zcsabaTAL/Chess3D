@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { resolveAssetUrl } from '../utils/assetUrl';
+import {
+  createSafeComposerPipeline,
+  hardenStandardMaterialsInHierarchy,
+  type SafeComposerPipeline,
+} from '../utils/safePostProcessing';
 import type {
   AnimationName,
   AssetManifest,
@@ -256,10 +257,7 @@ export class InspectorApp {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
-  private readonly composer: EffectComposer;
-  private readonly composerTarget: THREE.WebGLRenderTarget;
-  private readonly bloomPass: UnrealBloomPass;
-  private readonly outputPass: OutputPass;
+  private readonly composerPipeline: SafeComposerPipeline;
   private readonly envRT: THREE.WebGLRenderTarget;
   private readonly keyLight: THREE.DirectionalLight;
   private readonly loader = new GLTFLoader();
@@ -384,26 +382,19 @@ export class InspectorApp {
     this.controls.target.set(0, 0.78, 0);
     this.controls.update();
 
-    // Post-processing pipeline (HDR MSAA RenderTarget + RenderPass + UnrealBloomPass + OutputPass)
+    // Cross-platform NaN-safe HDR post-processing pipeline (samples: 0 + FXAA + guarded Bloom/Output)
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const samples = this.renderer.capabilities.isWebGL2 ? 4 : 0;
-    this.composerTarget = new THREE.WebGLRenderTarget(width, height, {
-      type: THREE.HalfFloatType,
-      samples,
-    });
-    this.composer = new EffectComposer(this.renderer, this.composerTarget);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(width, height),
-      0.38,
-      0.4,
-      0.8,
+    this.composerPipeline = createSafeComposerPipeline(
+      this.renderer,
+      this.scene,
+      this.camera,
+      width,
+      height,
+      dpr,
+      { strength: 0.38, radius: 0.4, threshold: 0.8 },
     );
-    this.composer.addPass(this.bloomPass);
-    this.outputPass = new OutputPass();
-    this.composer.addPass(this.outputPass);
-    this.composer.setPixelRatio(dpr);
-    this.composer.setSize(width, height);
+    this.composerPipeline.bloomPass.enabled =
+      this.options.bloom && this.composerPipeline.halfFloatSupported;
 
     // Chiaroscuro 3-point studio lighting
     this.keyLight = this.setupLighting();
@@ -703,7 +694,8 @@ export class InspectorApp {
 
   public setBloom(enabled: boolean): void {
     this.options.bloom = enabled;
-    this.bloomPass.enabled = enabled;
+    this.composerPipeline.bloomPass.enabled =
+      enabled && this.composerPipeline.halfFloatSupported;
   }
 
   public setShowBoardTile(visible: boolean): void {
@@ -758,10 +750,7 @@ export class InspectorApp {
     this.keyLight.shadow.map?.dispose();
     this.keyLight.dispose();
     this.envRT.dispose();
-    this.bloomPass.dispose();
-    this.outputPass.dispose();
-    this.composerTarget.dispose();
-    this.composer.dispose();
+    this.composerPipeline.dispose();
 
     this.controls.dispose();
     this.renderer.dispose();
@@ -908,6 +897,7 @@ export class InspectorApp {
       }
     });
 
+    hardenStandardMaterialsInHierarchy(root, 'chess3d_inspector_safe_pbr_v1');
     this.applyWireframe(root, this.options.wireframe);
 
     const skeletonHelper = hasBones ? new THREE.SkeletonHelper(root) : null;
@@ -1131,8 +1121,7 @@ export class InspectorApp {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
-    this.composer.setPixelRatio(dpr);
-    this.composer.setSize(width, height);
+    this.composerPipeline.setSize(width, height, dpr);
   }
 
   private animate = (): void => {
@@ -1150,9 +1139,10 @@ export class InspectorApp {
     this.updateDustMotes(delta);
     this.controls.update();
 
-    if (this.options.bloom) {
-      this.composer.render();
+    if (this.options.bloom && this.composerPipeline.halfFloatSupported) {
+      this.composerPipeline.composer.render();
     } else {
+      this.renderer.setRenderTarget(null);
       this.renderer.render(this.scene, this.camera);
     }
 

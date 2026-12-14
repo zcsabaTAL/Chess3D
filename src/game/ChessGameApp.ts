@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import {
+  createSafeComposerPipeline,
+  type SafeComposerPipeline,
+} from '../utils/safePostProcessing';
 import { ChessGame } from '../chess/ChessGame';
 import { computeCapturedSummary, type CapturedSummary } from '../chess/material';
 import {
@@ -358,10 +358,7 @@ export class ChessGameApp {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
-  private readonly composer: EffectComposer;
-  private readonly composerTarget: THREE.WebGLRenderTarget;
-  private readonly bloomPass: UnrealBloomPass;
-  private readonly outputPass: OutputPass;
+  private readonly composerPipeline: SafeComposerPipeline;
   private readonly envRT: THREE.WebGLRenderTarget;
 
   private readonly keyLight: THREE.DirectionalLight;
@@ -586,34 +583,26 @@ export class ChessGameApp {
     this.controls.addEventListener('start', this.handleControlsStart);
     this.controls.addEventListener('end', this.handleControlsEnd);
 
-    // 4. HDR MSAA Post-Processing Pipeline (true HDR selective bloom: threshold > 1.0)
-    // Disable MSAA on HalfFloat RenderTarget on mobile/iOS WebKit to avoid Apple TBDR tile blackouts.
-    const samples =
-      this.renderer.capabilities.isWebGL2 && !this.isMobileDevice ? 4 : 0;
-    this.composerTarget = new THREE.WebGLRenderTarget(width, height, {
-      type: THREE.HalfFloatType,
-      samples,
-    });
-    this.composer = new EffectComposer(this.renderer, this.composerTarget);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(width, height),
-      0.36,
-      0.42,
-      1.08,
+    // 4. Cross-Platform NaN-Safe HDR Post-Processing Pipeline (samples: 0 + FXAA + guarded Bloom/Output)
+    this.composerPipeline = createSafeComposerPipeline(
+      this.renderer,
+      this.scene,
+      this.camera,
+      width,
+      height,
+      dpr,
+      { strength: 0.36, radius: 0.42, threshold: 1.08 },
     );
-    this.bloomPass.enabled = this.bloomEnabled && this.quality === 'high';
-    this.composer.addPass(this.bloomPass);
-    this.outputPass = new OutputPass();
-    this.composer.addPass(this.outputPass);
-    this.composer.setPixelRatio(dpr);
-    this.composer.setSize(width, height);
+    this.composerPipeline.bloomPass.enabled =
+      this.bloomEnabled &&
+      this.quality === 'high' &&
+      this.composerPipeline.halfFloatSupported;
 
     // 5. Chiaroscuro Dichotomy Lighting
     this.keyLight = this.setupLighting();
 
     // 6. World Subsystems (Cathedral, Board, 32 Skinned Pieces, Shatter VFX, Procedural Audio)
-    this.environment = new SanctumEnvironment();
+    this.environment = new SanctumEnvironment(this.composerPipeline.halfFloatSupported);
     this.environment.setQuality(this.quality);
     this.board = new ChessBoard3D();
     this.pieceManager = new PieceManager();
@@ -765,7 +754,10 @@ export class ChessGameApp {
       ratedDifficulty,
       matchSideSwitched: this.matchSideSwitched,
       quality: this.quality,
-      bloomEnabled: this.bloomEnabled && this.quality === 'high',
+      bloomEnabled:
+        this.bloomEnabled &&
+        this.quality === 'high' &&
+        this.composerPipeline.halfFloatSupported,
       cameraPreset: this.cameraPreset,
       isLoading: this.isLoading,
       loadProgress: this.loadProgress ? { ...this.loadProgress } : null,
@@ -1550,7 +1542,10 @@ export class ChessGameApp {
   private applyQualitySetting(quality: VisualQuality): void {
     this.quality = quality;
     this.environment.setQuality(quality);
-    this.bloomPass.enabled = this.bloomEnabled && quality === 'high';
+    this.composerPipeline.bloomPass.enabled =
+      this.bloomEnabled &&
+      quality === 'high' &&
+      this.composerPipeline.halfFloatSupported;
 
     // Adjust directional shadow map crispness cleanly for high vs balanced
     const targetSize = quality === 'high' ? 2048 : 1024;
@@ -1568,14 +1563,16 @@ export class ChessGameApp {
     const height = Math.max(this.container.clientHeight, 1);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
-    this.composer.setPixelRatio(dpr);
-    this.composer.setSize(width, height);
+    this.composerPipeline.setSize(width, height, dpr);
   }
 
   public setBloomEnabled(enabled: boolean): void {
     if (this.disposed || this.bloomEnabled === enabled) return;
     this.bloomEnabled = enabled;
-    this.bloomPass.enabled = enabled && this.quality === 'high';
+    this.composerPipeline.bloomPass.enabled =
+      enabled &&
+      this.quality === 'high' &&
+      this.composerPipeline.halfFloatSupported;
     this.emitState();
   }
 
@@ -2404,10 +2401,7 @@ export class ChessGameApp {
     this.keyLight.dispose();
 
     this.envRT.dispose();
-    this.bloomPass.dispose();
-    this.outputPass.dispose();
-    this.composerTarget.dispose();
-    this.composer.dispose();
+    this.composerPipeline.dispose();
 
     this.controls.dispose();
     this.renderer.dispose();
@@ -4082,8 +4076,7 @@ export class ChessGameApp {
     const dpr = this.computeEffectiveDpr();
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
-    this.composer.setPixelRatio(dpr);
-    this.composer.setSize(width, height);
+    this.composerPipeline.setSize(width, height, dpr);
 
     const crossedOrientation = (prevAspect < 1.0) !== (nextAspect < 1.0);
     const significantPortraitResize =
@@ -4146,8 +4139,12 @@ export class ChessGameApp {
     }
 
     try {
-      if (this.bloomEnabled && this.quality === 'high') {
-        this.composer.render();
+      if (
+        this.bloomEnabled &&
+        this.quality === 'high' &&
+        this.composerPipeline.halfFloatSupported
+      ) {
+        this.composerPipeline.composer.render();
       } else {
         this.renderer.setRenderTarget(null);
         this.renderer.render(this.scene, this.camera);

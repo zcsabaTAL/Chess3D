@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { resolveAssetUrl } from '../utils/assetUrl';
+import { hardenReflectorMaterial } from '../utils/safePostProcessing';
 import type { ArenaVisualState, VisualQuality } from './types';
 
 const AMBER_HEX = 0xffb84d;
@@ -129,8 +130,8 @@ function createCurvedPetalGeometry(): THREE.BufferGeometry {
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const y = pos.getY(i);
-    const v = (y + 0.14) / 0.28; // 0..1 base to tip
-    const u = x / 0.09; // -1..1 across width
+    const v = THREE.MathUtils.clamp((y + 0.14) / 0.28, 0, 1); // 0..1 base to tip (clamped against Float32 -0.14 underflow)
+    const u = THREE.MathUtils.clamp(x / 0.09, -1, 1); // -1..1 across width
     // Taper petal silhouette: narrow base, rounded top, cupped curvature
     const widthProfile = Math.sin(Math.pow(v, 0.72) * Math.PI);
     const nx = x * (0.28 + 0.92 * widthProfile);
@@ -331,6 +332,7 @@ export class SanctumEnvironment {
   readonly group: THREE.Group;
 
   private quality: VisualQuality = 'high';
+  private readonly reflectorEnabled: boolean;
   private targetState: ArenaVisualState = {
     tension: 0.15,
     inCheck: false,
@@ -361,7 +363,8 @@ export class SanctumEnvironment {
   private ownedTextures: THREE.Texture[] = [];
   private disposed = false;
 
-  constructor() {
+  constructor(enableReflector = true) {
+    this.reflectorEnabled = enableReflector;
     this.group = new THREE.Group();
     this.group.name = 'SanctumEnvironment';
 
@@ -425,18 +428,23 @@ export class SanctumEnvironment {
     const floorGeo = new THREE.CircleGeometry(24, 48);
     floorGeo.rotateX(-Math.PI / 2);
 
-    // Live planar reflection at 512x512 (disabled automatically in 'balanced' quality)
-    const reflectorGeo = new THREE.CircleGeometry(24, 48);
-    this.reflector = new Reflector(reflectorGeo, {
-      color: 0x141b26,
-      textureWidth: 512,
-      textureHeight: 512,
-      clipBias: 0.003,
-    });
-    this.reflector.rotation.x = -Math.PI / 2;
-    this.reflector.position.y = REFLECTOR_Y;
-    this.reflector.name = 'SanctumFloorReflector';
-    this.group.add(this.reflector);
+    // Live planar reflection at 512x512 with multisample: 0 (avoids Windows ANGLE D3D11
+    // and Apple Metal HalfFloat+MSAA corruption; disabled in 'balanced' quality or if HalfFloat unsupported)
+    if (this.reflectorEnabled) {
+      const reflectorGeo = new THREE.CircleGeometry(24, 48);
+      this.reflector = new Reflector(reflectorGeo, {
+        color: 0x141b26,
+        textureWidth: 512,
+        textureHeight: 512,
+        clipBias: 0.003,
+        multisample: 0,
+      });
+      hardenReflectorMaterial(this.reflector.material as THREE.ShaderMaterial);
+      this.reflector.rotation.x = -Math.PI / 2;
+      this.reflector.position.y = REFLECTOR_Y;
+      this.reflector.name = 'SanctumFloorReflector';
+      this.group.add(this.reflector);
+    }
 
     this.floorGlazeMaterial = new THREE.MeshStandardMaterial({
       color: 0x090c12,
@@ -444,10 +452,10 @@ export class SanctumEnvironment {
       roughnessMap: textures.obsidianRoughness,
       normalMap: textures.obsidianNormal,
       normalScale: new THREE.Vector2(0.35, 0.35),
-      roughness: 0.24,
-      metalness: 0.30,
-      transparent: true,
-      opacity: 0.84,
+      roughness: this.reflectorEnabled ? 0.24 : 0.30,
+      metalness: this.reflectorEnabled ? 0.30 : 0.34,
+      transparent: this.reflectorEnabled,
+      opacity: this.reflectorEnabled ? 0.84 : 1.0,
     });
 
     const floorGlaze = new THREE.Mesh(floorGeo, this.floorGlazeMaterial);
@@ -1324,7 +1332,7 @@ export class SanctumEnvironment {
     if (this.disposed || this.quality === quality) return;
     this.quality = quality;
 
-    const isHigh = quality === 'high';
+    const isHigh = quality === 'high' && this.reflectorEnabled;
     if (this.reflector) {
       this.reflector.visible = isHigh;
     }
