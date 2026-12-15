@@ -109,8 +109,8 @@ const CLICK_DRAG_THRESHOLD_PX = 6;
 const CAMERA_TRANSITION_SECONDS = 0.65;
 const AI_RESPONSE_DELAY_MS = 220;
 const ENDGAME_OVERLAY_DELAY_MS = 1100;
-const LOBBY_ORBIT_RADIUS = 13.2;
-const LOBBY_ORBIT_HEIGHT = 6.6;
+const LOBBY_ORBIT_RADIUS = 10.0;
+const LOBBY_ORBIT_HEIGHT = 5.8;
 const LOBBY_ORBIT_SPEED = 0.09;
 const LOBBY_ORBIT_TARGET = new THREE.Vector3(0, 0.55, 0);
 const SHAKE_DURATION_SECONDS = 0.24;
@@ -4025,12 +4025,18 @@ export class ChessGameApp {
       visibleWidthAtBase < requiredWidth
         ? Math.min(1.85, requiredWidth / visibleWidthAtBase)
         : 1.0;
-    return {
-      radius: LOBBY_ORBIT_RADIUS * scale,
-      height:
-        LOBBY_ORBIT_TARGET.y +
-        (LOBBY_ORBIT_HEIGHT - LOBBY_ORBIT_TARGET.y) * scale,
-    };
+    let radius = LOBBY_ORBIT_RADIUS * scale;
+    let height =
+      LOBBY_ORBIT_TARGET.y +
+      (LOBBY_ORBIT_HEIGHT - LOBBY_ORBIT_TARGET.y) * scale;
+    // Never let intermediate portrait/narrow aspect ratios place the camera inside
+    // the cathedral pier ring (PIER_RADIUS = 12.8 ± ~1.0).
+    if (radius > 10.8 && radius < 15.4) {
+      const bump = 15.4 / radius;
+      radius = 15.4;
+      height = LOBBY_ORBIT_TARGET.y + (height - LOBBY_ORBIT_TARGET.y) * bump;
+    }
+    return { radius, height };
   }
 
   private startCameraTransition(preset: CameraPreset, duration: number): void {

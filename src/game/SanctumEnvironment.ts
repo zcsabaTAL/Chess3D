@@ -755,7 +755,7 @@ export class SanctumEnvironment {
       const t = i / (shardCount - 1);
       const deg = -166 + t * 152 + Math.sin(i * 4.3) * 5;
       const rad = THREE.MathUtils.degToRad(deg);
-      const r = 10.4 + (i % 3) * 1.45;
+      const r = 11.5 + (i % 3) * 1.45;
       const y = 2.4 + ((i * 1.73) % 6.8);
       const basePos = new THREE.Vector3(Math.cos(rad) * r, y, Math.sin(rad) * r);
       const baseRot = new THREE.Euler(i * 0.6, i * 1.1, i * 0.35);
