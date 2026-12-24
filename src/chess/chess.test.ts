@@ -54,6 +54,7 @@ import {
   saveProfileStore,
   selectProfileInStore,
   updateActiveProfileLedger,
+  wipeProfileInStore,
   type SavedMatchSnapshot,
 } from './profileStore.ts';
 import {
@@ -3445,4 +3446,49 @@ test('buildCloudUserProfileDoc and buildLeaderboardDoc match exact firestore.rul
   );
   assert.equal(lbDoc.puzzleStars, 4);
   assert.equal(lbDoc.updatedAt, nowIso);
+});
+
+test('wipeProfileInStore deletes only the linked profile when siblings exist and resets cleanly when solo', () => {
+  // 1. Solo profile wipe -> resets to fresh 0-Elo guest profile
+  let solo = createDefaultProfileStore();
+  solo = updateActiveProfileLedger(solo, {
+    ...createDefaultLedger(),
+    currentElo: 420,
+    peakElo: 450,
+    wins: 8,
+    gamesPlayed: 10,
+  });
+  const soloId = getActiveProfile(solo).id;
+  const wipedSolo = wipeProfileInStore(solo, soloId);
+  assert.equal(wipedSolo.profiles.length, 1);
+  assert.equal(getActiveProfile(wipedSolo).ledger.currentElo, 0);
+  assert.equal(getActiveProfile(wipedSolo).ledger.wins, 0);
+
+  // 2. Multi-profile wipe -> deletes ONLY the targeted profile, preserves sibling intact
+  let family = createDefaultProfileStore();
+  family = updateActiveProfileLedger(family, {
+    ...createDefaultLedger(),
+    currentElo: 395,
+    peakElo: 395,
+    wins: 7,
+    gamesPlayed: 9,
+  });
+  const apaId = getActiveProfile(family).id;
+  const created = createProfileInStore(family, 'Geri');
+  assert.ok('state' in created);
+  const geriId = created.profile.id;
+  family = selectProfileInStore(created.state, geriId);
+  family = updateActiveProfileLedger(family, {
+    ...createDefaultLedger(),
+    currentElo: 152,
+    peakElo: 152,
+    wins: 3,
+    gamesPlayed: 4,
+  });
+
+  const wipedFamily = wipeProfileInStore(family, apaId);
+  assert.equal(wipedFamily.profiles.length, 1);
+  assert.equal(wipedFamily.activeProfileId, geriId);
+  assert.equal(getActiveProfile(wipedFamily).name, 'Geri');
+  assert.equal(getActiveProfile(wipedFamily).ledger.currentElo, 152);
 });

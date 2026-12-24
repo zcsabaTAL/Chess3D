@@ -503,6 +503,24 @@ export function deleteProfileInStore(
   };
 }
 
+/**
+ * Removes the specified local profile if other sibling profiles exist, or resets
+ * the store to a fresh 0-Elo guest profile when it was the only local profile.
+ * Never deletes unrelated sibling profiles on a shared device.
+ */
+export function wipeProfileInStore(
+  state: ProfileStoreState,
+  profileId: string,
+): ProfileStoreState {
+  if (state.profiles.length > 1 && state.profiles.some((p) => p.id === profileId)) {
+    const deleted = deleteProfileInStore(state, profileId);
+    if ('state' in deleted) {
+      return deleted.state;
+    }
+  }
+  return createDefaultProfileStore();
+}
+
 export function updateActiveProfileLedger(
   state: ProfileStoreState,
   ledger: EloLedger,

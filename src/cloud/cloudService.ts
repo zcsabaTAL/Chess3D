@@ -1,8 +1,10 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
+  deleteUser,
   getAuth,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   signInWithPopup,
   signOut,
   type Auth,
@@ -10,6 +12,7 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -92,6 +95,10 @@ function mapFirebaseAuthError(err: unknown): string {
       return 'Network error while connecting to Google Sign-In.';
     case 'auth/operation-not-allowed':
       return 'Google Sign-In is not enabled on this Firebase project.';
+    case 'auth/requires-recent-login':
+      return 'Please re-confirm your Google sign-in to delete your account.';
+    case 'auth/user-mismatch':
+      return 'Please select the same Google account you are currently signed in with.';
     default:
       if (err instanceof Error && err.message) {
         return err.message;
@@ -229,6 +236,66 @@ export async function signOutCloud(): Promise<void> {
   const handles = getFirebaseHandles();
   if (!handles) return;
   await signOut(handles.auth);
+}
+
+const RECENT_LOGIN_MAX_AGE_MS = 4 * 60 * 1000;
+
+function needsFreshReauth(user: User): boolean {
+  const raw = user.metadata?.lastSignInTime;
+  if (!raw) return true;
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed)) return true;
+  return Date.now() - parsed > RECENT_LOGIN_MAX_AGE_MS;
+}
+
+/**
+ * Permanently deletes the signed-in user's private cloud profile (/users/{uid}),
+ * public Global Top 50 entry (/leaderboard/{uid}), and Firebase Auth account.
+ * Re-authenticates first when the session is older than 4 minutes so Firestore data
+ * is never partially deleted if the user cancels the Google confirmation popup.
+ */
+export async function deleteCloudAccountAndData(): Promise<void> {
+  const handles = getFirebaseHandles();
+  if (!handles) {
+    throw new Error('Cloud services are unavailable in this environment.');
+  }
+
+  const currentUser = handles.auth.currentUser;
+  if (!currentUser) {
+    throw new Error('No signed-in Google account found.');
+  }
+
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+
+  try {
+    if (needsFreshReauth(currentUser)) {
+      await reauthenticateWithPopup(currentUser, provider);
+    }
+
+    const uid = currentUser.uid;
+    await Promise.all([
+      deleteDoc(doc(handles.db, 'users', uid)),
+      deleteDoc(doc(handles.db, 'leaderboard', uid)),
+    ]);
+
+    try {
+      await deleteUser(currentUser);
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+          ? err.code
+          : '';
+      if (code === 'auth/requires-recent-login') {
+        await reauthenticateWithPopup(currentUser, provider);
+        await deleteUser(currentUser);
+      } else {
+        throw err;
+      }
+    }
+  } catch (err) {
+    throw new Error(mapFirebaseAuthError(err));
+  }
 }
 
 export async function loadCloudUserProfile(

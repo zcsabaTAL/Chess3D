@@ -63,6 +63,7 @@ import {
   saveProfileStore,
   selectProfileInStore,
   updateActiveProfileLedger,
+  wipeProfileInStore,
   type LeaderboardRow,
   type ProfileStoreState,
   type SavedMatchSnapshot,
@@ -74,6 +75,7 @@ import {
   type GlobalLeaderboardEntry,
 } from '../cloud/cloudMerge';
 import {
+  deleteCloudAccountAndData,
   fetchGlobalLeaderboard,
   loadCloudUserProfile,
   saveCloudProfileAndLeaderboard,
@@ -241,12 +243,16 @@ export type CloudSyncStatus =
   | 'signing_in'
   | 'syncing'
   | 'synced'
+  | 'deleting'
   | 'error';
+
+export type CloudStatusTone = 'neutral' | 'success' | 'error';
 
 export interface CloudUIState {
   user: CloudAuthUser | null;
   syncStatus: CloudSyncStatus;
   statusMessage: string | null;
+  statusTone: CloudStatusTone;
   globalLeaderboard: GlobalLeaderboardEntry[];
   globalLeaderboardLoading: boolean;
   globalLeaderboardError: string | null;
@@ -499,6 +505,8 @@ export class ChessGameApp {
   private cloudUser: CloudAuthUser | null = null;
   private cloudSyncStatus: CloudSyncStatus = 'guest';
   private cloudStatusMessage: string | null = null;
+  private cloudStatusTone: CloudStatusTone = 'neutral';
+  private isDeletingCloudAccount = false;
   private globalLeaderboard: GlobalLeaderboardEntry[] = [];
   private globalLeaderboardLoading = false;
   private globalLeaderboardError: string | null = null;
@@ -846,6 +854,7 @@ export class ChessGameApp {
         user: this.cloudUser ? { ...this.cloudUser } : null,
         syncStatus: this.cloudSyncStatus,
         statusMessage: this.cloudStatusMessage,
+        statusTone: this.cloudStatusTone,
         globalLeaderboard: this.globalLeaderboard.map((row) => ({ ...row })),
         globalLeaderboardLoading: this.globalLeaderboardLoading,
         globalLeaderboardError: this.globalLeaderboardError,
@@ -1715,8 +1724,9 @@ export class ChessGameApp {
 
   public async signInWithGoogle(): Promise<void> {
     if (this.disposed) return;
-    if (this.cloudSyncStatus === 'signing_in') return;
+    if (this.cloudSyncStatus === 'signing_in' || this.isDeletingCloudAccount) return;
     this.cloudSyncStatus = 'signing_in';
+    this.cloudStatusTone = 'neutral';
     this.cloudStatusMessage = 'Opening Google Sign-In...';
     this.emitState();
 
@@ -1727,6 +1737,7 @@ export class ChessGameApp {
     } catch (err) {
       if (this.disposed) return;
       this.cloudSyncStatus = this.cloudUser ? 'error' : 'guest';
+      this.cloudStatusTone = 'error';
       this.cloudStatusMessage =
         err instanceof Error ? err.message : 'Google Sign-In failed.';
       this.emitState();
@@ -1734,7 +1745,7 @@ export class ChessGameApp {
   }
 
   public async signOutGoogle(): Promise<void> {
-    if (this.disposed) return;
+    if (this.disposed || this.isDeletingCloudAccount) return;
     this.cancelCloudSyncTimer();
     const outSeq = ++this.cloudAuthSeq;
     this.cloudSyncSeq += 1;
@@ -1742,6 +1753,7 @@ export class ChessGameApp {
     this.cloudHydratedUid = null;
     this.cloudLinkedProfileId = null;
     this.cloudSyncStatus = 'guest';
+    this.cloudStatusTone = 'neutral';
     this.cloudStatusMessage = null;
     this.emitState();
 
@@ -1752,6 +1764,58 @@ export class ChessGameApp {
     }
     if (this.disposed || outSeq !== this.cloudAuthSeq) return;
     this.emitState();
+  }
+
+  public async deleteCloudAccount(clearLocalProfile = true): Promise<void> {
+    if (this.disposed || !this.cloudUser || this.isDeletingCloudAccount) return;
+
+    this.isDeletingCloudAccount = true;
+    this.cancelCloudSyncTimer();
+    this.cloudSyncSeq += 1;
+    const deleteSeq = ++this.cloudAuthSeq;
+    const linkedId =
+      this.cloudLinkedProfileId ?? getActiveProfile(this.profileStore).id;
+
+    this.cloudSyncStatus = 'deleting';
+    this.cloudStatusTone = 'neutral';
+    this.cloudStatusMessage = 'Deleting cloud profile and leaderboard entry...';
+    this.emitState();
+
+    try {
+      await deleteCloudAccountAndData();
+      if (this.disposed || deleteSeq !== this.cloudAuthSeq) return;
+
+      this.cloudUser = null;
+      this.cloudHydratedUid = null;
+      this.cloudLinkedProfileId = null;
+
+      if (clearLocalProfile) {
+        this.profileStore = wipeProfileInStore(this.profileStore, linkedId);
+        saveProfileStore(this.profileStore);
+        this.eloLedger = { ...getActiveProfile(this.profileStore).ledger };
+        this.lastMatchElo = null;
+        this.restoreActiveProfileMatch();
+      }
+
+      this.cloudSyncStatus = 'guest';
+      this.cloudStatusTone = 'success';
+      this.cloudStatusMessage = clearLocalProfile
+        ? 'Account, cloud data, and local profile permanently deleted.'
+        : 'Cloud account and leaderboard entry deleted. Local browser save kept.';
+      this.emitState();
+      void this.refreshGlobalLeaderboard();
+    } catch (err) {
+      if (this.disposed || deleteSeq !== this.cloudAuthSeq) return;
+      this.cloudSyncStatus = this.cloudUser ? 'error' : 'guest';
+      this.cloudStatusTone = 'error';
+      this.cloudStatusMessage =
+        err instanceof Error
+          ? err.message
+          : 'Unable to delete account right now. Please try again.';
+      this.emitState();
+    } finally {
+      this.isDeletingCloudAccount = false;
+    }
   }
 
   public async refreshGlobalLeaderboard(): Promise<void> {
@@ -1787,6 +1851,9 @@ export class ChessGameApp {
   }
 
   private isActiveProfileCloudLinked(): boolean {
+    if (this.isDeletingCloudAccount) {
+      return false;
+    }
     if (!this.cloudUser || this.cloudHydratedUid !== this.cloudUser.uid) {
       return false;
     }
@@ -1842,6 +1909,7 @@ export class ChessGameApp {
         return;
       }
       this.cloudSyncStatus = 'synced';
+      this.cloudStatusTone = 'neutral';
       this.cloudStatusMessage = null;
       this.emitState();
       if (refreshLeaderboardAfter) {
@@ -1856,6 +1924,7 @@ export class ChessGameApp {
         return;
       }
       this.cloudSyncStatus = 'error';
+      this.cloudStatusTone = 'error';
       this.cloudStatusMessage =
         err instanceof Error ? err.message : 'Cloud sync failed.';
       this.emitState();
@@ -1866,6 +1935,10 @@ export class ChessGameApp {
     user: CloudAuthUser | null,
   ): Promise<void> {
     if (this.disposed) return;
+    if (this.isDeletingCloudAccount && !user) {
+      // deleteCloudAccount() handles final guest transition and confirmation banner.
+      return;
+    }
 
     if (!user) {
       this.cloudAuthSeq += 1;
@@ -1876,6 +1949,7 @@ export class ChessGameApp {
       this.cloudLinkedProfileId = null;
       if (this.cloudSyncStatus !== 'signing_in') {
         this.cloudSyncStatus = 'guest';
+        this.cloudStatusTone = 'neutral';
         this.cloudStatusMessage = null;
       }
       this.emitState();
@@ -1899,6 +1973,7 @@ export class ChessGameApp {
     this.cloudHydratedUid = null;
     this.cloudLinkedProfileId = null;
     this.cloudSyncStatus = 'syncing';
+    this.cloudStatusTone = 'neutral';
     this.cloudStatusMessage = 'Syncing cloud profile...';
     this.emitState();
 
@@ -1957,12 +2032,14 @@ export class ChessGameApp {
       this.cloudLinkedProfileId = activeBefore.id;
       this.cloudHydratedUid = user.uid;
       this.cloudSyncStatus = 'synced';
+      this.cloudStatusTone = 'neutral';
       this.cloudStatusMessage = null;
       this.emitState();
       void this.refreshGlobalLeaderboard();
     } catch (err) {
       if (this.disposed || authSeq !== this.cloudAuthSeq) return;
       this.cloudSyncStatus = 'error';
+      this.cloudStatusTone = 'error';
       this.cloudStatusMessage =
         err instanceof Error ? err.message : 'Cloud sync failed.';
       this.emitState();

@@ -180,6 +180,9 @@ function mountArena(
     onSignOutGoogle: () => {
       void app.signOutGoogle();
     },
+    onDeleteCloudAccount: (clearLocalProfile) => {
+      void app.deleteCloudAccount(clearLocalProfile);
+    },
     onRefreshGlobalLeaderboard: () => {
       void app.refreshGlobalLeaderboard();
     },

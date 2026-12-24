@@ -2024,8 +2024,54 @@ body,
   color: #fda4af;
 }
 
+.lobby-cloud-note.is-success {
+  color: #6ee7b7;
+}
+
 .lobby-cloud-note[hidden] {
   display: none;
+}
+
+.lobby-delete-account-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(127, 29, 29, 0.22);
+  border: 1px solid rgba(251, 113, 133, 0.36);
+}
+
+.lobby-delete-account-panel[hidden] {
+  display: none;
+}
+
+.lobby-delete-account-text {
+  font-size: 0.71rem;
+  line-height: 1.38;
+  color: #fecdd3;
+}
+
+.lobby-delete-account-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.lobby-delete-account-check input {
+  accent-color: #fb7185;
+  cursor: pointer;
+}
+
+.lobby-delete-account-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .lobby-loading {

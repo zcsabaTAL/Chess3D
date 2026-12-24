@@ -94,6 +94,7 @@ export interface GameUIHandlers {
   onPlayPositionFromPuzzle: () => void;
   onSignInGoogle: () => void;
   onSignOutGoogle: () => void;
+  onDeleteCloudAccount: (clearLocalProfile: boolean) => void;
   onRefreshGlobalLeaderboard: () => void;
 }
 
@@ -437,6 +438,11 @@ export class GameUI {
   private readonly lobbyCloudUserName: HTMLElement;
   private readonly lobbyCloudSyncPill: HTMLElement;
   private readonly lobbyGoogleSignOutBtn: HTMLButtonElement;
+  private readonly lobbyDeleteAccountBtn: HTMLButtonElement;
+  private readonly lobbyDeleteAccountPanel: HTMLElement;
+  private readonly lobbyDeleteAccountClearLocal: HTMLInputElement;
+  private readonly lobbyDeleteAccountCancelBtn: HTMLButtonElement;
+  private readonly lobbyDeleteAccountConfirmBtn: HTMLButtonElement;
   private readonly lobbyCloudStatusNote: HTMLElement;
   private readonly lobbySideWhiteBtn: HTMLButtonElement;
   private readonly lobbySideBlackBtn: HTMLButtonElement;
@@ -1346,14 +1352,82 @@ export class GameUI {
     this.lobbyGoogleSignOutBtn.type = 'button';
     this.lobbyGoogleSignOutBtn.dataset.testid = 'btn-google-signout';
     this.lobbyGoogleSignOutBtn.addEventListener('click', () => {
+      this.closeDeleteAccountPanel();
       this.handlers.onSignOutGoogle();
+    });
+
+    this.lobbyDeleteAccountBtn = el(
+      'button',
+      'lobby-mini-btn is-danger lobby-delete-account-btn',
+      'Delete Account',
+    );
+    this.lobbyDeleteAccountBtn.type = 'button';
+    this.lobbyDeleteAccountBtn.dataset.testid = 'btn-google-delete-account';
+    this.lobbyDeleteAccountBtn.setAttribute('aria-expanded', 'false');
+    this.lobbyDeleteAccountBtn.addEventListener('click', () => {
+      const willOpen = this.lobbyDeleteAccountPanel.hidden;
+      this.lobbyDeleteAccountPanel.hidden = !willOpen;
+      this.lobbyDeleteAccountBtn.setAttribute('aria-expanded', String(willOpen));
+      if (willOpen) {
+        this.lobbyDeleteAccountClearLocal.checked = true;
+      }
     });
 
     cloudControlsWrap.append(
       this.lobbyCloudSyncPill,
       this.lobbyGoogleSignOutBtn,
+      this.lobbyDeleteAccountBtn,
     );
     this.lobbyCloudUserWrap.append(cloudIdentityWrap, cloudControlsWrap);
+
+    this.lobbyDeleteAccountPanel = el('div', 'lobby-delete-account-panel');
+    this.lobbyDeleteAccountPanel.dataset.testid = 'lobby-delete-account-panel';
+    this.lobbyDeleteAccountPanel.hidden = true;
+
+    const deleteAccountTitle = el(
+      'div',
+      'lobby-delete-account-text',
+      'Permanently delete your Google Cloud save, Global Top 50 entry, and Firebase Auth account? This cannot be undone.',
+    );
+    const deleteLocalLabel = document.createElement('label');
+    deleteLocalLabel.className = 'lobby-delete-account-check';
+    this.lobbyDeleteAccountClearLocal = document.createElement('input');
+    this.lobbyDeleteAccountClearLocal.type = 'checkbox';
+    this.lobbyDeleteAccountClearLocal.checked = true;
+    this.lobbyDeleteAccountClearLocal.dataset.testid = 'chk-delete-local-profile';
+    deleteLocalLabel.append(
+      this.lobbyDeleteAccountClearLocal,
+      el('span', '', 'Also erase linked local profile from this browser'),
+    );
+
+    const deleteActions = el('div', 'lobby-delete-account-actions');
+    this.lobbyDeleteAccountCancelBtn = el('button', 'lobby-mini-btn', 'Cancel');
+    this.lobbyDeleteAccountCancelBtn.type = 'button';
+    this.lobbyDeleteAccountCancelBtn.dataset.testid = 'btn-cancel-delete-account';
+    this.lobbyDeleteAccountCancelBtn.addEventListener('click', () => {
+      this.closeDeleteAccountPanel();
+    });
+
+    this.lobbyDeleteAccountConfirmBtn = el(
+      'button',
+      'lobby-mini-btn is-danger is-armed',
+      'Confirm Permanent Delete',
+    );
+    this.lobbyDeleteAccountConfirmBtn.type = 'button';
+    this.lobbyDeleteAccountConfirmBtn.dataset.testid = 'btn-confirm-delete-account';
+    this.lobbyDeleteAccountConfirmBtn.addEventListener('click', () => {
+      this.handlers.onDeleteCloudAccount(this.lobbyDeleteAccountClearLocal.checked);
+    });
+
+    deleteActions.append(
+      this.lobbyDeleteAccountCancelBtn,
+      this.lobbyDeleteAccountConfirmBtn,
+    );
+    this.lobbyDeleteAccountPanel.append(
+      deleteAccountTitle,
+      deleteLocalLabel,
+      deleteActions,
+    );
 
     this.lobbyCloudStatusNote = el('div', 'lobby-cloud-note', '');
     this.lobbyCloudStatusNote.dataset.testid = 'lobby-cloud-note';
@@ -1364,6 +1438,7 @@ export class GameUI {
     this.lobbyCloudBar.append(
       this.lobbyCloudGuestWrap,
       this.lobbyCloudUserWrap,
+      this.lobbyDeleteAccountPanel,
       this.lobbyCloudStatusNote,
     );
 
@@ -3355,12 +3430,18 @@ export class GameUI {
     }
   }
 
+  private closeDeleteAccountPanel(): void {
+    this.lobbyDeleteAccountPanel.hidden = true;
+    this.lobbyDeleteAccountBtn.setAttribute('aria-expanded', 'false');
+  }
+
   private syncCloudBar(cloud: CloudUIState): void {
     const isSignedIn = cloud.user !== null;
     this.lobbyCloudGuestWrap.hidden = isSignedIn;
     this.lobbyCloudUserWrap.hidden = !isSignedIn;
 
     if (!isSignedIn) {
+      this.closeDeleteAccountPanel();
       const signingIn = cloud.syncStatus === 'signing_in';
       this.lobbyGoogleSignInBtn.disabled = signingIn;
       const labelEl = this.lobbyGoogleSignInBtn.querySelector('.lobby-google-btn-label');
@@ -3372,7 +3453,12 @@ export class GameUI {
         : 'Guest · Local Save';
       if (cloud.statusMessage && !signingIn) {
         this.lobbyCloudStatusNote.textContent = cloud.statusMessage;
-        this.lobbyCloudStatusNote.className = 'lobby-cloud-note is-error';
+        this.lobbyCloudStatusNote.className =
+          cloud.statusTone === 'success'
+            ? 'lobby-cloud-note is-success'
+            : cloud.statusTone === 'error'
+              ? 'lobby-cloud-note is-error'
+              : 'lobby-cloud-note';
         this.lobbyCloudStatusNote.hidden = false;
       } else {
         this.lobbyCloudStatusNote.hidden = true;
@@ -3381,6 +3467,16 @@ export class GameUI {
     }
 
     const user = cloud.user!;
+    const isDeleting = cloud.syncStatus === 'deleting';
+    this.lobbyGoogleSignOutBtn.disabled = isDeleting;
+    this.lobbyDeleteAccountBtn.disabled = isDeleting;
+    this.lobbyDeleteAccountCancelBtn.disabled = isDeleting;
+    this.lobbyDeleteAccountConfirmBtn.disabled = isDeleting;
+    this.lobbyDeleteAccountClearLocal.disabled = isDeleting;
+    this.lobbyDeleteAccountConfirmBtn.textContent = isDeleting
+      ? 'Deleting...'
+      : 'Confirm Permanent Delete';
+
     this.lobbyCloudUserName.textContent = user.displayName;
     this.lobbyCloudUserName.title = user.displayName;
     this.lobbyCloudAvatarFallback.textContent = getDisplayInitial(user.displayName);
@@ -3399,7 +3495,15 @@ export class GameUI {
     }
 
     this.lobbyCloudSyncPill.classList.remove('is-synced', 'is-syncing', 'is-error');
-    if (cloud.syncStatus === 'syncing') {
+    if (isDeleting) {
+      this.lobbyCloudSyncPill.classList.add('is-error');
+      this.lobbyCloudSyncPill.textContent = 'Deleting...';
+      this.lobbyCloudSyncPill.title = 'Deleting account and cloud data';
+      this.lobbyCloudStatusNote.textContent =
+        cloud.statusMessage ?? 'Deleting cloud profile and leaderboard entry...';
+      this.lobbyCloudStatusNote.className = 'lobby-cloud-note';
+      this.lobbyCloudStatusNote.hidden = false;
+    } else if (cloud.syncStatus === 'syncing') {
       this.lobbyCloudSyncPill.classList.add('is-syncing');
       this.lobbyCloudSyncPill.textContent = 'Syncing...';
       this.lobbyCloudSyncPill.title = 'Syncing profile to Sanctum Cloud';
@@ -3732,6 +3836,7 @@ export class GameUI {
     if (!state.inLobby) {
       this.disarmResetElo();
       this.disarmDeleteProfile();
+      this.closeDeleteAccountPanel();
       this.closeProfileForms();
     }
 
@@ -4572,6 +4677,11 @@ export class GameUI {
       }
       if (this.deleteProfileArmed) {
         this.disarmDeleteProfile();
+      }
+      if (!this.lobbyDeleteAccountPanel.hidden) {
+        event.preventDefault();
+        this.closeDeleteAccountPanel();
+        return;
       }
       if (!this.newProfileForm.hidden || !this.renameProfileForm.hidden) {
         event.preventDefault();
