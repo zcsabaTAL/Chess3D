@@ -32,20 +32,24 @@ import {
   MAX_PROFILES,
   MAX_PROFILE_NAME_LEN,
   PROFILES_STORAGE_KEY,
+  createDefaultMotivationProgress,
   createDefaultProfileStore,
   createDefaultPuzzleStats,
   createProfileInStore,
   deleteProfileInStore,
+  ensureActiveProfileQuests,
   exportProfileStoreJson,
   getActiveProfile,
   getLeaderboard,
   importProfileStoreJson,
   loadProfileStore,
   recordOpeningResultInStore,
+  recordProfileMotivationEvent,
   recordPuzzleMissInStore,
   recordPuzzleRushRunInStore,
   recordPuzzleSolveInStore,
   renameProfileInStore,
+  sanitizeMotivationProgress,
   sanitizeOpeningProgress,
   sanitizeProfileName,
   sanitizePuzzleProgress,
@@ -106,21 +110,40 @@ import {
   type StorageLike,
 } from './viewMode.ts';
 import {
+  BADGE_TIER_POINTS,
   DAILY_QUEST_POINTS,
+  DAILY_QUEST_REWARD_POINTS,
   DAILY_QUEST_STORAGE_KEY,
   DAILY_QUEST_TARGET_POINTS,
+  DAILY_QUEST_TEMPLATES,
+  DEDICATION_LADDER,
+  GOAL_TRACK_LABELS,
+  GOAL_TRACK_ORDER,
+  MAX_COMPLETED_DAILY_KEYS,
+  MAX_COMPLETED_WEEKLY_KEYS,
   RANK_LADDER,
+  WEEKLY_QUEST_REWARD_POINTS,
+  WEEKLY_QUEST_TEMPLATES,
   captureGoalBaseline,
   clearProfileDailyQuest,
+  computeDedicationSummary,
   createEmptyDailyQuest,
+  describeActiveQuest,
   diffGoalCelebrations,
+  ensureProfileQuestsUpToDate,
+  evaluateDedicationLadder,
   evaluateGoals,
   evaluateRankLadder,
   getLocalDateKey,
+  getLocalIsoWeekKey,
   getProfileDailyQuest,
   loadDailyQuestStore,
   recordDailyQuestActivity,
+  recordQuestProgress,
+  resolveQuestTier,
   saveDailyQuestStore,
+  selectDailyQuestTemplate,
+  selectWeeklyQuestTemplate,
 } from './goals.ts';
 import type { AIDifficulty } from './types.ts';
 
@@ -3141,6 +3164,7 @@ test('cloudMerge mergeLocalAndCloudProfile merges ledger, stars, puzzle stats, a
       bestRushScore: 9,
       rushRuns: 2,
     },
+    motivation: createDefaultMotivationProgress(),
   };
 
   const cloudDoc: CloudUserProfileDoc = {
@@ -3361,6 +3385,7 @@ test('buildCloudUserProfileDoc and buildLeaderboardDoc match exact firestore.rul
       bestRushScore: 700,
       rushRuns: 3.4,
     },
+    motivation: createDefaultMotivationProgress(),
   };
 
   const nowIso = '2026-12-13T17:30:00.000Z';
@@ -3374,6 +3399,7 @@ test('buildCloudUserProfileDoc and buildLeaderboardDoc match exact firestore.rul
     'activeMatch',
     'displayName',
     'ledger',
+    'motivation',
     'openingProgress',
     'photoURL',
     'puzzleProgress',
@@ -3386,6 +3412,19 @@ test('buildCloudUserProfileDoc and buildLeaderboardDoc match exact firestore.rul
   assert.equal(userDoc.displayName, 'TestKnight');
   assert.equal(userDoc.photoURL, null);
   assert.equal(userDoc.updatedAt, nowIso);
+  assert.ok(userDoc.motivation);
+  assert.deepEqual(Object.keys(userDoc.motivation).sort(), [
+    'activeDaily',
+    'activeWeekly',
+    'beatenDifficulties',
+    'blackWins',
+    'cleanWins',
+    'completedDailyKeys',
+    'completedWeeklyKeys',
+    'dailyQuestsCompleted',
+    'questPoints',
+    'weeklyQuestsCompleted',
+  ]);
 
   assert.deepEqual(Object.keys(userDoc.ledger).sort(), [
     'bestStreak',
@@ -3433,8 +3472,10 @@ test('buildCloudUserProfileDoc and buildLeaderboardDoc match exact firestore.rul
     photoURL: 'https://lh3.googleusercontent.com/a/valid-photo',
   }, nowIso);
   assert.deepEqual(Object.keys(lbDoc).sort(), [
+    'badgesCount',
     'bestRushScore',
     'currentElo',
+    'dedicationPoints',
     'displayName',
     'draws',
     'losses',
@@ -3443,12 +3484,13 @@ test('buildCloudUserProfileDoc and buildLeaderboardDoc match exact firestore.rul
     'photoURL',
     'puzzleRating',
     'puzzleStars',
+    'questsCompleted',
     'uid',
     'updatedAt',
     'winStreak',
     'wins',
   ]);
-  assert.equal(Object.keys(lbDoc).length, 14);
+  assert.equal(Object.keys(lbDoc).length, 17);
   assert.equal('email' in (lbDoc as unknown as Record<string, unknown>), false);
   assert.equal(lbDoc.uid, 'uid_abc_123');
   assert.equal(
@@ -3469,6 +3511,13 @@ test('buildCloudUserProfileDoc and buildLeaderboardDoc match exact firestore.rul
     summarizePuzzleMastery(noisyProfile.puzzleProgress).totalStars,
   );
   assert.equal(lbDoc.puzzleStars, 4);
+  const expectedDedication = computeDedicationSummary(noisyProfile);
+  assert.equal(lbDoc.dedicationPoints, expectedDedication.totalPoints);
+  assert.equal(lbDoc.badgesCount, expectedDedication.badgesUnlocked);
+  assert.equal(lbDoc.questsCompleted, expectedDedication.questsCompleted);
+  assert.ok(lbDoc.dedicationPoints >= 0 && lbDoc.dedicationPoints <= 20000000);
+  assert.ok(lbDoc.badgesCount >= 0 && lbDoc.badgesCount <= 200);
+  assert.ok(lbDoc.questsCompleted >= 0 && lbDoc.questsCompleted <= 200000);
   assert.equal(lbDoc.updatedAt, nowIso);
 });
 
@@ -3704,19 +3753,26 @@ test('evaluateRankLadder covers all 8 rank boundaries and clamps negative Elo to
   }
 });
 
-test('evaluateGoals evaluates empty, partial, and fully mastered profiles across all 24 milestones', () => {
+test('evaluateGoals evaluates empty, partial, and fully mastered profiles across all 39 badges and 4 tracks', () => {
   // 1. Fresh 0-Elo profile
   const emptyStore = createDefaultProfileStore();
   const emptyProfile = getActiveProfile(emptyStore);
   const emptyGoals = evaluateGoals(emptyProfile);
 
-  assert.equal(emptyGoals.totalCount, 24);
+  assert.equal(emptyGoals.totalCount, 39);
+  assert.equal(emptyGoals.tracks.arena.totalCount, 13);
+  assert.equal(emptyGoals.tracks.tactics.totalCount, 11);
+  assert.equal(emptyGoals.tracks.openings.totalCount, 10);
+  assert.equal(emptyGoals.tracks.dedication.totalCount, 5);
   assert.equal(emptyGoals.completedCount, 0);
   assert.equal(emptyGoals.rank.currentRank.id, 'pawn');
-  assert.equal(emptyGoals.nextGoals.length, 3);
+  assert.equal(emptyGoals.dedication.totalPoints, 0);
+  assert.equal(emptyGoals.dedication.currentTier.id, 'initiate');
+  assert.equal(emptyGoals.nextGoals.length, 4);
   assert.equal(emptyGoals.nextByTrack.arena?.id, 'arena_first_match');
   assert.equal(emptyGoals.nextByTrack.tactics?.id, 'tactics_solve_1');
   assert.equal(emptyGoals.nextByTrack.openings?.id, 'openings_star_1');
+  assert.equal(emptyGoals.nextByTrack.dedication?.id, 'dedication_daily_1');
 
   const activeCount = emptyGoals.allMilestones.filter(
     (m) => m.status === 'active',
@@ -3724,8 +3780,8 @@ test('evaluateGoals evaluates empty, partial, and fully mastered profiles across
   const lockedCount = emptyGoals.allMilestones.filter(
     (m) => m.status === 'locked',
   ).length;
-  assert.equal(activeCount, 3);
-  assert.equal(lockedCount, 21);
+  assert.equal(activeCount, 4);
+  assert.equal(lockedCount, 35);
 
   // 2. Partial progress (including out-of-order milestone completion and progress fallback)
   const partialPuzzleProgress: Record<string, PuzzleProgressEntry> = {};
@@ -3785,11 +3841,15 @@ test('evaluateGoals evaluates empty, partial, and fully mastered profiles across
   // Openings: star_1 (3 >= 1) and master_1 (1 >= 1) completed -> next is openings_stars_9
   assert.equal(partialGoals.tracks.openings.completedCount, 2);
   assert.equal(partialGoals.nextByTrack.openings?.id, 'openings_stars_9');
+  // Retroactive Dedication points: 8 bronze badges unlocked = 200 pts -> Seeker tier (even with 0 quests)
+  assert.equal(partialGoals.dedication.questPoints, 0);
+  assert.equal(partialGoals.dedication.badgePoints, 200);
+  assert.equal(partialGoals.dedication.totalPoints, 200);
+  assert.equal(partialGoals.dedication.currentTier.id, 'seeker');
 
-  // 3. Full mastery across all 24 milestones
+  // 3. Full mastery across all 39 badges
   const fullPuzzleProgress: Record<string, PuzzleProgressEntry> = {};
-  for (let i = 0; i < 50; i++) {
-    const p = PUZZLES_CATALOG[i];
+  for (const p of PUZZLES_CATALOG) {
     fullPuzzleProgress[p.id] = {
       stars: 3,
       bestTimeSec: 8,
@@ -3801,8 +3861,7 @@ test('evaluateGoals evaluates empty, partial, and fully mastered profiles across
     string,
     { stars: 0 | 1 | 2 | 3; bestTimeSec: number | null; completions: number; updatedAt: string }
   > = {};
-  for (let i = 0; i < 24; i++) {
-    const o = OPENINGS_CATALOG[i];
+  for (const o of OPENINGS_CATALOG) {
     fullOpeningProgress[o.id] = {
       stars: 3,
       bestTimeSec: 18,
@@ -3824,19 +3883,33 @@ test('evaluateGoals evaluates empty, partial, and fully mastered profiles across
     puzzleProgress: fullPuzzleProgress,
     puzzleStats: {
       ...createDefaultPuzzleStats(),
-      solvedTotal: 50,
+      solvedTotal: 80,
       bestRushScore: 18,
     },
     openingProgress: fullOpeningProgress,
+    motivation: {
+      ...createDefaultMotivationProgress(),
+      dailyQuestsCompleted: 30,
+      weeklyQuestsCompleted: 4,
+      questPoints: 30 * 50 + 4 * 200,
+      cleanWins: 5,
+      blackWins: 2,
+      beatenDifficulties: AI_DIFFICULTY_LIST.map((d) => d.id),
+    },
   };
 
   const masterGoals = evaluateGoals(masterProfile);
   assert.equal(masterGoals.rank.currentRank.id, 'grandmaster');
-  assert.equal(masterGoals.completedCount, 24);
+  assert.equal(masterGoals.completedCount, 39);
   assert.equal(masterGoals.nextByTrack.arena, null);
   assert.equal(masterGoals.nextByTrack.tactics, null);
   assert.equal(masterGoals.nextByTrack.openings, null);
+  assert.equal(masterGoals.nextByTrack.dedication, null);
   assert.equal(masterGoals.nextGoals.length, 0);
+  assert.equal(masterGoals.dedication.currentTier.id, 'eternal');
+  assert.equal(masterGoals.dedication.badgesUnlocked, 39);
+  assert.equal(masterGoals.dedication.badgesTotal, 39);
+  assert.equal(masterGoals.dedication.questsCompleted, 34);
 });
 
 test('captureGoalBaseline and diffGoalCelebrations suppress false events and emit exact rank_up + milestone unlocks', () => {
@@ -4007,4 +4080,1228 @@ test('clearProfileDailyQuest removes only the target profile entry cleanly witho
   // Missing or invalid profile IDs are clean no-ops
   assert.equal(clearProfileDailyQuest(cleared, 'missing_profile'), cleared);
   assert.equal(clearProfileDailyQuest(cleared, '__proto__'), cleared);
+});
+
+
+// ============================================================================
+// Phase 19 WP1 Tests: Quests Engine, 39 Badges, Dedication Ladder & Dual Board
+// ============================================================================
+
+test('getLocalIsoWeekKey handles normal dates and ISO year boundaries accurately', () => {
+  assert.equal(getLocalIsoWeekKey(new Date(2026, 11, 27, 12, 0, 0)), '2026-W52');
+  assert.equal(getLocalIsoWeekKey(new Date(2026, 0, 1, 12, 0, 0)), '2026-W01');
+  assert.equal(getLocalIsoWeekKey(new Date(2024, 11, 31, 12, 0, 0)), '2025-W01');
+  assert.equal(getLocalIsoWeekKey(new Date(2026, 11, 31, 12, 0, 0)), '2026-W53');
+  assert.equal(getLocalIsoWeekKey(new Date(2027, 0, 1, 12, 0, 0)), '2026-W53');
+  assert.equal(getLocalIsoWeekKey(new Date(2027, 0, 4, 12, 0, 0)), '2027-W01');
+  // Monday-to-Sunday belong to the same ISO week
+  assert.equal(getLocalIsoWeekKey(new Date(2026, 11, 21, 9, 0, 0)), '2026-W52');
+  assert.equal(getLocalIsoWeekKey(new Date(2026, 11, 27, 23, 59, 0)), '2026-W52');
+  assert.equal(getLocalIsoWeekKey(new Date(2026, 11, 28, 0, 1, 0)), '2026-W53');
+});
+
+test('Shared Daily & Weekly quest selection is deterministic, tier-scaled, and freezes targets mid-day', () => {
+  assert.equal(DAILY_QUEST_TEMPLATES.length, 6);
+  assert.equal(WEEKLY_QUEST_TEMPLATES.length, 4);
+  assert.equal(resolveQuestTier(0), 'starter');
+  assert.equal(resolveQuestTier(399), 'starter');
+  assert.equal(resolveQuestTier(400), 'challenger');
+  assert.equal(resolveQuestTier(999), 'challenger');
+  assert.equal(resolveQuestTier(1000), 'master');
+
+  // Consecutive days cycle through all 6 daily templates without repeats
+  const seenDaily = new Set<string>();
+  for (let d = 1; d <= 6; d++) {
+    const key = `2026-06-0${d}`;
+    seenDaily.add(selectDailyQuestTemplate(key).id);
+  }
+  assert.equal(seenDaily.size, 6);
+
+  // Consecutive ISO weeks (including year boundary) cycle through all 4 weekly templates
+  const seenWeekly = new Set<string>([
+    selectWeeklyQuestTemplate('2026-W51').id,
+    selectWeeklyQuestTemplate('2026-W52').id,
+    selectWeeklyQuestTemplate('2026-W53').id,
+    selectWeeklyQuestTemplate('2027-W01').id,
+  ]);
+  assert.equal(seenWeekly.size, 4);
+
+  // Two players on the same day get the SAME templateId, with tier-scaled target
+  const day = new Date(2026, 11, 27, 10, 0, 0);
+  const starterInit = ensureProfileQuestsUpToDate(
+    createDefaultMotivationProgress(),
+    150,
+    day,
+  );
+  const masterInit = ensureProfileQuestsUpToDate(
+    createDefaultMotivationProgress(),
+    1200,
+    day,
+  );
+  assert.equal(starterInit.changed, true);
+  assert.equal(masterInit.changed, true);
+  assert.ok(starterInit.motivation.activeDaily);
+  assert.ok(masterInit.motivation.activeDaily);
+  assert.equal(
+    starterInit.motivation.activeDaily.templateId,
+    masterInit.motivation.activeDaily.templateId,
+  );
+  assert.equal(starterInit.motivation.activeDaily.tier, 'starter');
+  assert.equal(masterInit.motivation.activeDaily.tier, 'master');
+  assert.ok(
+    masterInit.motivation.activeDaily.target >=
+      starterInit.motivation.activeDaily.target,
+  );
+
+  // Mid-day Elo jump from 150 -> 600 must NOT move the frozen daily/weekly goalpost
+  const originalTarget = starterInit.motivation.activeDaily.target;
+  const originalWeeklyTarget = starterInit.motivation.activeWeekly!.target;
+  const midDayCheck = ensureProfileQuestsUpToDate(
+    starterInit.motivation,
+    600,
+    day,
+  );
+  assert.equal(midDayCheck.changed, false);
+  assert.equal(midDayCheck.motivation.activeDaily!.tier, 'starter');
+  assert.equal(midDayCheck.motivation.activeDaily!.target, originalTarget);
+  assert.equal(midDayCheck.motivation.activeWeekly!.tier, 'starter');
+  assert.equal(
+    midDayCheck.motivation.activeWeekly!.target,
+    originalWeeklyTarget,
+  );
+
+  // Next calendar day adopts the new Elo tier ('challenger')
+  const nextDay = new Date(2026, 11, 28, 9, 0, 0);
+  const rolledOver = ensureProfileQuestsUpToDate(
+    midDayCheck.motivation,
+    600,
+    nextDay,
+  );
+  assert.equal(rolledOver.changed, true);
+  assert.equal(rolledOver.motivation.activeDaily!.tier, 'challenger');
+  assert.equal(rolledOver.motivation.activeDaily!.key, '2026-12-28');
+  assert.equal(rolledOver.motivation.activeWeekly!.key, '2026-W53');
+  assert.equal(rolledOver.motivation.activeWeekly!.tier, 'challenger');
+});
+
+test('Daily & Weekly quest completion awards +50/+200 once, deduplicates same-day completion, and feeds weekly_steady_habit', () => {
+  // Find a date whose daily template is daily_tactics_solve and a week whose template is weekly_steady_habit
+  let steadyWeekDate: Date | null = null;
+  for (let weekOffset = 0; weekOffset < 10; weekOffset++) {
+    const candidate = new Date(2026, 0, 5 + weekOffset * 7, 12, 0, 0); // Mondays
+    if (
+      selectWeeklyQuestTemplate(getLocalIsoWeekKey(candidate)).id ===
+      'weekly_steady_habit'
+    ) {
+      steadyWeekDate = candidate;
+      break;
+    }
+  }
+  assert.ok(steadyWeekDate, 'Expected to find a week with weekly_steady_habit');
+
+  const weekKey = getLocalIsoWeekKey(steadyWeekDate);
+  let motivation = createDefaultMotivationProgress();
+
+  // Complete 3 different Daily Quests in that week (starter tier target for weekly_steady_habit is 3)
+  let weeklyCompleted = false;
+  for (let dayIdx = 0; dayIdx < 3; dayIdx++) {
+    const dayDate = new Date(
+      steadyWeekDate.getFullYear(),
+      steadyWeekDate.getMonth(),
+      steadyWeekDate.getDate() + dayIdx,
+      12,
+      0,
+      0,
+    );
+    const ensured = ensureProfileQuestsUpToDate(motivation, 100, dayDate);
+    motivation = ensured.motivation;
+    const daily = motivation.activeDaily!;
+    const view = describeActiveQuest(daily, 'daily');
+    assert.ok(!view.description.includes('—'));
+    assert.ok(!view.title.includes('—'));
+
+    // Drive the exact event that advances today's daily quest to completion
+    let finishedToday = false;
+    for (let step = 0; step < 12 && !finishedToday; step++) {
+      let event:
+        | { type: 'puzzle_solve'; stars: number; hintsUsed: number }
+        | { type: 'puzzle_rush'; rushScore: number }
+        | { type: 'opening_complete'; mode: 'guided' | 'drill'; stars: number }
+        | {
+            type: 'arena_match';
+            outcome: 'win';
+            playerColor: 'w';
+            difficulty: AIDifficulty;
+            aiHintsUsed: number;
+            undosUsed: number;
+          };
+
+      if (daily.templateId === 'daily_puzzle_rush') {
+        event = { type: 'puzzle_rush', rushScore: daily.target };
+      } else if (daily.templateId === 'daily_opening_study') {
+        event = { type: 'opening_complete', mode: 'guided', stars: 3 };
+      } else if (daily.templateId === 'daily_arena_battle') {
+        event = {
+          type: 'arena_match',
+          outcome: 'win',
+          playerColor: 'w',
+          difficulty: 'beginner',
+          aiHintsUsed: 0,
+          undosUsed: 0,
+        };
+      } else {
+        event = { type: 'puzzle_solve', stars: 3, hintsUsed: 0 };
+      }
+
+      const res = recordQuestProgress(motivation, 100, event, dayDate);
+      motivation = res.motivation;
+      if (res.dailyJustCompleted) {
+        finishedToday = true;
+        assert.ok(res.celebrations.some((c) => c.kind === 'daily_quest'));
+        if (dayIdx === 2) {
+          assert.equal(res.weeklyJustCompleted, true);
+          assert.ok(res.celebrations.some((c) => c.kind === 'weekly_quest'));
+          weeklyCompleted = true;
+        } else {
+          assert.equal(res.weeklyJustCompleted, false);
+        }
+      }
+    }
+    assert.equal(finishedToday, true, `Day ${dayIdx} daily quest should finish`);
+
+    // Extra activity on the same day must NOT re-award daily points
+    const ptsBeforeExtra = motivation.questPoints;
+    const extra = recordQuestProgress(
+      motivation,
+      100,
+      { type: 'puzzle_solve', stars: 3, hintsUsed: 0 },
+      dayDate,
+    );
+    assert.equal(extra.dailyJustCompleted, false);
+    assert.equal(extra.motivation.questPoints, ptsBeforeExtra);
+    motivation = extra.motivation;
+  }
+
+  assert.equal(weeklyCompleted, true);
+  assert.equal(motivation.dailyQuestsCompleted, 3);
+  assert.equal(motivation.weeklyQuestsCompleted, 1);
+  assert.equal(
+    motivation.questPoints,
+    3 * DAILY_QUEST_REWARD_POINTS + WEEKLY_QUEST_REWARD_POINTS,
+  );
+  assert.ok(motivation.completedWeeklyKeys.includes(weekKey));
+
+  // If activeDaily is wiped on a day already in completedDailyKeys, re-ensuring restores completed state without double points
+  const sameDay = new Date(
+    steadyWeekDate.getFullYear(),
+    steadyWeekDate.getMonth(),
+    steadyWeekDate.getDate() + 2,
+    18,
+    0,
+    0,
+  );
+  const restored = ensureProfileQuestsUpToDate(
+    { ...motivation, activeDaily: null, activeWeekly: null },
+    100,
+    sameDay,
+  );
+  assert.equal(restored.motivation.activeDaily!.completed, true);
+  assert.equal(restored.motivation.activeWeekly!.completed, true);
+  assert.equal(restored.motivation.questPoints, motivation.questPoints);
+});
+
+test('daily_opening_study counts guided mode for starter tier but requires drill mode for challenger/master', () => {
+  let openingDay: Date | null = null;
+  for (let d = 1; d <= 15; d++) {
+    const candidate = new Date(2026, 4, d, 12, 0, 0);
+    if (
+      selectDailyQuestTemplate(getLocalDateKey(candidate)).id ===
+      'daily_opening_study'
+    ) {
+      openingDay = candidate;
+      break;
+    }
+  }
+  assert.ok(openingDay);
+
+  // Starter: guided completes daily_opening_study (target 1)
+  const starterRes = recordQuestProgress(
+    createDefaultMotivationProgress(),
+    100,
+    { type: 'opening_complete', mode: 'guided', stars: 2 },
+    openingDay,
+  );
+  assert.equal(starterRes.dailyJustCompleted, true);
+  assert.ok(
+    describeActiveQuest(starterRes.motivation.activeDaily!, 'daily')
+      .description.includes('session'),
+  );
+
+  // Challenger: guided does NOT advance; drill DOES advance and complete
+  const challengerGuided = recordQuestProgress(
+    createDefaultMotivationProgress(),
+    600,
+    { type: 'opening_complete', mode: 'guided', stars: 3 },
+    openingDay,
+  );
+  assert.equal(challengerGuided.dailyJustCompleted, false);
+  assert.equal(challengerGuided.motivation.activeDaily!.progress, 0);
+  assert.ok(
+    describeActiveQuest(challengerGuided.motivation.activeDaily!, 'daily')
+      .description.includes('drill'),
+  );
+
+  const challengerDrill = recordQuestProgress(
+    challengerGuided.motivation,
+    600,
+    { type: 'opening_complete', mode: 'drill', stars: 3 },
+    openingDay,
+  );
+  assert.equal(challengerDrill.dailyJustCompleted, true);
+});
+
+test('daily_puzzle_rush, daily_clean_focus, and daily_three_star enforce high-water-mark and filter rules', () => {
+  const findDayForTemplate = (templateId: string): Date => {
+    for (let d = 1; d <= 20; d++) {
+      const candidate = new Date(2026, 5, d, 12, 0, 0);
+      if (selectDailyQuestTemplate(getLocalDateKey(candidate)).id === templateId) {
+        return candidate;
+      }
+    }
+    throw new Error(`No date found for template ${templateId}`);
+  };
+
+  // 1. daily_puzzle_rush: high-water-mark retention (starter target = 3)
+  const rushDay = findDayForTemplate('daily_puzzle_rush');
+  const rushStep1 = recordQuestProgress(
+    createDefaultMotivationProgress(),
+    100,
+    { type: 'puzzle_rush', rushScore: 2 },
+    rushDay,
+  );
+  assert.equal(rushStep1.dailyJustCompleted, false);
+  assert.equal(rushStep1.motivation.activeDaily?.progress, 2);
+  assert.equal(rushStep1.motivation.questPoints, 0);
+
+  // Lower score retains high-water mark of 2
+  const rushStep2 = recordQuestProgress(
+    rushStep1.motivation,
+    100,
+    { type: 'puzzle_rush', rushScore: 1 },
+    rushDay,
+  );
+  assert.equal(rushStep2.dailyJustCompleted, false);
+  assert.equal(rushStep2.motivation.activeDaily?.progress, 2);
+  assert.equal(rushStep2.motivation.questPoints, 0);
+
+  // Score >= target completes and awards +50 once
+  const rushStep3 = recordQuestProgress(
+    rushStep2.motivation,
+    100,
+    { type: 'puzzle_rush', rushScore: 4 },
+    rushDay,
+  );
+  assert.equal(rushStep3.dailyJustCompleted, true);
+  assert.equal(rushStep3.motivation.activeDaily?.completed, true);
+  assert.equal(rushStep3.motivation.activeDaily?.progress, 4);
+  assert.equal(rushStep3.motivation.questPoints, DAILY_QUEST_REWARD_POINTS);
+
+  // Additional higher score on same day does not double-award points
+  const rushStep4 = recordQuestProgress(
+    rushStep3.motivation,
+    100,
+    { type: 'puzzle_rush', rushScore: 9 },
+    rushDay,
+  );
+  assert.equal(rushStep4.dailyJustCompleted, false);
+  assert.equal(rushStep4.motivation.questPoints, DAILY_QUEST_REWARD_POINTS);
+
+  // 2. daily_clean_focus: ignores puzzle_solve with hintsUsed > 0, increments only on hintsUsed === 0 (challenger target = 2)
+  const focusDay = findDayForTemplate('daily_clean_focus');
+  const focusHinted = recordQuestProgress(
+    createDefaultMotivationProgress(),
+    600,
+    { type: 'puzzle_solve', stars: 3, hintsUsed: 1 },
+    focusDay,
+  );
+  assert.equal(focusHinted.dailyJustCompleted, false);
+  assert.equal(focusHinted.motivation.activeDaily?.progress, 0);
+
+  const focusClean1 = recordQuestProgress(
+    focusHinted.motivation,
+    600,
+    { type: 'puzzle_solve', stars: 2, hintsUsed: 0 },
+    focusDay,
+  );
+  assert.equal(focusClean1.dailyJustCompleted, false);
+  assert.equal(focusClean1.motivation.activeDaily?.progress, 1);
+
+  const focusHintedAgain = recordQuestProgress(
+    focusClean1.motivation,
+    600,
+    { type: 'puzzle_solve', stars: 1, hintsUsed: 2 },
+    focusDay,
+  );
+  assert.equal(focusHintedAgain.dailyJustCompleted, false);
+  assert.equal(focusHintedAgain.motivation.activeDaily?.progress, 1);
+
+  const focusClean2 = recordQuestProgress(
+    focusHintedAgain.motivation,
+    600,
+    { type: 'puzzle_solve', stars: 3, hintsUsed: 0 },
+    focusDay,
+  );
+  assert.equal(focusClean2.dailyJustCompleted, true);
+  assert.equal(focusClean2.motivation.activeDaily?.completed, true);
+  assert.equal(focusClean2.motivation.activeDaily?.progress, 2);
+  assert.equal(focusClean2.motivation.questPoints, DAILY_QUEST_REWARD_POINTS);
+
+  // 3. daily_three_star: ignores puzzle_solve and opening_complete with stars < 3, increments only when stars === 3 (challenger target = 2)
+  const starDay = findDayForTemplate('daily_three_star');
+  const starLowPuzzle = recordQuestProgress(
+    createDefaultMotivationProgress(),
+    600,
+    { type: 'puzzle_solve', stars: 2, hintsUsed: 0 },
+    starDay,
+  );
+  assert.equal(starLowPuzzle.dailyJustCompleted, false);
+  assert.equal(starLowPuzzle.motivation.activeDaily?.progress, 0);
+
+  const starLowOpening = recordQuestProgress(
+    starLowPuzzle.motivation,
+    600,
+    { type: 'opening_complete', mode: 'drill', stars: 2 },
+    starDay,
+  );
+  assert.equal(starLowOpening.dailyJustCompleted, false);
+  assert.equal(starLowOpening.motivation.activeDaily?.progress, 0);
+
+  const starHighPuzzle = recordQuestProgress(
+    starLowOpening.motivation,
+    600,
+    { type: 'puzzle_solve', stars: 3, hintsUsed: 0 },
+    starDay,
+  );
+  assert.equal(starHighPuzzle.dailyJustCompleted, false);
+  assert.equal(starHighPuzzle.motivation.activeDaily?.progress, 1);
+
+  const starHighOpening = recordQuestProgress(
+    starHighPuzzle.motivation,
+    600,
+    { type: 'opening_complete', mode: 'guided', stars: 3 },
+    starDay,
+  );
+  assert.equal(starHighOpening.dailyJustCompleted, true);
+  assert.equal(starHighOpening.motivation.activeDaily?.completed, true);
+  assert.equal(starHighOpening.motivation.activeDaily?.progress, 2);
+  assert.equal(starHighOpening.motivation.questPoints, DAILY_QUEST_REWARD_POINTS);
+});
+
+test('All 15 new Arena, Tactics, Openings, and Dedication badges unlock accurately and contribute Bronze/Silver/Gold points', () => {
+  assert.deepEqual(BADGE_TIER_POINTS, { bronze: 25, silver: 50, gold: 100 });
+  assert.deepEqual(GOAL_TRACK_ORDER, [
+    'arena',
+    'tactics',
+    'openings',
+    'dedication',
+  ]);
+  assert.equal(GOAL_TRACK_LABELS.dedication, 'Dedication');
+
+  const day = new Date(2026, 11, 27, 12, 0, 0);
+  let store = createDefaultProfileStore();
+
+  // 1. Arena motivation events: clean wins, Black win, 7 AI difficulties
+  const diffs: AIDifficulty[] = [
+    'beginner',
+    'novice',
+    'apprentice',
+    'casual',
+    'tactical',
+    'master',
+    'grandmaster',
+  ];
+  // Assisted loss as Black should NOT increment cleanWins, blackWins, or beatenDifficulties
+  store = recordProfileMotivationEvent(
+    store,
+    {
+      type: 'arena_match',
+      outcome: 'loss',
+      playerColor: 'b',
+      difficulty: 'beginner',
+      aiHintsUsed: 0,
+      undosUsed: 0,
+    },
+    day,
+  ).state;
+  assert.equal(getActiveProfile(store).motivation.cleanWins, 0);
+  assert.equal(getActiveProfile(store).motivation.blackWins, 0);
+  assert.deepEqual(getActiveProfile(store).motivation.beatenDifficulties, []);
+
+  // Assisted win as White (1 hint) counts toward beatenDifficulties, NOT cleanWins or blackWins
+  store = recordProfileMotivationEvent(
+    store,
+    {
+      type: 'arena_match',
+      outcome: 'win',
+      playerColor: 'w',
+      difficulty: 'grandmaster',
+      aiHintsUsed: 1,
+      undosUsed: 0,
+    },
+    day,
+  ).state;
+  assert.equal(getActiveProfile(store).motivation.cleanWins, 0);
+  assert.deepEqual(getActiveProfile(store).motivation.beatenDifficulties, [
+    'grandmaster',
+  ]);
+
+  // 6 more wins across remaining difficulties (first 5 clean, 1st as Black) -> canonical order preserved
+  for (let i = 0; i < 6; i++) {
+    store = recordProfileMotivationEvent(
+      store,
+      {
+        type: 'arena_match',
+        outcome: 'win',
+        playerColor: i === 0 ? 'b' : 'w',
+        difficulty: diffs[i],
+        aiHintsUsed: i < 5 ? 0 : 0,
+        undosUsed: i < 5 ? 0 : 1,
+      },
+      day,
+    ).state;
+  }
+  const active = getActiveProfile(store);
+  assert.equal(active.motivation.cleanWins, 5);
+  assert.equal(active.motivation.blackWins, 1);
+  assert.deepEqual(active.motivation.beatenDifficulties, diffs);
+
+  // 2. Tactics catalog-derived badges: 5 Fork, 5 Pin/Skewer/Sacrifice, 20 Beginner
+  const puzzleProgress: Record<string, PuzzleProgressEntry> = {};
+  const forkPuzzles = PUZZLES_CATALOG.filter((p) => p.themes.includes('fork'));
+  const pinSacPuzzles = PUZZLES_CATALOG.filter(
+    (p) => p.themes.includes('pin_skewer') || p.themes.includes('sacrifice'),
+  );
+  const beginnerPuzzles = PUZZLES_CATALOG.filter((p) => p.tier === 'beginner');
+  for (const p of [
+    ...forkPuzzles.slice(0, 5),
+    ...pinSacPuzzles.slice(0, 5),
+    ...beginnerPuzzles,
+  ]) {
+    puzzleProgress[p.id] = {
+      stars: 2,
+      bestTimeSec: 15,
+      solvedCount: 1,
+      updatedAt: '2026-12-27T12:00:00.000Z',
+    };
+  }
+
+  // 3. Openings catalog-derived badges: 10 learned (stars >= 1), Balanced Repertoire (3 White + 3 Black with 3 stars)
+  const openingProgress: Record<
+    string,
+    {
+      stars: 0 | 1 | 2 | 3;
+      bestTimeSec: number | null;
+      completions: number;
+      updatedAt: string;
+    }
+  > = {};
+  const whiteOpenings = OPENINGS_CATALOG.filter((o) => o.side === 'w');
+  const blackOpenings = OPENINGS_CATALOG.filter((o) => o.side === 'b');
+  for (let i = 0; i < 5; i++) {
+    openingProgress[whiteOpenings[i].id] = {
+      stars: i < 3 ? 3 : 1,
+      bestTimeSec: 20,
+      completions: 1,
+      updatedAt: '2026-12-27T12:00:00.000Z',
+    };
+    openingProgress[blackOpenings[i].id] = {
+      stars: i < 3 ? 3 : 1,
+      bestTimeSec: 20,
+      completions: 1,
+      updatedAt: '2026-12-27T12:00:00.000Z',
+    };
+  }
+
+  const testProfile = {
+    ...active,
+    puzzleProgress,
+    openingProgress,
+    motivation: {
+      ...active.motivation,
+      dailyQuestsCompleted: 7,
+      weeklyQuestsCompleted: 4,
+      questPoints: 7 * 50 + 4 * 200,
+    },
+  };
+
+  const goals = evaluateGoals(testProfile);
+  const byId = new Map(goals.allMilestones.map((m) => [m.id, m]));
+
+  assert.equal(byId.get('arena_clean_win_1')?.status, 'completed');
+  assert.equal(byId.get('arena_clean_win_1')?.points, 25);
+  assert.equal(byId.get('arena_black_win_1')?.status, 'completed');
+  assert.equal(byId.get('arena_black_win_1')?.points, 25);
+  assert.equal(byId.get('arena_ai_tiers_3')?.status, 'completed');
+  assert.equal(byId.get('arena_ai_tiers_3')?.points, 50);
+  assert.equal(byId.get('arena_clean_win_5')?.status, 'completed');
+  assert.equal(byId.get('arena_ai_tiers_7')?.status, 'completed');
+  assert.equal(byId.get('arena_ai_tiers_7')?.points, 100);
+
+  assert.equal(byId.get('tactics_fork_5')?.status, 'completed');
+  assert.equal(byId.get('tactics_pin_sac_5')?.status, 'completed');
+  assert.equal(byId.get('tactics_beginner_sweep')?.status, 'completed');
+
+  assert.equal(byId.get('openings_learned_10')?.status, 'completed');
+  assert.equal(byId.get('openings_balanced_repertoire')?.status, 'completed');
+  assert.equal(byId.get('openings_balanced_repertoire')?.current, 6);
+
+  assert.equal(byId.get('dedication_daily_1')?.status, 'completed');
+  assert.equal(byId.get('dedication_weekly_1')?.status, 'completed');
+  assert.equal(byId.get('dedication_daily_7')?.status, 'completed');
+  assert.equal(byId.get('dedication_weekly_4')?.status, 'completed');
+  assert.equal(byId.get('dedication_daily_30')?.status, 'active');
+
+  const expectedBadgePts = goals.allMilestones
+    .filter((m) => m.status === 'completed')
+    .reduce((sum, m) => sum + m.points, 0);
+  assert.equal(goals.dedication.badgePoints, expectedBadgePts);
+  assert.equal(
+    goals.dedication.totalPoints,
+    expectedBadgePts + testProfile.motivation.questPoints,
+  );
+  assert.deepEqual(computeDedicationSummary(testProfile), goals.dedication);
+});
+
+test('Dedication ladder boundaries and diffGoalCelebrations emit dedication_tier and +pts milestone subtitles', () => {
+  assert.equal(DEDICATION_LADDER.length, 6);
+  assert.equal(evaluateDedicationLadder(0).currentTier.id, 'initiate');
+  assert.equal(evaluateDedicationLadder(149).currentTier.id, 'initiate');
+  assert.equal(evaluateDedicationLadder(150).currentTier.id, 'seeker');
+  assert.equal(evaluateDedicationLadder(400).currentTier.id, 'steadfast');
+  assert.equal(evaluateDedicationLadder(800).currentTier.id, 'devoted');
+  assert.equal(evaluateDedicationLadder(1500).currentTier.id, 'vanguard');
+  assert.equal(evaluateDedicationLadder(2500).currentTier.id, 'eternal');
+  assert.equal(evaluateDedicationLadder(2500).nextTier, null);
+
+  const baseProfile = getActiveProfile(createDefaultProfileStore());
+  const baseline = captureGoalBaseline(evaluateGoals(baseProfile));
+
+  // Jumping to 5 clean wins + 300 Elo unlocks >= 150 Dedication Pts -> Seeker tier!
+  const upgradedProfile = {
+    ...baseProfile,
+    ledger: {
+      ...createDefaultLedger(),
+      currentElo: 300,
+      peakElo: 300,
+      gamesPlayed: 5,
+      wins: 5,
+      bestStreak: 3,
+    },
+    motivation: {
+      ...createDefaultMotivationProgress(),
+      cleanWins: 5,
+      blackWins: 1,
+    },
+  };
+  const events = diffGoalCelebrations(baseline, evaluateGoals(upgradedProfile));
+  const tierEvent = events.find((e) => e.kind === 'dedication_tier');
+  assert.ok(tierEvent, 'Expected dedication_tier celebration event');
+  assert.equal(tierEvent.id, 'dedication_seeker');
+  assert.equal(tierEvent.title, 'Seeker');
+
+  const milestoneEvents = events.filter((e) => e.kind === 'milestone');
+  assert.ok(milestoneEvents.length > 0);
+  for (const ev of milestoneEvents) {
+    assert.match(ev.subtitle, /\+\d+ Dedication Pts$/);
+    assert.ok(!ev.subtitle.includes('—'));
+  }
+});
+
+test('getLeaderboard supports dual sorting by elo (default) and dedication', () => {
+  let store = createDefaultProfileStore();
+  const resB = createProfileInStore(store, 'Dedicated Learner');
+  assert.ok('state' in resB);
+  store = resB.state;
+  const learnerId = resB.profile.id;
+  const eloProId = store.profiles[0].id;
+
+  // Profile 1: high Elo (900), low dedication (0 quests, 1 match)
+  store = selectProfileInStore(store, eloProId);
+  store = updateActiveProfileLedger(store, {
+    ...createDefaultLedger(),
+    currentElo: 900,
+    peakElo: 900,
+    gamesPlayed: 1,
+    wins: 1,
+  });
+
+  // Profile 2: low Elo (120), high dedication (10 daily quests + 2 weekly quests = 900 quest pts)
+  store = selectProfileInStore(store, learnerId);
+  store = updateActiveProfileLedger(store, {
+    ...createDefaultLedger(),
+    currentElo: 120,
+    peakElo: 120,
+    gamesPlayed: 1,
+    wins: 1,
+  });
+  store = {
+    ...store,
+    profiles: store.profiles.map((p) =>
+      p.id === learnerId
+        ? {
+            ...p,
+            motivation: {
+              ...p.motivation,
+              dailyQuestsCompleted: 10,
+              weeklyQuestsCompleted: 2,
+              questPoints: 10 * 50 + 2 * 200,
+            },
+          }
+        : p,
+    ),
+  };
+
+  // Default ('elo') ranks high-Elo player first
+  const byElo = getLeaderboard(store);
+  assert.equal(byElo[0].profileId, eloProId);
+  assert.equal(byElo[1].profileId, learnerId);
+  assert.ok(byElo[0].badgesCount > 0);
+  assert.equal(byElo[1].questsCompleted, 12);
+
+  // 'dedication' ranks Dedicated Learner first
+  const byDedication = getLeaderboard(store, 'dedication');
+  assert.equal(byDedication[0].profileId, learnerId);
+  assert.equal(byDedication[0].rank, 1);
+  assert.equal(byDedication[1].profileId, eloProId);
+  assert.equal(byDedication[1].rank, 2);
+  assert.ok(
+    byDedication[0].dedicationPoints > byDedication[1].dedicationPoints,
+  );
+});
+
+test('Legacy profile backup without motivation imports cleanly, and sanitizeMotivationProgress clamps bounds safely', () => {
+  const legacyBackup = JSON.stringify({
+    version: 1,
+    eloOrigin: 0,
+    activeProfileId: 'legacy_1',
+    profiles: [
+      {
+        id: 'legacy_1',
+        name: 'Legacy Knight',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+        ledger: {
+          ...createDefaultLedger(),
+          currentElo: 320,
+          peakElo: 340,
+          gamesPlayed: 5,
+          wins: 4,
+        },
+        activeMatch: null,
+        openingProgress: {},
+        puzzleProgress: {},
+        puzzleStats: createDefaultPuzzleStats(),
+      },
+    ],
+  });
+
+  const imported = importProfileStoreJson(legacyBackup);
+  assert.ok('state' in imported);
+  assert.deepEqual(
+    imported.state.profiles[0].motivation,
+    createDefaultMotivationProgress(),
+  );
+
+  // Round-trip export/import preserves motivation including activeDaily & activeWeekly
+  const ensured = ensureActiveProfileQuests(
+    imported.state,
+    new Date(2026, 11, 27, 15, 0, 0),
+  );
+  assert.equal(ensured.changed, true);
+  const exported = exportProfileStoreJson(ensured.state);
+  const reimported = importProfileStoreJson(exported);
+  assert.ok('state' in reimported);
+  assert.deepEqual(
+    reimported.state.profiles[0].motivation,
+    ensured.state.profiles[0].motivation,
+  );
+
+  // Wipe resets motivation cleanly when single profile
+  const wiped = wipeProfileInStore(reimported.state, 'legacy_1');
+  assert.deepEqual(
+    getActiveProfile(wiped).motivation,
+    createDefaultMotivationProgress(),
+  );
+
+  // Defensive sanitization: bounds, dedup, cap lengths, invalid keys/difficulties/templates
+  const noisyDailyKeys = Array.from(
+    { length: 20 },
+    (_, i) => `2026-01-${String(i + 1).padStart(2, '0')}`,
+  );
+  const noisyWeeklyKeys = Array.from(
+    { length: 12 },
+    (_, i) => `2026-W${String(i + 1).padStart(2, '0')}`,
+  );
+  const sanitized = sanitizeMotivationProgress({
+    dailyQuestsCompleted: 999_999,
+    weeklyQuestsCompleted: -5,
+    questPoints: 99_999_999,
+    completedDailyKeys: [...noisyDailyKeys, '2026-01-20', 'bad-key', '__proto__'],
+    completedWeeklyKeys: [...noisyWeeklyKeys, '2026-W99', 'invalid'],
+    activeDaily: {
+      key: '2026-01-20',
+      templateId: 'daily_tactics_solve',
+      tier: 'starter',
+      target: 5000,
+      progress: -3,
+      completed: false,
+      rewardPoints: 9999,
+    },
+    activeWeekly: {
+      key: '2026-W01',
+      templateId: 'unknown_template',
+      tier: 'master',
+      target: 5,
+      progress: 1,
+      completed: false,
+      rewardPoints: 200,
+    },
+    cleanWins: 250_000,
+    blackWins: Number.NaN,
+    beatenDifficulties: ['grandmaster', 'beginner', 'beginner', 'hacked', '__proto__'],
+  });
+
+  assert.equal(sanitized.dailyQuestsCompleted, 100_000);
+  assert.equal(sanitized.weeklyQuestsCompleted, MAX_COMPLETED_WEEKLY_KEYS);
+  assert.equal(sanitized.questPoints, 10_000_000);
+  assert.equal(sanitized.completedDailyKeys.length, MAX_COMPLETED_DAILY_KEYS);
+  assert.equal(sanitized.completedDailyKeys[0], '2026-01-07');
+  assert.equal(sanitized.completedDailyKeys.at(-1), '2026-01-20');
+  assert.equal(sanitized.completedWeeklyKeys.length, MAX_COMPLETED_WEEKLY_KEYS);
+  assert.equal(sanitized.activeDaily?.target, 1000);
+  assert.equal(sanitized.activeDaily?.rewardPoints, DAILY_QUEST_REWARD_POINTS);
+  // key 2026-01-20 is in completedDailyKeys so activeDaily is normalized to completed
+  assert.equal(sanitized.activeDaily?.completed, true);
+  assert.equal(sanitized.activeWeekly, null);
+  assert.equal(sanitized.cleanWins, 100_000);
+  assert.equal(sanitized.blackWins, 0);
+  assert.deepEqual(sanitized.beatenDifficulties, ['beginner', 'grandmaster']);
+});
+
+test('cloudMerge merges motivation across devices without double-counting, handles 14-day window rollover, and supports legacy cloud docs', () => {
+  const baseProfile = getActiveProfile(createDefaultProfileStore());
+  const identity = {
+    displayName: 'Dual Device Knight',
+    photoURL: 'https://lh3.googleusercontent.com/a/dual-device',
+  };
+
+  const makeCloudDoc = (
+    motivation?: CloudUserProfileDoc['motivation'],
+  ): CloudUserProfileDoc => {
+    const doc: CloudUserProfileDoc = {
+      version: 1,
+      displayName: identity.displayName,
+      photoURL: identity.photoURL,
+      ledger: createDefaultLedger(),
+      activeMatch: null,
+      openingProgress: {},
+      puzzleProgress: {},
+      puzzleStats: createDefaultPuzzleStats(),
+      updatedAt: '2026-12-27T12:00:00.000Z',
+    };
+    if (motivation !== undefined) {
+      doc.motivation = motivation;
+    }
+    return doc;
+  };
+
+  // 1. Same-day quest completed on both devices does NOT double-count dailyQuestsCompleted or questPoints
+  const sameDayLocal = {
+    ...baseProfile,
+    motivation: {
+      ...createDefaultMotivationProgress(),
+      dailyQuestsCompleted: 3,
+      weeklyQuestsCompleted: 1,
+      questPoints: 3 * DAILY_QUEST_REWARD_POINTS + WEEKLY_QUEST_REWARD_POINTS,
+      completedDailyKeys: ['2026-12-25', '2026-12-26', '2026-12-27'],
+      completedWeeklyKeys: ['2026-W52'],
+      activeDaily: {
+        key: '2026-12-27',
+        templateId: 'daily_tactics_solve',
+        tier: 'starter' as const,
+        target: 2,
+        progress: 2,
+        completed: true,
+        rewardPoints: DAILY_QUEST_REWARD_POINTS,
+      },
+      activeWeekly: {
+        key: '2026-W52',
+        templateId: 'weekly_tactics_marathon',
+        tier: 'starter' as const,
+        target: 8,
+        progress: 8,
+        completed: true,
+        rewardPoints: WEEKLY_QUEST_REWARD_POINTS,
+      },
+    },
+  };
+  const sameDayCloud = makeCloudDoc({
+    ...createDefaultMotivationProgress(),
+    dailyQuestsCompleted: 3,
+    weeklyQuestsCompleted: 1,
+    questPoints: 3 * DAILY_QUEST_REWARD_POINTS + WEEKLY_QUEST_REWARD_POINTS,
+    completedDailyKeys: ['2026-12-25', '2026-12-26', '2026-12-27'],
+    completedWeeklyKeys: ['2026-W52'],
+    activeDaily: {
+      key: '2026-12-27',
+      templateId: 'daily_tactics_solve',
+      tier: 'starter',
+      target: 2,
+      progress: 2,
+      completed: true,
+      rewardPoints: DAILY_QUEST_REWARD_POINTS,
+    },
+    activeWeekly: {
+      key: '2026-W52',
+      templateId: 'weekly_tactics_marathon',
+      tier: 'starter',
+      target: 8,
+      progress: 8,
+      completed: true,
+      rewardPoints: WEEKLY_QUEST_REWARD_POINTS,
+    },
+  });
+
+  const mergedSameDay = mergeLocalAndCloudProfile(
+    sameDayLocal,
+    sameDayCloud,
+    identity,
+  );
+  assert.equal(mergedSameDay.motivation.dailyQuestsCompleted, 3);
+  assert.equal(mergedSameDay.motivation.weeklyQuestsCompleted, 1);
+  assert.equal(
+    mergedSameDay.motivation.questPoints,
+    3 * DAILY_QUEST_REWARD_POINTS + WEEKLY_QUEST_REWARD_POINTS,
+  );
+  assert.deepEqual(mergedSameDay.motivation.completedDailyKeys, [
+    '2026-12-25',
+    '2026-12-26',
+    '2026-12-27',
+  ]);
+
+  // 2. Different-day & different-week quests completed offline on Device A and Device B BOTH survive
+  const offlineLocal = {
+    ...baseProfile,
+    motivation: {
+      ...createDefaultMotivationProgress(),
+      dailyQuestsCompleted: 2,
+      weeklyQuestsCompleted: 1,
+      questPoints: 2 * DAILY_QUEST_REWARD_POINTS + WEEKLY_QUEST_REWARD_POINTS,
+      completedDailyKeys: ['2026-12-24', '2026-12-26'],
+      completedWeeklyKeys: ['2026-W51'],
+      activeDaily: {
+        key: '2026-12-27',
+        templateId: 'daily_tactics_solve',
+        tier: 'challenger' as const,
+        target: 3,
+        progress: 2,
+        completed: false,
+        rewardPoints: DAILY_QUEST_REWARD_POINTS,
+      },
+      activeWeekly: {
+        key: '2026-W52',
+        templateId: 'weekly_tactics_marathon',
+        tier: 'challenger' as const,
+        target: 15,
+        progress: 6,
+        completed: false,
+        rewardPoints: WEEKLY_QUEST_REWARD_POINTS,
+      },
+      cleanWins: 4,
+      blackWins: 2,
+      beatenDifficulties: ['tactical', 'beginner'] as AIDifficulty[],
+    },
+  };
+  const offlineCloud = makeCloudDoc({
+    ...createDefaultMotivationProgress(),
+    dailyQuestsCompleted: 2,
+    weeklyQuestsCompleted: 1,
+    questPoints: 2 * DAILY_QUEST_REWARD_POINTS + WEEKLY_QUEST_REWARD_POINTS,
+    completedDailyKeys: ['2026-12-24', '2026-12-25'],
+    completedWeeklyKeys: ['2026-W50'],
+    activeDaily: {
+      key: '2026-12-27',
+      templateId: 'daily_tactics_solve',
+      tier: 'challenger',
+      target: 3,
+      progress: 1,
+      completed: false,
+      rewardPoints: DAILY_QUEST_REWARD_POINTS,
+    },
+    activeWeekly: {
+      key: '2026-W52',
+      templateId: 'weekly_tactics_marathon',
+      tier: 'challenger',
+      target: 15,
+      progress: 10,
+      completed: false,
+      rewardPoints: WEEKLY_QUEST_REWARD_POINTS,
+    },
+    cleanWins: 2,
+    blackWins: 7,
+    beatenDifficulties: ['grandmaster', 'novice', 'beginner'],
+  });
+
+  const mergedOffline = mergeLocalAndCloudProfile(
+    offlineLocal,
+    offlineCloud,
+    identity,
+  );
+  assert.equal(mergedOffline.motivation.dailyQuestsCompleted, 3);
+  assert.equal(mergedOffline.motivation.weeklyQuestsCompleted, 2);
+  assert.equal(
+    mergedOffline.motivation.questPoints,
+    3 * DAILY_QUEST_REWARD_POINTS + 2 * WEEKLY_QUEST_REWARD_POINTS,
+  );
+  assert.deepEqual(mergedOffline.motivation.completedDailyKeys, [
+    '2026-12-24',
+    '2026-12-25',
+    '2026-12-26',
+  ]);
+  assert.deepEqual(mergedOffline.motivation.completedWeeklyKeys, [
+    '2026-W50',
+    '2026-W51',
+  ]);
+  assert.equal(mergedOffline.motivation.cleanWins, 4);
+  assert.equal(mergedOffline.motivation.blackWins, 7);
+  assert.deepEqual(mergedOffline.motivation.beatenDifficulties, [
+    'beginner',
+    'novice',
+    'tactical',
+    'grandmaster',
+  ]);
+  assert.equal(mergedOffline.motivation.activeDaily?.progress, 2);
+  assert.equal(mergedOffline.motivation.activeDaily?.completed, false);
+  assert.equal(mergedOffline.motivation.activeWeekly?.progress, 10);
+  assert.equal(mergedOffline.motivation.activeWeekly?.completed, false);
+
+  // 3. Full 14-day window rollover does NOT double-count old rolled-off keys
+  const days1To14 = Array.from(
+    { length: 14 },
+    (_, i) => `2026-01-${String(i + 1).padStart(2, '0')}`,
+  );
+  const days3To16 = Array.from(
+    { length: 14 },
+    (_, i) => `2026-01-${String(i + 3).padStart(2, '0')}`,
+  );
+  const weeks1To8 = Array.from(
+    { length: 8 },
+    (_, i) => `2026-W${String(i + 1).padStart(2, '0')}`,
+  );
+  const weeks3To10 = Array.from(
+    { length: 8 },
+    (_, i) => `2026-W${String(i + 3).padStart(2, '0')}`,
+  );
+
+  const rolledLocal = {
+    ...baseProfile,
+    motivation: {
+      ...createDefaultMotivationProgress(),
+      dailyQuestsCompleted: 16,
+      weeklyQuestsCompleted: 10,
+      questPoints:
+        16 * DAILY_QUEST_REWARD_POINTS + 10 * WEEKLY_QUEST_REWARD_POINTS,
+      completedDailyKeys: days3To16,
+      completedWeeklyKeys: weeks3To10,
+    },
+  };
+  const staleCloud = makeCloudDoc({
+    ...createDefaultMotivationProgress(),
+    dailyQuestsCompleted: 14,
+    weeklyQuestsCompleted: 8,
+    questPoints:
+      14 * DAILY_QUEST_REWARD_POINTS + 8 * WEEKLY_QUEST_REWARD_POINTS,
+    completedDailyKeys: days1To14,
+    completedWeeklyKeys: weeks1To8,
+  });
+
+  const mergedRollover = mergeLocalAndCloudProfile(
+    rolledLocal,
+    staleCloud,
+    identity,
+  );
+  assert.equal(mergedRollover.motivation.dailyQuestsCompleted, 16);
+  assert.equal(mergedRollover.motivation.weeklyQuestsCompleted, 10);
+  assert.equal(
+    mergedRollover.motivation.questPoints,
+    16 * DAILY_QUEST_REWARD_POINTS + 10 * WEEKLY_QUEST_REWARD_POINTS,
+  );
+  assert.equal(
+    mergedRollover.motivation.completedDailyKeys.length,
+    MAX_COMPLETED_DAILY_KEYS,
+  );
+  assert.deepEqual(mergedRollover.motivation.completedDailyKeys, days3To16);
+  assert.equal(
+    mergedRollover.motivation.completedWeeklyKeys.length,
+    MAX_COMPLETED_WEEKLY_KEYS,
+  );
+  assert.deepEqual(mergedRollover.motivation.completedWeeklyKeys, weeks3To10);
+
+  // 4. Active quest picks strictly newer key and syncs completed state when key is in mergedCompletedKeys
+  const newerKeyLocal = {
+    ...baseProfile,
+    motivation: {
+      ...createDefaultMotivationProgress(),
+      dailyQuestsCompleted: 1,
+      questPoints: DAILY_QUEST_REWARD_POINTS,
+      completedDailyKeys: ['2026-12-27'],
+      activeDaily: {
+        key: '2026-12-26',
+        templateId: 'daily_arena_battle',
+        tier: 'starter' as const,
+        target: 1,
+        progress: 0,
+        completed: false,
+        rewardPoints: DAILY_QUEST_REWARD_POINTS,
+      },
+    },
+  };
+  const newerKeyCloud = makeCloudDoc({
+    ...createDefaultMotivationProgress(),
+    activeDaily: {
+      key: '2026-12-27',
+      templateId: 'daily_tactics_solve',
+      tier: 'starter',
+      target: 2,
+      progress: 1,
+      completed: false,
+      rewardPoints: DAILY_QUEST_REWARD_POINTS,
+    },
+  });
+  const mergedNewerKey = mergeLocalAndCloudProfile(
+    newerKeyLocal,
+    newerKeyCloud,
+    identity,
+  );
+  assert.equal(mergedNewerKey.motivation.activeDaily?.key, '2026-12-27');
+  assert.equal(mergedNewerKey.motivation.activeDaily?.completed, true);
+  assert.equal(mergedNewerKey.motivation.activeDaily?.progress, 2);
+
+  // 5. Legacy cloud doc without motivation merges cleanly with local motivation
+  const legacyCloudDoc = makeCloudDoc(undefined);
+  const mergedLegacyCloud = mergeLocalAndCloudProfile(
+    offlineLocal,
+    legacyCloudDoc,
+    identity,
+  );
+  assert.equal(mergedLegacyCloud.motivation.dailyQuestsCompleted, 2);
+  assert.equal(mergedLegacyCloud.motivation.weeklyQuestsCompleted, 1);
+  assert.equal(mergedLegacyCloud.motivation.cleanWins, 4);
+  assert.equal(mergedLegacyCloud.motivation.blackWins, 2);
+  assert.deepEqual(mergedLegacyCloud.motivation.beatenDifficulties, [
+    'beginner',
+    'tactical',
+  ]);
+
+  // 6. Null cloud doc returns sanitized local motivation
+  const mergedNullCloud = mergeLocalAndCloudProfile(
+    {
+      ...baseProfile,
+      motivation: {
+        ...offlineLocal.motivation,
+        cleanWins: 999_999,
+      },
+    },
+    null,
+    identity,
+  );
+  assert.equal(mergedNullCloud.motivation.cleanWins, 100_000);
+  assert.deepEqual(mergedNullCloud.motivation.beatenDifficulties, [
+    'beginner',
+    'tactical',
+  ]);
+
+  // 7. Cloud user doc and leaderboard doc enforce firestore.rules bounds on extreme motivation values and omit email
+  const extremeProfile = {
+    ...baseProfile,
+    motivation: {
+      dailyQuestsCompleted: 500_000,
+      weeklyQuestsCompleted: 50_000,
+      questPoints: 50_000_000,
+      completedDailyKeys: [...days1To14, '2026-01-15', '2026-01-16', 'bad'],
+      completedWeeklyKeys: [...weeks1To8, '2026-W09', '2026-W10', 'bad'],
+      activeDaily: {
+        key: '2026-01-16',
+        templateId: 'daily_tactics_solve',
+        tier: 'master' as const,
+        target: 5,
+        progress: 5000,
+        completed: true,
+        rewardPoints: 9999,
+      },
+      activeWeekly: {
+        key: '2026-W10',
+        templateId: 'weekly_arena_campaign',
+        tier: 'master' as const,
+        target: 8,
+        progress: 8,
+        completed: true,
+        rewardPoints: 9999,
+      },
+      cleanWins: 500_000,
+      blackWins: 500_000,
+      beatenDifficulties: [
+        'grandmaster',
+        'beginner',
+        'beginner',
+      ] as AIDifficulty[],
+    },
+  };
+  const extremeUserDoc = buildCloudUserProfileDoc(
+    extremeProfile,
+    identity,
+    '2026-12-27T16:00:00.000Z',
+  );
+  assert.equal('email' in (extremeUserDoc as unknown as Record<string, unknown>), false);
+  assert.ok(extremeUserDoc.motivation);
+  assert.equal(extremeUserDoc.motivation.dailyQuestsCompleted, 100_000);
+  assert.equal(extremeUserDoc.motivation.weeklyQuestsCompleted, 20_000);
+  assert.equal(extremeUserDoc.motivation.questPoints, 10_000_000);
+  assert.equal(
+    extremeUserDoc.motivation.completedDailyKeys.length,
+    MAX_COMPLETED_DAILY_KEYS,
+  );
+  assert.equal(
+    extremeUserDoc.motivation.completedWeeklyKeys.length,
+    MAX_COMPLETED_WEEKLY_KEYS,
+  );
+  assert.equal(extremeUserDoc.motivation.activeDaily?.progress, 1000);
+  assert.equal(
+    extremeUserDoc.motivation.activeDaily?.rewardPoints,
+    DAILY_QUEST_REWARD_POINTS,
+  );
+  assert.equal(
+    extremeUserDoc.motivation.activeWeekly?.rewardPoints,
+    WEEKLY_QUEST_REWARD_POINTS,
+  );
+  assert.equal(extremeUserDoc.motivation.cleanWins, 100_000);
+  assert.equal(extremeUserDoc.motivation.blackWins, 100_000);
+  assert.deepEqual(extremeUserDoc.motivation.beatenDifficulties, [
+    'beginner',
+    'grandmaster',
+  ]);
+
+  const extremeLbDoc = buildLeaderboardDoc(
+    'uid_extreme',
+    extremeProfile,
+    identity,
+    '2026-12-27T16:00:00.000Z',
+  );
+  assert.equal('email' in (extremeLbDoc as unknown as Record<string, unknown>), false);
+  assert.ok(
+    extremeLbDoc.dedicationPoints >= 10_000_000 &&
+      extremeLbDoc.dedicationPoints <= 20_000_000,
+  );
+  assert.ok(extremeLbDoc.badgesCount > 0 && extremeLbDoc.badgesCount <= 200);
+  assert.equal(extremeLbDoc.questsCompleted, 120_000);
 });

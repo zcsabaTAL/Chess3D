@@ -142,7 +142,6 @@ function mountArena(
     onUndo: () => app.undoMove(),
     onResign: () => app.resignMatch(),
     onNewGame: () => app.newGame(),
-    onResetElo: () => app.resetEloStats(),
     onSelectCamera: (preset) => app.setCameraPreset(preset),
     onToggleQuality: (quality) => app.setQuality(quality),
     onToggleMute: () => app.toggleMute(),

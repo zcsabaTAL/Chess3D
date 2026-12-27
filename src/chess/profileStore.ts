@@ -24,6 +24,19 @@ import {
   sanitizeEloLedger,
   type EloLedger,
 } from './scoring.ts';
+import {
+  computeDedicationSummary,
+  createDefaultMotivationProgress,
+  ensureProfileQuestsUpToDate,
+  recordQuestProgress,
+  sanitizeMotivationProgress,
+  type ActiveQuestState,
+  type GoalCelebrationEvent,
+  type MotivationProgress,
+  type QuestKind,
+  type QuestProgressEvent,
+  type QuestTier,
+} from './goals.ts';
 
 export const PROFILES_STORAGE_KEY = 'chess3d.profiles.v1';
 export const MAX_PROFILES = 12;
@@ -55,6 +68,7 @@ export interface PlayerProfile {
   openingProgress: Record<string, OpeningProgressEntry>;
   puzzleProgress: Record<string, PuzzleProgressEntry>;
   puzzleStats: PuzzleStats;
+  motivation: MotivationProgress;
 }
 
 export interface ProfileStoreState {
@@ -63,6 +77,8 @@ export interface ProfileStoreState {
   activeProfileId: string;
   profiles: PlayerProfile[];
 }
+
+export type LeaderboardSortMode = 'elo' | 'dedication';
 
 export interface LeaderboardRow {
   rank: number;
@@ -76,10 +92,24 @@ export interface LeaderboardRow {
   losses: number;
   winStreak: number;
   hasSavedMatch: boolean;
+  dedicationPoints: number;
+  badgesCount: number;
+  questsCompleted: number;
 }
 
 export { sanitizeEloLedger as sanitizeLedger } from './scoring.ts';
+export {
+  createDefaultMotivationProgress,
+  sanitizeMotivationProgress,
+};
 export type { PuzzleProgressEntry, PuzzleStats } from './puzzles.ts';
+export type {
+  ActiveQuestState,
+  MotivationProgress,
+  QuestKind,
+  QuestProgressEvent,
+  QuestTier,
+};
 
 export function createDefaultPuzzleStats(): PuzzleStats {
   return {
@@ -368,6 +398,7 @@ export function createDefaultProfileStore(): ProfileStoreState {
     openingProgress: {},
     puzzleProgress: {},
     puzzleStats: createDefaultPuzzleStats(),
+    motivation: createDefaultMotivationProgress(),
   };
   return {
     version: 1,
@@ -414,6 +445,7 @@ export function createProfileInStore(
     openingProgress: {},
     puzzleProgress: {},
     puzzleStats: createDefaultPuzzleStats(),
+    motivation: createDefaultMotivationProgress(),
   };
 
   return {
@@ -850,32 +882,137 @@ export function recordPuzzleRushRunInStore(
   };
 }
 
-export function getLeaderboard(state: ProfileStoreState): LeaderboardRow[] {
-  const sorted = [...state.profiles].sort((a, b) => {
-    if (b.ledger.currentElo !== a.ledger.currentElo) {
-      return b.ledger.currentElo - a.ledger.currentElo;
-    }
-    if (b.ledger.peakElo !== a.ledger.peakElo) {
-      return b.ledger.peakElo - a.ledger.peakElo;
-    }
-    if (b.ledger.wins !== a.ledger.wins) {
-      return b.ledger.wins - a.ledger.wins;
-    }
-    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+export function ensureActiveProfileQuests(
+  state: ProfileStoreState,
+  now?: Date,
+): { state: ProfileStoreState; changed: boolean } {
+  const active = getActiveProfile(state);
+  const currentMotivation = sanitizeMotivationProgress(active.motivation);
+  const ensured = ensureProfileQuestsUpToDate(
+    currentMotivation,
+    active.ledger.currentElo,
+    now,
+  );
+  if (!ensured.changed && active.motivation !== undefined) {
+    return { state, changed: false };
+  }
+  const nowIso = new Date().toISOString();
+  return {
+    state: {
+      ...state,
+      activeProfileId: active.id,
+      profiles: state.profiles.map((p) =>
+        p.id === active.id
+          ? {
+              ...p,
+              motivation: ensured.motivation,
+              updatedAt: nowIso,
+            }
+          : p,
+      ),
+    },
+    changed: true,
+  };
+}
+
+export function recordProfileMotivationEvent(
+  state: ProfileStoreState,
+  event: QuestProgressEvent,
+  now?: Date,
+): {
+  state: ProfileStoreState;
+  celebrations: GoalCelebrationEvent[];
+  dailyJustCompleted: boolean;
+  weeklyJustCompleted: boolean;
+} {
+  const active = getActiveProfile(state);
+  const result = recordQuestProgress(
+    sanitizeMotivationProgress(active.motivation),
+    active.ledger.currentElo,
+    event,
+    now,
+  );
+  const nowIso = new Date().toISOString();
+  const nextState: ProfileStoreState = {
+    ...state,
+    activeProfileId: active.id,
+    profiles: state.profiles.map((p) =>
+      p.id === active.id
+        ? {
+            ...p,
+            motivation: result.motivation,
+            updatedAt: nowIso,
+          }
+        : p,
+    ),
+  };
+  return {
+    state: nextState,
+    celebrations: result.celebrations,
+    dailyJustCompleted: result.dailyJustCompleted,
+    weeklyJustCompleted: result.weeklyJustCompleted,
+  };
+}
+
+export function getLeaderboard(
+  state: ProfileStoreState,
+  sortBy: LeaderboardSortMode = 'elo',
+): LeaderboardRow[] {
+  const enriched = state.profiles.map((profile) => {
+    const dedication = computeDedicationSummary(profile);
+    return {
+      profile,
+      dedicationPoints: dedication.totalPoints,
+      badgesCount: dedication.badgesUnlocked,
+      questsCompleted: dedication.questsCompleted,
+    };
   });
 
-  return sorted.map((profile, idx) => ({
+  enriched.sort((a, b) => {
+    if (sortBy === 'dedication') {
+      if (b.dedicationPoints !== a.dedicationPoints) {
+        return b.dedicationPoints - a.dedicationPoints;
+      }
+      if (b.badgesCount !== a.badgesCount) {
+        return b.badgesCount - a.badgesCount;
+      }
+      if (b.profile.ledger.currentElo !== a.profile.ledger.currentElo) {
+        return b.profile.ledger.currentElo - a.profile.ledger.currentElo;
+      }
+      return a.profile.name.localeCompare(b.profile.name, undefined, {
+        sensitivity: 'base',
+      });
+    }
+
+    if (b.profile.ledger.currentElo !== a.profile.ledger.currentElo) {
+      return b.profile.ledger.currentElo - a.profile.ledger.currentElo;
+    }
+    if (b.profile.ledger.peakElo !== a.profile.ledger.peakElo) {
+      return b.profile.ledger.peakElo - a.profile.ledger.peakElo;
+    }
+    if (b.profile.ledger.wins !== a.profile.ledger.wins) {
+      return b.profile.ledger.wins - a.profile.ledger.wins;
+    }
+    return a.profile.name.localeCompare(b.profile.name, undefined, {
+      sensitivity: 'base',
+    });
+  });
+
+  return enriched.map((entry, idx) => ({
     rank: idx + 1,
-    profileId: profile.id,
-    name: profile.name,
-    isActive: profile.id === state.activeProfileId,
-    currentElo: profile.ledger.currentElo,
-    peakElo: profile.ledger.peakElo,
-    wins: profile.ledger.wins,
-    draws: profile.ledger.draws,
-    losses: profile.ledger.losses,
-    winStreak: profile.ledger.winStreak,
-    hasSavedMatch: profile.activeMatch !== null,
+    profileId: entry.profile.id,
+    name: entry.profile.name,
+    isActive: entry.profile.id === state.activeProfileId,
+    currentElo: entry.profile.ledger.currentElo,
+    peakElo: entry.profile.ledger.peakElo,
+    wins: entry.profile.ledger.wins,
+    draws: entry.profile.ledger.draws,
+    losses: entry.profile.ledger.losses,
+    winStreak: entry.profile.ledger.winStreak,
+    hasSavedMatch: entry.profile.activeMatch !== null,
+    dedicationPoints: entry.dedicationPoints,
+    badgesCount: entry.badgesCount,
+    questsCompleted: entry.questsCompleted,
   }));
 }
 
@@ -970,6 +1107,7 @@ function sanitizeProfileStoreState(
     const openingProgress = sanitizeOpeningProgress(p.openingProgress);
     const puzzleProgress = sanitizePuzzleProgress(p.puzzleProgress);
     const puzzleStats = sanitizePuzzleStats(p.puzzleStats);
+    const motivation = sanitizeMotivationProgress(p.motivation);
 
     profiles.push({
       id,
@@ -981,6 +1119,7 @@ function sanitizeProfileStoreState(
       openingProgress,
       puzzleProgress,
       puzzleStats,
+      motivation,
     });
   }
 

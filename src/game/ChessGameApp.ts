@@ -11,7 +11,6 @@ import {
   AI_DIFFICULTY_INFO,
   applyMatchToLedger,
   calculateMatchElo,
-  createDefaultLedger,
   previewMaxWinGain,
   type EloLedger,
   type MatchEloBreakdown,
@@ -49,12 +48,14 @@ import {
   createDefaultPuzzleStats,
   createProfileInStore,
   deleteProfileInStore,
+  ensureActiveProfileQuests,
   exportProfileStoreJson,
   getActiveProfile,
   getLeaderboard,
   importProfileStoreJson,
   loadProfileStore,
   recordOpeningResultInStore,
+  recordProfileMotivationEvent,
   recordPuzzleMissInStore,
   recordPuzzleRushRunInStore,
   recordPuzzleSolveInStore,
@@ -65,6 +66,7 @@ import {
   updateActiveProfileLedger,
   wipeProfileInStore,
   type LeaderboardRow,
+  type LeaderboardSortMode,
   type ProfileStoreState,
   type SavedMatchSnapshot,
 } from '../chess/profileStore';
@@ -106,19 +108,21 @@ import {
 import {
   captureGoalBaseline,
   clearProfileDailyQuest,
+  describeActiveQuest,
   diffGoalCelebrations,
+  ensureProfileQuestsUpToDate,
   evaluateGoals,
   getProfileDailyQuest,
   loadDailyQuestStore,
-  recordDailyQuestActivity,
   saveDailyQuestStore,
-  type DailyQuestActivity,
+  type ActiveQuestViewModel,
   type DailyQuestStore,
   type GoalBaseline,
   type GoalCelebrationEvent,
   type GoalCtaAction,
   type GoalsSummary,
   type ProfileDailyQuest,
+  type QuestProgressEvent,
 } from '../chess/goals';
 import type { AssetManifest } from '../inspector/types';
 import type { Board2DSnapshot } from './Board2D';
@@ -141,6 +145,14 @@ const LOBBY_ORBIT_SPEED = 0.09;
 const LOBBY_ORBIT_TARGET = new THREE.Vector3(0, 0.55, 0);
 const SHAKE_DURATION_SECONDS = 0.24;
 const SHAKE_AMPLITUDE = 0.085;
+
+const CELEBRATION_KIND_ORDER: Record<GoalCelebrationEvent['kind'], number> = {
+  daily_quest: 0,
+  weekly_quest: 1,
+  milestone: 2,
+  dedication_tier: 3,
+  rank_up: 4,
+};
 
 interface CameraPose {
   position: THREE.Vector3;
@@ -280,6 +292,9 @@ export interface CloudUIState {
   globalLeaderboard: GlobalLeaderboardEntry[];
   globalLeaderboardLoading: boolean;
   globalLeaderboardError: string | null;
+  globalDedicationLeaderboard: GlobalLeaderboardEntry[];
+  globalDedicationLeaderboardLoading: boolean;
+  globalDedicationLeaderboardError: string | null;
 }
 
 export interface GameUIState {
@@ -326,6 +341,7 @@ export interface GameUIState {
     hasSavedMatch: boolean;
   }>;
   leaderboard: LeaderboardRow[];
+  dedicationLeaderboard: LeaderboardRow[];
   hasSavedMatch: boolean;
   savedMatchFullMoves: number;
   inOpeningTrainer: boolean;
@@ -345,6 +361,8 @@ export interface GameUIState {
   board2d: Board2DSnapshot;
   goals: GoalsSummary;
   dailyQuest: ProfileDailyQuest;
+  activeDailyQuest: ActiveQuestViewModel;
+  activeWeeklyQuest: ActiveQuestViewModel;
   activeCelebration: GoalCelebrationEvent | null;
 }
 
@@ -554,13 +572,17 @@ export class ChessGameApp {
   private globalLeaderboard: GlobalLeaderboardEntry[] = [];
   private globalLeaderboardLoading = false;
   private globalLeaderboardError: string | null = null;
+  private globalDedicationLeaderboard: GlobalLeaderboardEntry[] = [];
+  private globalDedicationLeaderboardLoading = false;
+  private globalDedicationLeaderboardError: string | null = null;
   private authUnsubscribe: (() => void) | null = null;
   private cloudSyncTimer: number | null = null;
   private cloudAuthSeq = 0;
   private cloudSyncSeq = 0;
   private cloudHydratedUid: string | null = null;
   private cloudLinkedProfileId: string | null = null;
-  private leaderboardReqSeq = 0;
+  private leaderboardEloReqSeq = 0;
+  private leaderboardDedicationReqSeq = 0;
 
   constructor(
     container: HTMLElement,
@@ -573,6 +595,8 @@ export class ChessGameApp {
 
     this.viewMode = loadViewMode();
     this.isLoading = this.viewMode === '3d';
+    this.ensureActiveQuestsLocally();
+    this.eloLedger = getActiveProfile(this.profileStore).ledger;
     this.dailyQuestStore = loadDailyQuestStore();
     this.goalBaseline = captureGoalBaseline(
       evaluateGoals(getActiveProfile(this.profileStore)),
@@ -919,37 +943,40 @@ export class ChessGameApp {
     }
   }
 
+  private ensureActiveQuestsLocally(): void {
+    const ensured = ensureActiveProfileQuests(this.profileStore);
+    if (ensured.changed) {
+      this.profileStore = ensured.state;
+      saveProfileStore(this.profileStore);
+    }
+  }
+
   private resetGoalBaseline(): void {
     const profile = getActiveProfile(this.profileStore);
     this.goalBaseline = captureGoalBaseline(evaluateGoals(profile));
     this.celebrationQueue = [];
   }
 
-  private evaluateAndCelebrateProgress(
-    dailyActivity?: DailyQuestActivity,
-  ): void {
-    const profile = getActiveProfile(this.profileStore);
+  private evaluateAndCelebrateProgress(event?: QuestProgressEvent): void {
     const events: GoalCelebrationEvent[] = [];
 
+    if (event) {
+      const questRes = recordProfileMotivationEvent(this.profileStore, event);
+      this.profileStore = questRes.state;
+      events.push(...questRes.celebrations);
+    }
+
+    const profile = getActiveProfile(this.profileStore);
     const afterSummary = evaluateGoals(profile);
     const goalEvents = diffGoalCelebrations(this.goalBaseline, afterSummary);
     this.goalBaseline = captureGoalBaseline(afterSummary);
     events.push(...goalEvents);
 
-    if (dailyActivity) {
-      const res = recordDailyQuestActivity(
-        this.dailyQuestStore,
-        profile.id,
-        dailyActivity,
-      );
-      this.dailyQuestStore = res.store;
-      saveDailyQuestStore(this.dailyQuestStore);
-      if (res.justCompleted && res.celebration) {
-        events.push(res.celebration);
-      }
-    }
-
     if (events.length > 0) {
+      events.sort(
+        (a, b) =>
+          CELEBRATION_KIND_ORDER[a.kind] - CELEBRATION_KIND_ORDER[b.kind],
+      );
       for (const evt of events) {
         if (this.celebrationQueue.length < 12) {
           this.celebrationQueue.push(evt);
@@ -1116,6 +1143,18 @@ export class ChessGameApp {
       ...(activeProfile.puzzleStats ?? createDefaultPuzzleStats()),
     };
     const puzzleMastery = summarizePuzzleMastery(puzzleProgress);
+    const ensuredMotivation = ensureProfileQuestsUpToDate(
+      activeProfile.motivation,
+      activeProfile.ledger.currentElo,
+    ).motivation;
+    const activeDailyQuest = describeActiveQuest(
+      ensuredMotivation.activeDaily!,
+      'daily',
+    );
+    const activeWeeklyQuest = describeActiveQuest(
+      ensuredMotivation.activeWeekly!,
+      'weekly',
+    );
 
     return {
       status,
@@ -1183,7 +1222,8 @@ export class ChessGameApp {
             ? hasSavedMatch
             : profile.activeMatch !== null,
       })),
-      leaderboard: getLeaderboard(this.profileStore),
+      leaderboard: getLeaderboard(this.profileStore, 'elo'),
+      dedicationLeaderboard: getLeaderboard(this.profileStore, 'dedication'),
       hasSavedMatch,
       savedMatchFullMoves,
       inOpeningTrainer: this.inOpeningTrainer,
@@ -1220,6 +1260,12 @@ export class ChessGameApp {
         globalLeaderboard: this.globalLeaderboard.map((row) => ({ ...row })),
         globalLeaderboardLoading: this.globalLeaderboardLoading,
         globalLeaderboardError: this.globalLeaderboardError,
+        globalDedicationLeaderboard: this.globalDedicationLeaderboard.map(
+          (row) => ({ ...row }),
+        ),
+        globalDedicationLeaderboardLoading:
+          this.globalDedicationLeaderboardLoading,
+        globalDedicationLeaderboardError: this.globalDedicationLeaderboardError,
       },
       viewMode: this.viewMode,
       isLoading3D: this.isLoading3D,
@@ -1227,6 +1273,8 @@ export class ChessGameApp {
       board2d: this.buildBoard2DSnapshot(status, livePieces, lastMove),
       goals: evaluateGoals(activeProfile),
       dailyQuest: getProfileDailyQuest(this.dailyQuestStore, activeProfile.id),
+      activeDailyQuest,
+      activeWeeklyQuest,
       activeCelebration:
         this.celebrationQueue.length > 0 ? { ...this.celebrationQueue[0] } : null,
     };
@@ -1311,6 +1359,7 @@ export class ChessGameApp {
     } else {
       this.persistActiveMatchSnapshot();
     }
+    this.ensureActiveQuestsLocally();
     this.emitState();
   }
 
@@ -2175,6 +2224,7 @@ export class ChessGameApp {
 
       if (clearLocalProfile) {
         this.profileStore = wipeProfileInStore(this.profileStore, linkedId);
+        this.profileStore = ensureActiveProfileQuests(this.profileStore).state;
         saveProfileStore(this.profileStore);
         this.dailyQuestStore = clearProfileDailyQuest(
           this.dailyQuestStore,
@@ -2208,22 +2258,70 @@ export class ChessGameApp {
     }
   }
 
-  public async refreshGlobalLeaderboard(): Promise<void> {
+  public async refreshGlobalLeaderboard(
+    sortBy?: LeaderboardSortMode,
+  ): Promise<void> {
     if (this.disposed) return;
-    const reqSeq = ++this.leaderboardReqSeq;
+
+    if (sortBy === 'elo') {
+      await this.fetchGlobalLeaderboardTrack('elo');
+      return;
+    }
+    if (sortBy === 'dedication') {
+      await this.fetchGlobalLeaderboardTrack('dedication');
+      return;
+    }
+
+    await Promise.all([
+      this.fetchGlobalLeaderboardTrack('elo'),
+      this.fetchGlobalLeaderboardTrack('dedication'),
+    ]);
+  }
+
+  private async fetchGlobalLeaderboardTrack(
+    sortBy: LeaderboardSortMode,
+  ): Promise<void> {
+    if (this.disposed) return;
+
+    if (sortBy === 'dedication') {
+      const reqSeq = ++this.leaderboardDedicationReqSeq;
+      this.globalDedicationLeaderboardLoading = true;
+      this.globalDedicationLeaderboardError = null;
+      this.emitState();
+
+      try {
+        const rows = await fetchGlobalLeaderboard(50, 'dedication');
+        if (this.disposed || reqSeq !== this.leaderboardDedicationReqSeq) return;
+        this.globalDedicationLeaderboard = rows;
+        this.globalDedicationLeaderboardLoading = false;
+        this.globalDedicationLeaderboardError = null;
+        this.emitState();
+      } catch (err) {
+        if (this.disposed || reqSeq !== this.leaderboardDedicationReqSeq) return;
+        this.globalDedicationLeaderboardLoading = false;
+        this.globalDedicationLeaderboardError =
+          err instanceof Error
+            ? err.message
+            : 'Unable to load Global Dedication Top 50 right now.';
+        this.emitState();
+      }
+      return;
+    }
+
+    const reqSeq = ++this.leaderboardEloReqSeq;
     this.globalLeaderboardLoading = true;
     this.globalLeaderboardError = null;
     this.emitState();
 
     try {
-      const rows = await fetchGlobalLeaderboard(50);
-      if (this.disposed || reqSeq !== this.leaderboardReqSeq) return;
+      const rows = await fetchGlobalLeaderboard(50, 'elo');
+      if (this.disposed || reqSeq !== this.leaderboardEloReqSeq) return;
       this.globalLeaderboard = rows;
       this.globalLeaderboardLoading = false;
       this.globalLeaderboardError = null;
       this.emitState();
     } catch (err) {
-      if (this.disposed || reqSeq !== this.leaderboardReqSeq) return;
+      if (this.disposed || reqSeq !== this.leaderboardEloReqSeq) return;
       this.globalLeaderboardLoading = false;
       this.globalLeaderboardError =
         err instanceof Error
@@ -2396,7 +2494,8 @@ export class ChessGameApp {
           p.id === activeBefore.id ? mergedProfile : p,
         ),
       };
-      this.eloLedger = mergedProfile.ledger;
+      this.profileStore = ensureActiveProfileQuests(this.profileStore).state;
+      this.eloLedger = getActiveProfile(this.profileStore).ledger;
       saveProfileStore(this.profileStore);
       this.resetGoalBaseline();
 
@@ -2446,6 +2545,7 @@ export class ChessGameApp {
     this.persistActiveMatchSnapshot();
     this.cancelCloudSyncTimer();
     this.profileStore = selectProfileInStore(this.profileStore, profileId);
+    this.profileStore = ensureActiveProfileQuests(this.profileStore).state;
     saveProfileStore(this.profileStore);
     if (this.cloudUser && this.cloudLinkedProfileId) {
       this.cloudStatusMessage =
@@ -2470,6 +2570,7 @@ export class ChessGameApp {
     }
     this.cancelCloudSyncTimer();
     this.profileStore = selectProfileInStore(created.state, created.profile.id);
+    this.profileStore = ensureActiveProfileQuests(this.profileStore).state;
     saveProfileStore(this.profileStore);
     if (this.cloudUser && this.cloudLinkedProfileId) {
       this.cloudStatusMessage =
@@ -2522,6 +2623,7 @@ export class ChessGameApp {
     }
     this.cancelCloudSyncTimer();
     this.profileStore = deleted.state;
+    this.profileStore = ensureActiveProfileQuests(this.profileStore).state;
     saveProfileStore(this.profileStore);
     this.dailyQuestStore = clearProfileDailyQuest(
       this.dailyQuestStore,
@@ -2546,19 +2648,6 @@ export class ChessGameApp {
     return { ok: true };
   }
 
-  public resetEloStats(): void {
-    if (this.disposed) return;
-    this.profileStore = updateActiveProfileLedger(
-      this.profileStore,
-      createDefaultLedger(),
-    );
-    this.persistProfileStore(true);
-    this.eloLedger = getActiveProfile(this.profileStore).ledger;
-    this.lastMatchElo = null;
-    this.resetGoalBaseline();
-    this.emitState();
-  }
-
   public exportProfilesBackup(): string {
     if (!this.disposed) {
       this.persistActiveMatchSnapshot();
@@ -2577,6 +2666,7 @@ export class ChessGameApp {
       return { ok: false, error: imported.error };
     }
     this.profileStore = imported.state;
+    this.profileStore = ensureActiveProfileQuests(this.profileStore).state;
     this.persistProfileStore(true);
     this.resetTrainerModesForProfileSwitch();
     this.restoreActiveProfileMatch();
@@ -2751,11 +2841,24 @@ export class ChessGameApp {
     const nextLedger = applyMatchToLedger(this.eloLedger, breakdown);
     this.profileStore = updateActiveProfileLedger(this.profileStore, nextLedger);
     this.profileStore = saveActiveMatchInStore(this.profileStore, null);
-    this.persistProfileStore(true);
     this.eloLedger = getActiveProfile(this.profileStore).ledger;
     this.lastMatchElo = breakdown;
     this.matchScoreRecorded = true;
-    this.evaluateAndCelebrateProgress('arena_match');
+    // Guard side-switched matches: still count toward "Play N Arena matches" quests,
+    // but pass 'draw' instead of 'win' so mid-game side switches cannot award clean/black/AI-tier win badges.
+    const ratedDifficulty =
+      status.moveCount > 0 ? this.matchMinDifficulty : this.difficulty;
+    const motivationOutcome: 'win' | 'draw' | 'loss' =
+      this.matchSideSwitched && outcome === 'win' ? 'draw' : outcome;
+    this.evaluateAndCelebrateProgress({
+      type: 'arena_match',
+      outcome: motivationOutcome,
+      playerColor: this.playerColor,
+      difficulty: ratedDifficulty,
+      aiHintsUsed: this.aiHintsUsed,
+      undosUsed: this.undosUsed,
+    });
+    this.persistProfileStore(true);
   }
 
   public newGame(): void {
@@ -3310,9 +3413,10 @@ export class ChessGameApp {
     this.clearActiveBoardHint();
     this.soundEngine.playPromotion();
 
+    let evalResult: DrillEvaluation | null = null;
     if (this.trainerMode === 'drill') {
       const thinkTimeSec = Math.round(this.trainerThinkSec * 10) / 10;
-      const evalResult = evaluateDrillStars({
+      evalResult = evaluateDrillStars({
         thinkTimeSec,
         parSeconds: opening.parSeconds,
         hintsUsed: this.trainerHintsUsed,
@@ -3324,10 +3428,14 @@ export class ChessGameApp {
         opening.id,
         evalResult,
       );
-      this.persistProfileStore(true);
     }
 
-    this.evaluateAndCelebrateProgress('opening_complete');
+    this.evaluateAndCelebrateProgress({
+      type: 'opening_complete',
+      mode: this.trainerMode,
+      stars: evalResult?.stars ?? 0,
+    });
+    this.persistProfileStore(true);
   }
 
   private getActivePuzzle(): PuzzleDefinition {
@@ -3416,8 +3524,11 @@ export class ChessGameApp {
       this.profileStore,
       this.rushScore,
     );
+    this.evaluateAndCelebrateProgress({
+      type: 'puzzle_rush',
+      rushScore: this.rushScore,
+    });
     this.persistProfileStore(true);
-    this.evaluateAndCelebrateProgress();
     const isPerfect = this.rushScore >= this.rushQueue.length;
     this.puzzleStatus = 'rush_over';
     this.puzzlePending = false;
@@ -3664,8 +3775,11 @@ export class ChessGameApp {
           this.profileStore,
           this.rushScore,
         );
+        this.evaluateAndCelebrateProgress({
+          type: 'puzzle_rush',
+          rushScore: this.rushScore,
+        });
         this.persistProfileStore(true);
-        this.evaluateAndCelebrateProgress();
         this.puzzleStatus = 'rush_over';
         this.puzzlePending = false;
         this.soundEngine.playGameOver('loss');
@@ -3905,7 +4019,6 @@ export class ChessGameApp {
       );
       this.profileStore = result.store;
       this.eloLedger = getActiveProfile(this.profileStore).ledger;
-      this.persistProfileStore(true);
       this.puzzleRatingUpdatedForCurrent = true;
       this.puzzleLastRatingDelta = shouldUpdateRating
         ? result.ratingDelta
@@ -3917,7 +4030,12 @@ export class ChessGameApp {
       this.puzzleFeedbackKind = 'success';
       this.puzzleFeedbackText = puzzle.explanation;
       this.soundEngine.playPromotion();
-      this.evaluateAndCelebrateProgress('puzzle_solve');
+      this.evaluateAndCelebrateProgress({
+        type: 'puzzle_solve',
+        stars: evaluation.stars,
+        hintsUsed: evaluation.hintsUsed,
+      });
+      this.persistProfileStore(true);
       this.emitState();
       return;
     }
@@ -3938,7 +4056,6 @@ export class ChessGameApp {
     );
     this.profileStore = result.store;
     this.eloLedger = getActiveProfile(this.profileStore).ledger;
-    this.persistProfileStore(true);
     this.puzzleRatingUpdatedForCurrent = true;
     this.puzzleLastRatingDelta = result.ratingDelta;
     this.puzzleLastMainEloDelta =
@@ -3946,12 +4063,18 @@ export class ChessGameApp {
     this.rushRatingDeltaTotal += result.ratingDelta;
     this.rushMainEloDeltaTotal += result.mainEloDelta;
     this.soundEngine.playPromotion();
-    this.evaluateAndCelebrateProgress('puzzle_solve');
+    this.evaluateAndCelebrateProgress({
+      type: 'puzzle_solve',
+      stars: evaluation.stars,
+      hintsUsed: evaluation.hintsUsed,
+    });
 
     if (this.rushIndex + 1 >= this.rushQueue.length) {
       this.finishPuzzleRushQueue();
       return;
     }
+
+    this.persistProfileStore(true);
 
     this.puzzleStatus = 'solved';
     this.puzzlePending = true;

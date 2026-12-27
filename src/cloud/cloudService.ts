@@ -23,7 +23,7 @@ import {
   setDoc,
   type Firestore,
 } from 'firebase/firestore';
-import type { PlayerProfile } from '../chess/profileStore';
+import type { LeaderboardSortMode, PlayerProfile } from '../chess/profileStore';
 import {
   buildCloudUserProfileDoc,
   buildLeaderboardDoc,
@@ -156,6 +156,20 @@ function parseLeaderboardEntry(
     typeof raw.puzzleStars === 'number' && Number.isFinite(raw.puzzleStars)
       ? Math.max(0, Math.round(raw.puzzleStars))
       : 0;
+  const dedicationPoints =
+    typeof raw.dedicationPoints === 'number' &&
+    Number.isFinite(raw.dedicationPoints)
+      ? Math.min(20000000, Math.max(0, Math.round(raw.dedicationPoints)))
+      : 0;
+  const badgesCount =
+    typeof raw.badgesCount === 'number' && Number.isFinite(raw.badgesCount)
+      ? Math.min(200, Math.max(0, Math.round(raw.badgesCount)))
+      : 0;
+  const questsCompleted =
+    typeof raw.questsCompleted === 'number' &&
+    Number.isFinite(raw.questsCompleted)
+      ? Math.min(200000, Math.max(0, Math.round(raw.questsCompleted)))
+      : 0;
 
   let updatedAt = '';
   if (typeof raw.updatedAt === 'string') {
@@ -186,6 +200,9 @@ function parseLeaderboardEntry(
     bestRushScore,
     openingStars,
     puzzleStars,
+    dedicationPoints,
+    badgesCount,
+    questsCompleted,
     updatedAt,
   };
 }
@@ -329,21 +346,84 @@ export async function saveCloudProfileAndLeaderboard(
   ]);
 }
 
+const LEADERBOARD_ERROR_COPY = {
+  dedicationIndexInitializing:
+    'Global Dedication leaderboard is initializing. Please try again shortly.',
+  eloIndexInitializing:
+    'Global Top 50 leaderboard is initializing. Please try again shortly.',
+  unavailable:
+    'Unable to reach Global Top 50 right now. Please try again.',
+  generic:
+    'Unable to load Global Top 50 right now. Please try again.',
+} as const;
+
+function mapFirestoreLeaderboardError(
+  err: unknown,
+  sortBy: LeaderboardSortMode,
+): string {
+  const code =
+    err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+      ? err.code.toLowerCase()
+      : '';
+  const message =
+    err instanceof Error && typeof err.message === 'string'
+      ? err.message
+      : err &&
+          typeof err === 'object' &&
+          'message' in err &&
+          typeof err.message === 'string'
+        ? err.message
+        : '';
+  const lowerMessage = message.toLowerCase();
+
+  if (
+    code === 'failed-precondition' ||
+    code === 'firestore/failed-precondition' ||
+    lowerMessage.includes('requires an index') ||
+    lowerMessage.includes('console.firebase.google.com')
+  ) {
+    return sortBy === 'dedication'
+      ? LEADERBOARD_ERROR_COPY.dedicationIndexInitializing
+      : LEADERBOARD_ERROR_COPY.eloIndexInitializing;
+  }
+
+  if (code === 'unavailable' || code === 'firestore/unavailable') {
+    return LEADERBOARD_ERROR_COPY.unavailable;
+  }
+
+  return LEADERBOARD_ERROR_COPY.generic;
+}
+
 export async function fetchGlobalLeaderboard(
   maxRows = 50,
+  sortBy: LeaderboardSortMode = 'elo',
 ): Promise<GlobalLeaderboardEntry[]> {
   const handles = getFirebaseHandles();
   if (!handles) return [];
 
   const safeLimit = Math.min(100, Math.max(1, Math.floor(maxRows)));
-  const q = query(
-    collection(handles.db, 'leaderboard'),
-    orderBy('currentElo', 'desc'),
-    orderBy('peakElo', 'desc'),
-    limit(safeLimit),
-  );
+  const q =
+    sortBy === 'dedication'
+      ? query(
+          collection(handles.db, 'leaderboard'),
+          orderBy('dedicationPoints', 'desc'),
+          orderBy('currentElo', 'desc'),
+          limit(safeLimit),
+        )
+      : query(
+          collection(handles.db, 'leaderboard'),
+          orderBy('currentElo', 'desc'),
+          orderBy('peakElo', 'desc'),
+          limit(safeLimit),
+        );
 
-  const snapshot = await getDocs(q);
+  let snapshot;
+  try {
+    snapshot = await getDocs(q);
+  } catch (err) {
+    throw new Error(mapFirestoreLeaderboardError(err, sortBy));
+  }
+
   const rows: GlobalLeaderboardEntry[] = [];
   snapshot.forEach((docSnap) => {
     const entry = parseLeaderboardEntry(

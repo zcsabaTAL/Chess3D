@@ -12,7 +12,7 @@ rules_version = '2';
 // Document ID: {uid} (Firebase Auth UID)
 // Access: Private to the authenticated owner (request.auth.uid == uid).
 //         Never publicly readable and never readable by other users.
-// Fields (strict hasOnly + hasAll):
+// Fields (strict hasOnly; required core fields in hasAll, motivation optional for legacy docs):
 //   - version: int (required, immutable, must equal 1)
 //   - displayName: string (required, 1..40 chars)
 //   - photoURL: null | string (required key, nullable; if string, <= 512 chars and starts with https://)
@@ -50,6 +50,17 @@ rules_version = '2';
 //       - bestStreak: int (0..100000, >= currentStreak)
 //       - bestRushScore: int (0..500)
 //       - rushRuns: int (0..100000)
+//   - motivation: map (optional for legacy backward compatibility; when present, strict hasOnly + hasAll)
+//       - dailyQuestsCompleted: int (0..100000)
+//       - weeklyQuestsCompleted: int (0..20000)
+//       - questPoints: int (0..10000000)
+//       - completedDailyKeys: list (<= 14 entries, each YYYY-MM-DD)
+//       - completedWeeklyKeys: list (<= 8 entries, each YYYY-W01..YYYY-W53)
+//       - activeDaily: null | map (strict hasOnly + hasAll: key YYYY-MM-DD, templateId 1..40, tier, target 1..1000, progress 0..1000, completed bool, rewardPoints 1..1000)
+//       - activeWeekly: null | map (strict hasOnly + hasAll: key YYYY-W01..53, templateId 1..40, tier, target 1..1000, progress 0..1000, completed bool, rewardPoints 1..1000)
+//       - cleanWins: int (0..100000)
+//       - blackWins: int (0..100000)
+//       - beatenDifficulties: list (<= 7 entries, AIDifficulty enum values only)
 //   - updatedAt: timestamp | ISO 8601 string (required, if string 1..40 chars)
 //
 // ---------------------------------------------------------------
@@ -58,7 +69,7 @@ rules_version = '2';
 // Access: Public read (get, and list with limit 1..100) for the Global Top 50 Leaderboard.
 //         ZERO PII. Email and private profile fields are strictly forbidden.
 //         Create, update, and delete restricted to the authenticated owner.
-// Fields (strict hasOnly + hasAll):
+// Fields (strict hasOnly; required core fields in hasAll, dedication fields optional for legacy docs):
 //   - uid: string (required, immutable, must equal document ID {uid} and request.auth.uid)
 //   - displayName: string (required, 1..40 chars)
 //   - photoURL: null | string (required key, nullable; if string, <= 512 chars and starts with https://)
@@ -72,6 +83,9 @@ rules_version = '2';
 //   - bestRushScore: int (required, 0..500)
 //   - openingStars: int (required, 0..300)
 //   - puzzleStars: int (required, 0..600)
+//   - dedicationPoints: int (optional, 0..20000000)
+//   - badgesCount: int (optional, 0..200)
+//   - questsCompleted: int (optional, 0..200000)
 //   - updatedAt: timestamp | ISO 8601 string (required, if string 1..40 chars)
 //
 // ===============================================================
@@ -145,6 +159,54 @@ service cloud.firestore {
         'master',
         'grandmaster'
       ];
+    }
+
+    // Validate daily quest key format (YYYY-MM-DD).
+    function isValidDailyKey(val) {
+      return val is string &&
+             val.size() == 10 &&
+             val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    // Validate ISO weekly quest key format (YYYY-W01..YYYY-W53).
+    function isValidWeeklyKey(val) {
+      return val is string &&
+             val.size() == 8 &&
+             val.matches('^\\d{4}-W(0[1-9]|[1-4]\\d|5[0-3])$');
+    }
+
+    // Validate bounded list of daily quest keys (<= 14 valid YYYY-MM-DD strings).
+    function isValidDailyKeyList(keys) {
+      return keys is list &&
+             keys.size() <= 14 &&
+             (keys.size() <= 0 || isValidDailyKey(keys[0])) &&
+             (keys.size() <= 1 || isValidDailyKey(keys[1])) &&
+             (keys.size() <= 2 || isValidDailyKey(keys[2])) &&
+             (keys.size() <= 3 || isValidDailyKey(keys[3])) &&
+             (keys.size() <= 4 || isValidDailyKey(keys[4])) &&
+             (keys.size() <= 5 || isValidDailyKey(keys[5])) &&
+             (keys.size() <= 6 || isValidDailyKey(keys[6])) &&
+             (keys.size() <= 7 || isValidDailyKey(keys[7])) &&
+             (keys.size() <= 8 || isValidDailyKey(keys[8])) &&
+             (keys.size() <= 9 || isValidDailyKey(keys[9])) &&
+             (keys.size() <= 10 || isValidDailyKey(keys[10])) &&
+             (keys.size() <= 11 || isValidDailyKey(keys[11])) &&
+             (keys.size() <= 12 || isValidDailyKey(keys[12])) &&
+             (keys.size() <= 13 || isValidDailyKey(keys[13]));
+    }
+
+    // Validate bounded list of weekly quest keys (<= 8 valid YYYY-WNN strings).
+    function isValidWeeklyKeyList(keys) {
+      return keys is list &&
+             keys.size() <= 8 &&
+             (keys.size() <= 0 || isValidWeeklyKey(keys[0])) &&
+             (keys.size() <= 1 || isValidWeeklyKey(keys[1])) &&
+             (keys.size() <= 2 || isValidWeeklyKey(keys[2])) &&
+             (keys.size() <= 3 || isValidWeeklyKey(keys[3])) &&
+             (keys.size() <= 4 || isValidWeeklyKey(keys[4])) &&
+             (keys.size() <= 5 || isValidWeeklyKey(keys[5])) &&
+             (keys.size() <= 6 || isValidWeeklyKey(keys[6])) &&
+             (keys.size() <= 7 || isValidWeeklyKey(keys[7]));
     }
 
     // ===============================================================
@@ -259,6 +321,84 @@ service cloud.firestore {
              isIntInRange(stats.rushRuns, 0, 100000);
     }
 
+    function isValidActiveQuest(q, isWeekly) {
+      return q == null ||
+             (q is map &&
+              q.keys().hasOnly([
+                'key',
+                'templateId',
+                'tier',
+                'target',
+                'progress',
+                'completed',
+                'rewardPoints'
+              ]) &&
+              q.keys().hasAll([
+                'key',
+                'templateId',
+                'tier',
+                'target',
+                'progress',
+                'completed',
+                'rewardPoints'
+              ]) &&
+              (isWeekly ? isValidWeeklyKey(q.key) : isValidDailyKey(q.key)) &&
+              isBoundedString(q.templateId, 1, 40) &&
+              q.tier in ['starter', 'challenger', 'master'] &&
+              isIntInRange(q.target, 1, 1000) &&
+              isIntInRange(q.progress, 0, 1000) &&
+              q.completed is bool &&
+              isIntInRange(q.rewardPoints, 1, 1000));
+    }
+
+    function isValidMotivation(m) {
+      return m is map &&
+             m.keys().hasOnly([
+               'dailyQuestsCompleted',
+               'weeklyQuestsCompleted',
+               'questPoints',
+               'completedDailyKeys',
+               'completedWeeklyKeys',
+               'activeDaily',
+               'activeWeekly',
+               'cleanWins',
+               'blackWins',
+               'beatenDifficulties'
+             ]) &&
+             m.keys().hasAll([
+               'dailyQuestsCompleted',
+               'weeklyQuestsCompleted',
+               'questPoints',
+               'completedDailyKeys',
+               'completedWeeklyKeys',
+               'activeDaily',
+               'activeWeekly',
+               'cleanWins',
+               'blackWins',
+               'beatenDifficulties'
+             ]) &&
+             isIntInRange(m.dailyQuestsCompleted, 0, 100000) &&
+             isIntInRange(m.weeklyQuestsCompleted, 0, 20000) &&
+             isIntInRange(m.questPoints, 0, 10000000) &&
+             isValidDailyKeyList(m.completedDailyKeys) &&
+             isValidWeeklyKeyList(m.completedWeeklyKeys) &&
+             isValidActiveQuest(m.activeDaily, false) &&
+             isValidActiveQuest(m.activeWeekly, true) &&
+             isIntInRange(m.cleanWins, 0, 100000) &&
+             isIntInRange(m.blackWins, 0, 100000) &&
+             m.beatenDifficulties is list &&
+             m.beatenDifficulties.size() <= 7 &&
+             m.beatenDifficulties.hasOnly([
+               'beginner',
+               'novice',
+               'apprentice',
+               'casual',
+               'tactical',
+               'master',
+               'grandmaster'
+             ]);
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasOnly([
                'version',
@@ -269,6 +409,7 @@ service cloud.firestore {
                'openingProgress',
                'puzzleProgress',
                'puzzleStats',
+               'motivation',
                'updatedAt'
              ]) &&
              data.keys().hasAll([
@@ -290,6 +431,7 @@ service cloud.firestore {
              data.openingProgress is map && data.openingProgress.size() <= 100 &&
              data.puzzleProgress is map && data.puzzleProgress.size() <= 250 &&
              isValidPuzzleStats(data.puzzleStats) &&
+             (!('motivation' in data) || isValidMotivation(data.motivation)) &&
              isValidUpdatedAt(data.updatedAt);
     }
 
@@ -309,6 +451,9 @@ service cloud.firestore {
                'bestRushScore',
                'openingStars',
                'puzzleStars',
+               'dedicationPoints',
+               'badgesCount',
+               'questsCompleted',
                'updatedAt'
              ]) &&
              data.keys().hasAll([
@@ -341,6 +486,9 @@ service cloud.firestore {
              isIntInRange(data.bestRushScore, 0, 500) &&
              isIntInRange(data.openingStars, 0, 300) &&
              isIntInRange(data.puzzleStars, 0, 600) &&
+             (!('dedicationPoints' in data) || isIntInRange(data.dedicationPoints, 0, 20000000)) &&
+             (!('badgesCount' in data) || isIntInRange(data.badgesCount, 0, 200)) &&
+             (!('questsCompleted' in data) || isIntInRange(data.questsCompleted, 0, 200000)) &&
              isValidUpdatedAt(data.updatedAt);
     }
 

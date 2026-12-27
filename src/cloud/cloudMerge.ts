@@ -1,4 +1,14 @@
 import {
+  DAILY_QUEST_REWARD_POINTS,
+  MAX_COMPLETED_DAILY_KEYS,
+  MAX_COMPLETED_WEEKLY_KEYS,
+  WEEKLY_QUEST_REWARD_POINTS,
+  computeDedicationSummary,
+  sanitizeMotivationProgress,
+  type ActiveQuestState,
+  type MotivationProgress,
+} from '../chess/goals.ts';
+import {
   OPENINGS_BY_ID,
   summarizeOpeningMastery,
   type OpeningProgressEntry,
@@ -58,6 +68,7 @@ export interface CloudUserProfileDoc {
   openingProgress: Record<string, OpeningProgressEntry>;
   puzzleProgress: Record<string, PuzzleProgressEntry>;
   puzzleStats: PuzzleStats;
+  motivation?: MotivationProgress;
   updatedAt: string;
 }
 
@@ -75,6 +86,9 @@ export interface GlobalLeaderboardEntry {
   bestRushScore: number;
   openingStars: number;
   puzzleStars: number;
+  dedicationPoints: number;
+  badgesCount: number;
+  questsCompleted: number;
   updatedAt: string;
 }
 
@@ -453,6 +467,200 @@ function mergeBestTime(a: number | null, b: number | null): number | null {
   return a !== null ? a : b;
 }
 
+function mergeActiveQuestState(
+  localQuest: ActiveQuestState | null,
+  cloudQuest: ActiveQuestState | null,
+  mergedCompletedKeys: readonly string[],
+): ActiveQuestState | null {
+  if (!localQuest && !cloudQuest) {
+    return null;
+  }
+
+  let chosen: ActiveQuestState;
+  if (localQuest && !cloudQuest) {
+    chosen = { ...localQuest };
+  } else if (!localQuest && cloudQuest) {
+    chosen = { ...cloudQuest };
+  } else {
+    const a = localQuest as ActiveQuestState;
+    const b = cloudQuest as ActiveQuestState;
+    if (a.key > b.key) {
+      chosen = { ...a };
+    } else if (b.key > a.key) {
+      chosen = { ...b };
+    } else {
+      const base =
+        a.completed || (!b.completed && a.progress >= b.progress) ? a : b;
+      const mergedProgress = clampInt(
+        Math.max(a.progress, b.progress),
+        0,
+        1000,
+        0,
+      );
+      const mergedCompleted =
+        a.completed || b.completed || mergedProgress >= base.target;
+      chosen = {
+        key: base.key,
+        templateId: base.templateId,
+        tier: base.tier,
+        target: base.target,
+        progress: mergedCompleted
+          ? Math.min(1000, Math.max(mergedProgress, base.target))
+          : mergedProgress,
+        completed: mergedCompleted,
+        rewardPoints: base.rewardPoints,
+      };
+    }
+  }
+
+  if (mergedCompletedKeys.includes(chosen.key)) {
+    chosen = {
+      ...chosen,
+      completed: true,
+      progress: Math.min(1000, Math.max(chosen.progress, chosen.target)),
+    };
+  }
+
+  return chosen;
+}
+
+function mergeMotivationProgress(
+  localRaw: unknown,
+  cloudRaw: unknown,
+): MotivationProgress {
+  const localM = sanitizeMotivationProgress(localRaw);
+  const cloudM = sanitizeMotivationProgress(cloudRaw);
+
+  const localDailyKeys = [...localM.completedDailyKeys].sort();
+  const cloudDailyKeys = [...cloudM.completedDailyKeys].sort();
+  const localDailySet = new Set(localDailyKeys);
+  const cloudDailySet = new Set(cloudDailyKeys);
+  const allDailyKeys = Array.from(
+    new Set([...localDailyKeys, ...cloudDailyKeys]),
+  ).sort();
+  const mergedDailyKeys =
+    allDailyKeys.length > MAX_COMPLETED_DAILY_KEYS
+      ? allDailyKeys.slice(-MAX_COMPLETED_DAILY_KEYS)
+      : allDailyKeys;
+
+  const minLocalDaily = localDailyKeys.length > 0 ? localDailyKeys[0] : '';
+  const minCloudDaily = cloudDailyKeys.length > 0 ? cloudDailyKeys[0] : '';
+  const newDailyForLocal = cloudDailyKeys.filter(
+    (k) =>
+      !localDailySet.has(k) &&
+      (localDailyKeys.length < MAX_COMPLETED_DAILY_KEYS || k > minLocalDaily),
+  ).length;
+  const newDailyForCloud = localDailyKeys.filter(
+    (k) =>
+      !cloudDailySet.has(k) &&
+      (cloudDailyKeys.length < MAX_COMPLETED_DAILY_KEYS || k > minCloudDaily),
+  ).length;
+  const mergedDailyCompleted = clampInt(
+    Math.max(
+      localM.dailyQuestsCompleted + newDailyForLocal,
+      cloudM.dailyQuestsCompleted + newDailyForCloud,
+      mergedDailyKeys.length,
+    ),
+    0,
+    100000,
+    0,
+  );
+
+  const localWeeklyKeys = [...localM.completedWeeklyKeys].sort();
+  const cloudWeeklyKeys = [...cloudM.completedWeeklyKeys].sort();
+  const localWeeklySet = new Set(localWeeklyKeys);
+  const cloudWeeklySet = new Set(cloudWeeklyKeys);
+  const allWeeklyKeys = Array.from(
+    new Set([...localWeeklyKeys, ...cloudWeeklyKeys]),
+  ).sort();
+  const mergedWeeklyKeys =
+    allWeeklyKeys.length > MAX_COMPLETED_WEEKLY_KEYS
+      ? allWeeklyKeys.slice(-MAX_COMPLETED_WEEKLY_KEYS)
+      : allWeeklyKeys;
+
+  const minLocalWeekly = localWeeklyKeys.length > 0 ? localWeeklyKeys[0] : '';
+  const minCloudWeekly = cloudWeeklyKeys.length > 0 ? cloudWeeklyKeys[0] : '';
+  const newWeeklyForLocal = cloudWeeklyKeys.filter(
+    (k) =>
+      !localWeeklySet.has(k) &&
+      (localWeeklyKeys.length < MAX_COMPLETED_WEEKLY_KEYS ||
+        k > minLocalWeekly),
+  ).length;
+  const newWeeklyForCloud = localWeeklyKeys.filter(
+    (k) =>
+      !cloudWeeklySet.has(k) &&
+      (cloudWeeklyKeys.length < MAX_COMPLETED_WEEKLY_KEYS ||
+        k > minCloudWeekly),
+  ).length;
+  const mergedWeeklyCompleted = clampInt(
+    Math.max(
+      localM.weeklyQuestsCompleted + newWeeklyForLocal,
+      cloudM.weeklyQuestsCompleted + newWeeklyForCloud,
+      mergedWeeklyKeys.length,
+    ),
+    0,
+    20000,
+    0,
+  );
+
+  const mergedQuestPoints = clampInt(
+    Math.max(
+      localM.questPoints,
+      cloudM.questPoints,
+      mergedDailyCompleted * DAILY_QUEST_REWARD_POINTS +
+        mergedWeeklyCompleted * WEEKLY_QUEST_REWARD_POINTS,
+    ),
+    0,
+    10000000,
+    0,
+  );
+
+  const mergedCleanWins = clampInt(
+    Math.max(localM.cleanWins, cloudM.cleanWins),
+    0,
+    100000,
+    0,
+  );
+  const mergedBlackWins = clampInt(
+    Math.max(localM.blackWins, cloudM.blackWins),
+    0,
+    100000,
+    0,
+  );
+
+  const beatenSet = new Set<string>([
+    ...localM.beatenDifficulties,
+    ...cloudM.beatenDifficulties,
+  ]);
+  const mergedBeatenDifficulties: AIDifficulty[] = AI_DIFFICULTY_LIST.map(
+    (info) => info.id,
+  ).filter((id) => beatenSet.has(id));
+
+  const mergedActiveDaily = mergeActiveQuestState(
+    localM.activeDaily,
+    cloudM.activeDaily,
+    mergedDailyKeys,
+  );
+  const mergedActiveWeekly = mergeActiveQuestState(
+    localM.activeWeekly,
+    cloudM.activeWeekly,
+    mergedWeeklyKeys,
+  );
+
+  return sanitizeMotivationProgress({
+    dailyQuestsCompleted: mergedDailyCompleted,
+    weeklyQuestsCompleted: mergedWeeklyCompleted,
+    questPoints: mergedQuestPoints,
+    completedDailyKeys: mergedDailyKeys,
+    completedWeeklyKeys: mergedWeeklyKeys,
+    activeDaily: mergedActiveDaily,
+    activeWeekly: mergedActiveWeekly,
+    cleanWins: mergedCleanWins,
+    blackWins: mergedBlackWins,
+    beatenDifficulties: mergedBeatenDifficulties,
+  });
+}
+
 export function mergeLocalAndCloudProfile(
   local: PlayerProfile,
   cloud: CloudUserProfileDoc | null,
@@ -462,6 +670,7 @@ export function mergeLocalAndCloudProfile(
   const safeLocalLedger = sanitizeLedgerForCloud(local.ledger);
   const safeLocalPuzzleStats = sanitizePuzzleStatsForCloud(local.puzzleStats);
   const safeLocalMatch = sanitizeActiveMatchForCloud(local.activeMatch, nowIso);
+  const safeLocalMotivation = sanitizeMotivationProgress(local.motivation);
 
   const localOpenings: Record<string, OpeningProgressEntry> = {};
   for (const [id, entry] of Object.entries(local.openingProgress ?? {})) {
@@ -500,6 +709,7 @@ export function mergeLocalAndCloudProfile(
         MAX_CLOUD_PUZZLE_PROGRESS_ENTRIES,
       ),
       puzzleStats: safeLocalPuzzleStats,
+      motivation: safeLocalMotivation,
     };
   }
 
@@ -658,6 +868,11 @@ export function mergeLocalAndCloudProfile(
     mergedActiveMatch = safeLocalMatch ?? safeCloudMatch;
   }
 
+  const mergedMotivation = mergeMotivationProgress(
+    safeLocalMotivation,
+    cloud.motivation,
+  );
+
   return {
     ...local,
     name: resolvedLocalName,
@@ -673,6 +888,7 @@ export function mergeLocalAndCloudProfile(
       MAX_CLOUD_PUZZLE_PROGRESS_ENTRIES,
     ),
     puzzleStats: mergedPuzzleStats,
+    motivation: mergedMotivation,
   };
 }
 
@@ -704,6 +920,7 @@ export function buildCloudUserProfileDoc(
   }
 
   const puzzleStats = sanitizePuzzleStatsForCloud(profile.puzzleStats);
+  const motivation = sanitizeMotivationProgress(profile.motivation);
 
   return {
     version: 1,
@@ -731,6 +948,7 @@ export function buildCloudUserProfileDoc(
       MAX_CLOUD_PUZZLE_PROGRESS_ENTRIES,
     ),
     puzzleStats,
+    motivation,
     updatedAt: safeNow,
   };
 }
@@ -747,6 +965,7 @@ export function buildLeaderboardDoc(
 
   const openingSummary = summarizeOpeningMastery(profile.openingProgress ?? {});
   const puzzleSummary = summarizePuzzleMastery(profile.puzzleProgress ?? {});
+  const dedication = computeDedicationSummary(profile);
 
   return {
     uid: String(uid).trim(),
@@ -764,6 +983,9 @@ export function buildLeaderboardDoc(
     bestRushScore: puzzleStats.bestRushScore,
     openingStars: clampInt(openingSummary.totalStars, 0, 300, 0),
     puzzleStars: clampInt(puzzleSummary.totalStars, 0, 600, 0),
+    dedicationPoints: clampInt(dedication.totalPoints, 0, 20000000, 0),
+    badgesCount: clampInt(dedication.badgesUnlocked, 0, 200, 0),
+    questsCompleted: clampInt(dedication.questsCompleted, 0, 200000, 0),
     updatedAt: safeNow,
   };
 }

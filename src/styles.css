@@ -733,7 +733,6 @@ body,
   .lobby-faction-card,
   .lobby-pill,
   .lobby-cta,
-  .lobby-reset-elo-btn,
   .lobby-mini-btn,
   .profile-chip,
   .btn-danger-armed,
@@ -1047,10 +1046,10 @@ body,
 .lobby-faction-card:focus-visible,
 .lobby-pill:focus-visible,
 .lobby-cta:focus-visible,
-.lobby-reset-elo-btn:focus-visible,
 .lobby-mini-btn:focus-visible,
 .lobby-profile-input:focus-visible,
 .lobby-lb-tab:focus-visible,
+.lobby-lb-metric-btn:focus-visible,
 .lobby-credits-link:focus-visible,
 .profile-chip:focus-visible,
 .endgame-btn:focus-visible,
@@ -2263,7 +2262,7 @@ body,
 
 .lobby-elo-strip {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
@@ -2297,28 +2296,6 @@ body,
 
 .lobby-elo-value.is-accent {
   color: var(--amber);
-}
-
-.lobby-reset-elo-btn {
-  appearance: none;
-  padding: 6px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid rgba(255, 107, 120, 0.28);
-  background: rgba(48, 16, 24, 0.56);
-  color: #ebb9bf;
-  font-family: var(--font-sans);
-  font-size: 0.7rem;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-}
-
-.lobby-reset-elo-btn:hover {
-  color: #fff2f4;
-  background: rgba(92, 24, 36, 0.78);
-  border-color: rgba(255, 107, 120, 0.56);
 }
 
 /* Phase 5: Lobby Multi-Profile Switcher & Local Leaderboard */
@@ -2523,7 +2500,8 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
 }
 
 .lobby-lb-tabs {
@@ -2534,6 +2512,7 @@ body,
   border-radius: 999px;
   background: rgba(8, 12, 20, 0.72);
   border: 1px solid rgba(232, 223, 206, 0.12);
+  max-width: 100%;
 }
 
 .lobby-lb-tab {
@@ -2548,6 +2527,7 @@ body,
   padding: 4px 10px;
   border-radius: 999px;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
@@ -2559,6 +2539,44 @@ body,
   color: var(--text-primary);
   background: linear-gradient(90deg, rgba(255, 184, 77, 0.2), rgba(42, 230, 213, 0.16));
   border-color: rgba(255, 184, 77, 0.42);
+}
+
+.lobby-lb-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(8, 12, 20, 0.72);
+  border: 1px solid rgba(232, 223, 206, 0.12);
+  max-width: 100%;
+}
+
+.lobby-lb-metric-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.63rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  padding: 4px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.lobby-lb-metric-btn:hover:not(.is-active) {
+  color: var(--text-primary);
+}
+
+.lobby-lb-metric-btn.is-active {
+  color: #f8fafc;
+  background: linear-gradient(90deg, rgba(42, 230, 213, 0.28), rgba(139, 92, 246, 0.26));
+  border-color: rgba(42, 230, 213, 0.6);
+  box-shadow: 0 0 10px rgba(42, 230, 213, 0.16);
 }
 
 .lobby-lb-refresh-btn[hidden] {
@@ -2676,6 +2694,7 @@ body,
   font-size: 0.72rem;
   color: var(--text-muted);
   white-space: normal !important;
+  overflow-wrap: anywhere;
 }
 
 .lb-empty-cell.is-error {
@@ -3404,11 +3423,6 @@ body,
 
   .lobby-elo-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .lobby-reset-elo-btn {
-    grid-column: 1 / -1;
-    justify-self: stretch;
   }
 
   .lobby-faction-grid {
@@ -5871,6 +5885,15 @@ body,
     font-size: 0.62rem;
   }
 
+  .lobby-lb-metrics {
+    max-width: 100%;
+  }
+
+  .lobby-lb-metric-btn {
+    padding: 4px 8px;
+    font-size: 0.6rem;
+  }
+
   .lobby-leaderboard-scroll {
     max-width: 100%;
     overflow-x: auto;
@@ -5992,9 +6015,10 @@ body,
   gap: 9px;
 }
 
-.goals-top-grid {
+.goals-top-grid,
+.goals-quests-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -6002,6 +6026,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
   padding: 10px 12px;
   border-radius: var(--radius-md);
   background: rgba(15, 21, 33, 0.8);
@@ -6034,7 +6059,8 @@ body,
   flex: 0 0 auto;
 }
 
-.goals-rank-title {
+.goals-rank-title,
+.goals-dedication-title {
   font-family: var(--font-display);
   font-size: 0.92rem;
   font-weight: 700;
@@ -6052,17 +6078,109 @@ body,
   white-space: nowrap;
 }
 
-.goals-rank-progress {
+.goals-rank-progress,
+.goals-dedication-progress {
   font-family: var(--font-mono);
   font-size: 0.67rem;
   color: var(--text-secondary);
   line-height: 1.3;
 }
 
-.goals-daily-title {
-  font-size: 0.82rem;
+.goals-dedication-card {
+  border-color: rgba(42, 230, 213, 0.24);
+}
+
+.goals-dedication-badge {
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #05262b;
+  background: linear-gradient(90deg, #a5f3fc 0%, var(--cyan) 100%);
+  flex: 0 0 auto;
+}
+
+.goals-dedication-pts {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--cyan);
+  white-space: nowrap;
+}
+
+.goals-quest-head {
+  flex-wrap: wrap;
+}
+
+.goals-quest-pill-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.goals-quest-pill {
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  white-space: nowrap;
+}
+
+.goals-quest-pill.is-daily {
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(52, 211, 153, 0.42);
+}
+
+.goals-quest-pill.is-weekly {
+  color: #ddd6fe;
+  background: rgba(139, 92, 246, 0.22);
+  border: 1px solid rgba(167, 139, 250, 0.44);
+}
+
+.goals-quest-reward {
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.58rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.goals-quest-reward.is-daily {
+  color: #6ee7b7;
+  background: rgba(12, 46, 36, 0.65);
+  border: 1px solid rgba(75, 227, 155, 0.34);
+}
+
+.goals-quest-reward.is-weekly {
+  color: #c4b5fd;
+  background: rgba(42, 24, 72, 0.65);
+  border: 1px solid rgba(167, 139, 250, 0.38);
+}
+
+.goals-quest-title {
+  font-size: 0.8rem;
   font-weight: 700;
   color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.goals-quest-desc {
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+  line-height: 1.3;
+  flex: 1 1 auto;
+}
+
+.goals-quest-actions {
+  margin-top: 2px;
 }
 
 .goals-daily-progress {
@@ -6073,15 +6191,26 @@ body,
   white-space: nowrap;
 }
 
+.goals-weekly-progress {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #c4b5fd;
+  white-space: nowrap;
+}
+
 .goals-daily-card[data-completed='true'] {
   background: rgba(12, 46, 36, 0.72);
   border-color: rgba(75, 227, 155, 0.52);
 }
 
-.goals-daily-subtitle {
-  font-size: 0.68rem;
-  color: var(--text-secondary);
-  line-height: 1.3;
+.goals-weekly-card {
+  border-color: rgba(167, 139, 250, 0.22);
+}
+
+.goals-weekly-card[data-completed='true'] {
+  background: rgba(42, 24, 72, 0.72);
+  border-color: rgba(167, 139, 250, 0.56);
 }
 
 .goals-progress-track {
@@ -6103,8 +6232,16 @@ body,
   background: linear-gradient(90deg, var(--amber) 0%, #ffe094 100%);
 }
 
+.goals-progress-fill.is-dedication {
+  background: linear-gradient(90deg, #06b6d4 0%, var(--cyan) 100%);
+}
+
 .goals-progress-fill.is-quest {
   background: linear-gradient(90deg, #10b981 0%, #4be39b 100%);
+}
+
+.goals-progress-fill.is-weekly {
+  background: linear-gradient(90deg, #8b5cf6 0%, #c4b5fd 100%);
 }
 
 .goals-progress-fill.is-arena {
@@ -6121,7 +6258,7 @@ body,
 
 .goals-next-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -6129,6 +6266,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
   padding: 9px 10px;
   border-radius: var(--radius-md);
   background: rgba(15, 21, 33, 0.78);
@@ -6143,7 +6281,16 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 4px;
+}
+
+.goals-next-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
 }
 
 .goals-cat-pill {
@@ -6171,6 +6318,46 @@ body,
   color: #a7f3d0;
   background: rgba(16, 185, 129, 0.2);
   border: 1px solid rgba(52, 211, 153, 0.4);
+}
+
+.goals-cat-pill.is-dedication {
+  color: #a5f3fc;
+  background: rgba(6, 182, 212, 0.2);
+  border: 1px solid rgba(42, 230, 213, 0.42);
+}
+
+.goals-badge-tier {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.goals-badge-tier[hidden] {
+  display: none;
+}
+
+.goals-badge-tier.is-bronze {
+  color: #f3b883;
+  background: rgba(180, 96, 36, 0.24);
+  border: 1px solid rgba(217, 138, 72, 0.46);
+}
+
+.goals-badge-tier.is-silver {
+  color: #e2e8f0;
+  background: rgba(148, 163, 184, 0.22);
+  border: 1px solid rgba(203, 213, 225, 0.46);
+}
+
+.goals-badge-tier.is-gold {
+  color: #fde68a;
+  background: rgba(234, 179, 8, 0.22);
+  border: 1px solid rgba(250, 204, 21, 0.52);
 }
 
 .goals-next-counter {
@@ -6329,6 +6516,16 @@ body,
 .goals-milestone-copy {
   flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.goals-milestone-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
 }
 
 .goals-milestone-title {
@@ -6336,6 +6533,14 @@ body,
   font-weight: 700;
   color: var(--text-primary);
   line-height: 1.2;
+}
+
+.goals-milestone-pts {
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  font-weight: 700;
+  color: var(--cyan);
+  white-space: nowrap;
 }
 
 .goals-milestone-desc {
@@ -6480,6 +6685,14 @@ body,
   border-color: var(--amber-border);
 }
 
+.celebration-toast[data-kind='weekly_quest'] {
+  border-color: rgba(167, 139, 250, 0.66);
+}
+
+.celebration-toast[data-kind='dedication_tier'] {
+  border-color: rgba(42, 230, 213, 0.66);
+}
+
 .celebration-toast-icon {
   flex: 0 0 32px;
   height: 32px;
@@ -6489,6 +6702,16 @@ body,
   font-size: 1rem;
   color: #1f1404;
   background: linear-gradient(135deg, #ffe08a 0%, #ffb84d 100%);
+}
+
+.celebration-toast[data-kind='weekly_quest'] .celebration-toast-icon {
+  color: #1b1033;
+  background: linear-gradient(135deg, #ddd6fe 0%, #8b5cf6 100%);
+}
+
+.celebration-toast[data-kind='dedication_tier'] .celebration-toast-icon {
+  color: #05262b;
+  background: linear-gradient(135deg, #a5f3fc 0%, var(--cyan) 100%);
 }
 
 .celebration-toast-body {
@@ -6510,6 +6733,14 @@ body,
 
 .celebration-toast[data-kind='rank_up'] .celebration-toast-badge {
   color: var(--amber);
+}
+
+.celebration-toast[data-kind='weekly_quest'] .celebration-toast-badge {
+  color: #c4b5fd;
+}
+
+.celebration-toast[data-kind='dedication_tier'] .celebration-toast-badge {
+  color: var(--cyan);
 }
 
 .celebration-toast-title {
@@ -7371,7 +7602,6 @@ body,
 }
 
 .arena-shell[data-view-mode='2d'] .lobby-mini-btn.is-danger,
-.arena-shell[data-view-mode='2d'] .lobby-reset-elo-btn,
 .arena-shell[data-view-mode='2d'] .lobby-sfx-btn.is-muted {
   background: #fdecec;
   border-color: #e59898;
@@ -7403,14 +7633,43 @@ body,
   border-color: #d6cfc0;
 }
 
+.arena-shell[data-view-mode='2d'] .lobby-lb-metrics {
+  background: #ffffff;
+  border: 1px solid #d5cfc3;
+}
+
 .arena-shell[data-view-mode='2d'] .lobby-lb-tab {
+  background: transparent;
+  border-color: transparent;
   color: #4b5563;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-lb-metric-btn {
+  background: transparent;
+  border-color: transparent;
+  color: #524b40;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-lb-tab:hover:not(.is-active) {
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-lb-metric-btn:hover:not(.is-active) {
+  background: rgba(31, 41, 51, 0.05);
+  color: #1f2933;
 }
 
 .arena-shell[data-view-mode='2d'] .lobby-lb-tab.is-active {
   background: #2f7d32;
   border-color: #1e5621;
   color: #ffffff;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-lb-metric-btn.is-active {
+  background: #25539e;
+  border-color: #25539e;
+  color: #ffffff;
+  box-shadow: none;
 }
 
 .arena-shell[data-view-mode='2d'] .lobby-leaderboard-table th {
@@ -7521,8 +7780,14 @@ body,
   color: #ffffff;
 }
 
+.arena-shell[data-view-mode='2d'] .goals-dedication-badge {
+  background: #1d5fa7;
+  color: #ffffff;
+}
+
 .arena-shell[data-view-mode='2d'] .goals-rank-title,
-.arena-shell[data-view-mode='2d'] .goals-daily-title,
+.arena-shell[data-view-mode='2d'] .goals-dedication-title,
+.arena-shell[data-view-mode='2d'] .goals-quest-title,
 .arena-shell[data-view-mode='2d'] .goals-next-title,
 .arena-shell[data-view-mode='2d'] .goals-milestone-title {
   color: #1f2933;
@@ -7532,8 +7797,14 @@ body,
   color: #1e5621;
 }
 
+.arena-shell[data-view-mode='2d'] .goals-dedication-pts,
+.arena-shell[data-view-mode='2d'] .goals-milestone-pts {
+  color: #134175;
+}
+
 .arena-shell[data-view-mode='2d'] .goals-rank-progress,
-.arena-shell[data-view-mode='2d'] .goals-daily-subtitle,
+.arena-shell[data-view-mode='2d'] .goals-dedication-progress,
+.arena-shell[data-view-mode='2d'] .goals-quest-desc,
 .arena-shell[data-view-mode='2d'] .goals-next-desc,
 .arena-shell[data-view-mode='2d'] .goals-next-counter,
 .arena-shell[data-view-mode='2d'] .goals-milestone-desc,
@@ -7546,9 +7817,42 @@ body,
   color: #1e5621;
 }
 
+.arena-shell[data-view-mode='2d'] .goals-weekly-progress {
+  color: #5b21b6;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-quest-pill.is-daily {
+  color: #1e5621;
+  background: #e6f4ea;
+  border-color: #8cc99a;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-quest-pill.is-weekly {
+  color: #5b21b6;
+  background: #f3e8ff;
+  border-color: #c4b5fd;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-quest-reward.is-daily {
+  color: #1e5621;
+  background: #ffffff;
+  border-color: #8cc99a;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-quest-reward.is-weekly {
+  color: #5b21b6;
+  background: #ffffff;
+  border-color: #c4b5fd;
+}
+
 .arena-shell[data-view-mode='2d'] .goals-daily-card[data-completed='true'] {
   background: #e6f4ea;
   border-color: #2f7d32;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-weekly-card[data-completed='true'] {
+  background: #f3e8ff;
+  border-color: #6d28d9;
 }
 
 .arena-shell[data-view-mode='2d'] .goals-progress-track {
@@ -7561,12 +7865,17 @@ body,
   background: #2f7d32;
 }
 
-.arena-shell[data-view-mode='2d'] .goals-progress-fill.is-arena {
-  background: #c89322;
-}
-
+.arena-shell[data-view-mode='2d'] .goals-progress-fill.is-dedication,
 .arena-shell[data-view-mode='2d'] .goals-progress-fill.is-tactics {
   background: #1d5fa7;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-progress-fill.is-weekly {
+  background: #6d28d9;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-progress-fill.is-arena {
+  background: #c89322;
 }
 
 .arena-shell[data-view-mode='2d'] .goals-cat-pill.is-arena {
@@ -7587,6 +7896,30 @@ body,
   border-color: #8cc99a;
 }
 
+.arena-shell[data-view-mode='2d'] .goals-cat-pill.is-dedication {
+  color: #0c4a6e;
+  background: #e0f2fe;
+  border-color: #7dd3fc;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-badge-tier.is-bronze {
+  color: #7c3a0a;
+  background: #faebd7;
+  border-color: #d49a6a;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-badge-tier.is-silver {
+  color: #334155;
+  background: #eef2f6;
+  border-color: #94a3b8;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-badge-tier.is-gold {
+  color: #7a4600;
+  background: #fff4d6;
+  border-color: #c89322;
+}
+
 .arena-shell[data-view-mode='2d'] .goals-cta-btn {
   background: #2f7d32;
   border-color: #1e5621;
@@ -7594,10 +7927,17 @@ body,
   box-shadow: 0 2px 0 #1e5621;
 }
 
-.arena-shell[data-view-mode='2d'] .goals-cta-btn.is-tactics {
+.arena-shell[data-view-mode='2d'] .goals-cta-btn.is-tactics,
+.arena-shell[data-view-mode='2d'] .goals-cta-btn.is-dedication {
   background: #1d5fa7;
   border-color: #134175;
   box-shadow: 0 2px 0 #134175;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-cta-btn.is-weekly {
+  background: #6d28d9;
+  border-color: #4c1d95;
+  box-shadow: 0 2px 0 #4c1d95;
 }
 
 .arena-shell[data-view-mode='2d'] .goals-toggle-all-btn {
@@ -7682,8 +8022,26 @@ body,
   box-shadow: 0 12px 30px rgba(31, 41, 51, 0.22);
 }
 
+.arena-shell[data-view-mode='2d'] .celebration-toast[data-kind='weekly_quest'] {
+  border-color: #6d28d9;
+  border-bottom-color: #4c1d95;
+}
+
+.arena-shell[data-view-mode='2d'] .celebration-toast[data-kind='dedication_tier'] {
+  border-color: #1d5fa7;
+  border-bottom-color: #134175;
+}
+
 .arena-shell[data-view-mode='2d'] .celebration-toast-badge {
   color: #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .celebration-toast[data-kind='weekly_quest'] .celebration-toast-badge {
+  color: #5b21b6;
+}
+
+.arena-shell[data-view-mode='2d'] .celebration-toast[data-kind='dedication_tier'] .celebration-toast-badge {
+  color: #134175;
 }
 
 .arena-shell[data-view-mode='2d'] .celebration-toast-title {
@@ -8016,6 +8374,7 @@ body,
 
 @media (max-width: 640px) {
   .goals-top-grid,
+  .goals-quests-grid,
   .goals-next-grid {
     grid-template-columns: 1fr;
   }

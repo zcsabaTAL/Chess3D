@@ -40,10 +40,11 @@ import type { ViewMode } from '../chess/viewMode';
 import {
   GOAL_TRACK_LABELS,
   GOAL_TRACK_ORDER,
+  type ActiveQuestViewModel,
+  type BadgeTier,
   type GoalCtaAction,
   type GoalTrack,
   type GoalsSummary,
-  type ProfileDailyQuest,
 } from '../chess/goals';
 import type {
   CloudUIState,
@@ -66,7 +67,6 @@ export interface GameUIHandlers {
   onUndo: () => void;
   onResign: () => void;
   onNewGame: () => void;
-  onResetElo: () => void;
   onSelectCamera: (preset: CameraPreset) => void;
   onToggleQuality: (nextQuality: VisualQuality) => void;
   onToggleMute: () => void;
@@ -131,10 +131,39 @@ const DEFAULT_TRACK_CTA_ACTION: Record<GoalTrack, GoalCtaAction> = {
   arena: 'arena',
   tactics: 'puzzle_library',
   openings: 'opening_drill',
+  dedication: 'puzzle_library',
 };
+
+const BADGE_TIER_LABELS: Record<BadgeTier, string> = {
+  bronze: 'Bronze',
+  silver: 'Silver',
+  gold: 'Gold',
+};
+
+const LOBBY_GOALS_COPY = {
+  panelAriaLabel: 'Performance Rank, Dedication, Quests, and Achievement Badges',
+  rankBadge: 'RANK',
+  dedicationBadge: 'DEDICATION',
+  dailyQuestPill: 'DAILY QUEST',
+  weeklyQuestPill: 'WEEKLY QUEST',
+  questDoneShort: 'Done ✓',
+  questCompletedCta: 'Completed ✓',
+  topRankLabel: 'Top Rank Reached!',
+  topDedicationPrefix: 'Top Tier Reached!',
+  badgesWord: 'Badges',
+  ptsUnit: 'Pts',
+  allBadgesLabel: 'Achievement Badges',
+  lbMetricAriaLabel: 'Ranking metric',
+  lbMetricElo: 'Performance (Elo)',
+  lbMetricDedication: 'Dedication (Pts)',
+  lbGlobalDedicationLoading: 'Loading Global Dedication Top 50...',
+  lbGlobalDedicationEmpty:
+    'No Dedication rankings yet. Complete a quest or sign in with Google to claim #1.',
+} as const;
 
 interface NextGoalCardRefs {
   card: HTMLElement;
+  badgeTierEl: HTMLElement;
   counterEl: HTMLElement;
   titleEl: HTMLElement;
   descEl: HTMLElement;
@@ -483,10 +512,24 @@ export class GameUI {
   private readonly goalsRankElo: HTMLElement;
   private readonly goalsRankProgress: HTMLElement;
   private readonly goalsRankFill: HTMLElement;
+  private readonly goalsDedicationTitle: HTMLElement;
+  private readonly goalsDedicationPts: HTMLElement;
+  private readonly goalsDedicationProgress: HTMLElement;
+  private readonly goalsDedicationFill: HTMLElement;
   private readonly dailyQuestCard: HTMLElement;
+  private readonly dailyQuestReward: HTMLElement;
   private readonly dailyQuestProgress: HTMLElement;
+  private readonly dailyQuestTitle: HTMLElement;
+  private readonly dailyQuestDesc: HTMLElement;
   private readonly dailyQuestFill: HTMLElement;
-  private readonly dailyQuestSubtitle: HTMLElement;
+  private readonly dailyQuestCtaBtn: HTMLButtonElement;
+  private readonly weeklyQuestCard: HTMLElement;
+  private readonly weeklyQuestReward: HTMLElement;
+  private readonly weeklyQuestProgress: HTMLElement;
+  private readonly weeklyQuestTitle: HTMLElement;
+  private readonly weeklyQuestDesc: HTMLElement;
+  private readonly weeklyQuestFill: HTMLElement;
+  private readonly weeklyQuestCtaBtn: HTMLButtonElement;
   private readonly nextGoalCards = new Map<GoalTrack, NextGoalCardRefs>();
   private readonly toggleAllGoalsBtn: HTMLButtonElement;
   private readonly goalsAllList: HTMLElement;
@@ -506,10 +549,11 @@ export class GameUI {
   private readonly lobbyPeakValue: HTMLElement;
   private readonly lobbyRecordValue: HTMLElement;
   private readonly lobbyStreakValue: HTMLElement;
-  private readonly lobbyResetEloBtn: HTMLButtonElement;
   private readonly lobbyLeaderboardSection: HTMLElement;
   private readonly lobbyLbGlobalTabBtn: HTMLButtonElement;
   private readonly lobbyLbLocalTabBtn: HTMLButtonElement;
+  private readonly lobbyLbMetricEloBtn: HTMLButtonElement;
+  private readonly lobbyLbMetricDedicationBtn: HTMLButtonElement;
   private readonly lobbyLbRefreshBtn: HTMLButtonElement;
   private readonly lobbyLbHeadRow: HTMLTableRowElement;
   private readonly lobbyLeaderboardBody: HTMLTableSectionElement;
@@ -675,6 +719,8 @@ export class GameUI {
   private allGoalsExpanded = false;
   private lastAllGoalsKey = '';
   private lastGoalsSummary: GoalsSummary | null = null;
+  private currentDailyQuestAction: GoalCtaAction = 'puzzle_library';
+  private currentWeeklyQuestAction: GoalCtaAction = 'arena';
   private lastCelebrationKey = '';
   private celebrationTimer: number | null = null;
   private currentActiveProfileId = 'profile_default';
@@ -687,8 +733,10 @@ export class GameUI {
   private lastProfilesKey = '';
   private lastLeaderboardKey = '';
   private lobbyLeaderboardTab: 'global' | 'local' = 'global';
+  private lobbyLeaderboardMetric: 'elo' | 'dedication' = 'elo';
   private lastCloudState: CloudUIState | null = null;
   private lastLocalLeaderboardRows: readonly LeaderboardRow[] = [];
+  private lastLocalDedicationRows: readonly LeaderboardRow[] = [];
   private lastCloudPhotoUrl: string | null = null;
   private trainerSideFilter: 'all' | ChessColor = 'all';
   private lastTrainerListKey = '';
@@ -711,8 +759,6 @@ export class GameUI {
   // Two-step confirmation & feedback timers
   private resignArmed = false;
   private resignArmTimer: number | null = null;
-  private resetEloArmed = false;
-  private resetEloArmTimer: number | null = null;
   private deleteProfileArmed = false;
   private deleteProfileArmTimer: number | null = null;
   private profileFeedbackTimer: number | null = null;
@@ -1730,16 +1776,17 @@ export class GameUI {
     // Goals & Quests Section (visible in BOTH 3D and 2D Lobby)
     const goalsPanel = el('section', 'goals-panel');
     goalsPanel.dataset.testid = 'goals-panel';
-    goalsPanel.setAttribute('aria-label', 'Rank, Today Quest, and Goals');
+    goalsPanel.setAttribute('aria-label', LOBBY_GOALS_COPY.panelAriaLabel);
 
+    // Row 1: Dual Progression Top Grid (Performance Rank + Dedication Tier)
     const goalsTopGrid = el('div', 'goals-top-grid');
 
-    // Rank Ladder Card
+    // Performance Rank Card
     const rankCard = el('div', 'goals-card goals-rank-card');
     rankCard.dataset.testid = 'goals-rank-card';
     const rankHead = el('div', 'goals-card-head');
     const rankTitleWrap = el('div', 'goals-rank-title-wrap');
-    const rankBadge = el('span', 'goals-rank-badge', 'RANK');
+    const rankBadge = el('span', 'goals-rank-badge', LOBBY_GOALS_COPY.rankBadge);
     this.goalsRankTitle = el('span', 'goals-rank-title', 'Pawn');
     this.goalsRankTitle.dataset.testid = 'goals-rank-title';
     rankTitleWrap.append(rankBadge, this.goalsRankTitle);
@@ -1757,43 +1804,158 @@ export class GameUI {
     rankTrack.append(this.goalsRankFill);
     rankCard.append(rankHead, this.goalsRankProgress, rankTrack);
 
-    // Peaceful Today's Quest Card
+    // Dedication Tier Card
+    const dedicationCard = el('div', 'goals-card goals-dedication-card');
+    dedicationCard.dataset.testid = 'goals-dedication-card';
+    const dedicationHead = el('div', 'goals-card-head');
+    const dedicationTitleWrap = el('div', 'goals-rank-title-wrap');
+    const dedicationBadge = el(
+      'span',
+      'goals-dedication-badge',
+      LOBBY_GOALS_COPY.dedicationBadge,
+    );
+    this.goalsDedicationTitle = el('span', 'goals-dedication-title', 'Initiate');
+    this.goalsDedicationTitle.dataset.testid = 'goals-dedication-title';
+    dedicationTitleWrap.append(dedicationBadge, this.goalsDedicationTitle);
+    this.goalsDedicationPts = el('span', 'goals-dedication-pts', '0 Pts');
+    this.goalsDedicationPts.dataset.testid = 'goals-dedication-pts';
+    dedicationHead.append(dedicationTitleWrap, this.goalsDedicationPts);
+
+    this.goalsDedicationProgress = el(
+      'div',
+      'goals-dedication-progress',
+      '0 / 150 Pts · Next: Seeker',
+    );
+    this.goalsDedicationProgress.dataset.testid = 'goals-dedication-progress';
+    const dedicationTrack = el('div', 'goals-progress-track');
+    this.goalsDedicationFill = el('div', 'goals-progress-fill is-dedication');
+    dedicationTrack.append(this.goalsDedicationFill);
+    dedicationCard.append(
+      dedicationHead,
+      this.goalsDedicationProgress,
+      dedicationTrack,
+    );
+
+    goalsTopGrid.append(rankCard, dedicationCard);
+
+    // Row 2: Daily & Weekly Quests Grid
+    const goalsQuestsGrid = el('div', 'goals-quests-grid');
+
+    // Daily Quest Card
     this.dailyQuestCard = el('div', 'goals-card goals-daily-card');
     this.dailyQuestCard.dataset.testid = 'daily-quest-card';
     this.dailyQuestCard.dataset.completed = 'false';
-    const questHead = el('div', 'goals-card-head');
-    const questTitle = el('span', 'goals-daily-title', "Today's Quest");
-    this.dailyQuestProgress = el('span', 'goals-daily-progress', '0 / 3');
-    this.dailyQuestProgress.dataset.testid = 'daily-quest-progress';
-    questHead.append(questTitle, this.dailyQuestProgress);
 
-    const questTrack = el('div', 'goals-progress-track');
-    this.dailyQuestFill = el('div', 'goals-progress-fill is-quest');
-    questTrack.append(this.dailyQuestFill);
-
-    this.dailyQuestSubtitle = el(
-      'div',
-      'goals-daily-subtitle',
-      'Puzzle +1 · Opening +2 · Match +3',
+    const dailyQuestHead = el('div', 'goals-card-head goals-quest-head');
+    const dailyPillWrap = el('div', 'goals-quest-pill-wrap');
+    const dailyPill = el(
+      'span',
+      'goals-quest-pill is-daily',
+      LOBBY_GOALS_COPY.dailyQuestPill,
     );
-    this.dailyQuestCard.append(questHead, questTrack, this.dailyQuestSubtitle);
+    this.dailyQuestReward = el('span', 'goals-quest-reward is-daily', '+50 Pts');
+    this.dailyQuestReward.dataset.testid = 'daily-quest-reward';
+    dailyPillWrap.append(dailyPill, this.dailyQuestReward);
+    this.dailyQuestProgress = el('span', 'goals-daily-progress', '0 / 2');
+    this.dailyQuestProgress.dataset.testid = 'daily-quest-progress';
+    dailyQuestHead.append(dailyPillWrap, this.dailyQuestProgress);
 
-    goalsTopGrid.append(rankCard, this.dailyQuestCard);
+    this.dailyQuestTitle = el('div', 'goals-quest-title', 'Tactics Practice');
+    this.dailyQuestTitle.dataset.testid = 'daily-quest-title';
+    this.dailyQuestDesc = el('div', 'goals-quest-desc', '');
+    this.dailyQuestDesc.dataset.testid = 'daily-quest-desc';
 
-    // 3 Active Next Goal Cards
+    const dailyQuestTrack = el('div', 'goals-progress-track');
+    this.dailyQuestFill = el('div', 'goals-progress-fill is-quest');
+    dailyQuestTrack.append(this.dailyQuestFill);
+
+    const dailyQuestActions = el('div', 'goals-quest-actions');
+    this.dailyQuestCtaBtn = el('button', 'goals-cta-btn is-quest', 'Solve');
+    this.dailyQuestCtaBtn.type = 'button';
+    this.dailyQuestCtaBtn.dataset.testid = 'btn-daily-quest-go';
+    this.dailyQuestCtaBtn.addEventListener('click', () => {
+      if (this.dailyQuestCtaBtn.disabled) return;
+      this.handlers.onExecuteGoalAction(this.currentDailyQuestAction);
+    });
+    dailyQuestActions.append(this.dailyQuestCtaBtn);
+
+    this.dailyQuestCard.append(
+      dailyQuestHead,
+      this.dailyQuestTitle,
+      this.dailyQuestDesc,
+      dailyQuestTrack,
+      dailyQuestActions,
+    );
+
+    // Weekly Quest Card
+    this.weeklyQuestCard = el('div', 'goals-card goals-weekly-card');
+    this.weeklyQuestCard.dataset.testid = 'weekly-quest-card';
+    this.weeklyQuestCard.dataset.completed = 'false';
+
+    const weeklyQuestHead = el('div', 'goals-card-head goals-quest-head');
+    const weeklyPillWrap = el('div', 'goals-quest-pill-wrap');
+    const weeklyPill = el(
+      'span',
+      'goals-quest-pill is-weekly',
+      LOBBY_GOALS_COPY.weeklyQuestPill,
+    );
+    this.weeklyQuestReward = el(
+      'span',
+      'goals-quest-reward is-weekly',
+      '+200 Pts',
+    );
+    this.weeklyQuestReward.dataset.testid = 'weekly-quest-reward';
+    weeklyPillWrap.append(weeklyPill, this.weeklyQuestReward);
+    this.weeklyQuestProgress = el('span', 'goals-weekly-progress', '0 / 5');
+    this.weeklyQuestProgress.dataset.testid = 'weekly-quest-progress';
+    weeklyQuestHead.append(weeklyPillWrap, this.weeklyQuestProgress);
+
+    this.weeklyQuestTitle = el('div', 'goals-quest-title', 'Weekly Campaign');
+    this.weeklyQuestTitle.dataset.testid = 'weekly-quest-title';
+    this.weeklyQuestDesc = el('div', 'goals-quest-desc', '');
+    this.weeklyQuestDesc.dataset.testid = 'weekly-quest-desc';
+
+    const weeklyQuestTrack = el('div', 'goals-progress-track');
+    this.weeklyQuestFill = el('div', 'goals-progress-fill is-weekly');
+    weeklyQuestTrack.append(this.weeklyQuestFill);
+
+    const weeklyQuestActions = el('div', 'goals-quest-actions');
+    this.weeklyQuestCtaBtn = el('button', 'goals-cta-btn is-weekly', 'Play');
+    this.weeklyQuestCtaBtn.type = 'button';
+    this.weeklyQuestCtaBtn.dataset.testid = 'btn-weekly-quest-go';
+    this.weeklyQuestCtaBtn.addEventListener('click', () => {
+      if (this.weeklyQuestCtaBtn.disabled) return;
+      this.handlers.onExecuteGoalAction(this.currentWeeklyQuestAction);
+    });
+    weeklyQuestActions.append(this.weeklyQuestCtaBtn);
+
+    this.weeklyQuestCard.append(
+      weeklyQuestHead,
+      this.weeklyQuestTitle,
+      this.weeklyQuestDesc,
+      weeklyQuestTrack,
+      weeklyQuestActions,
+    );
+
+    goalsQuestsGrid.append(this.dailyQuestCard, this.weeklyQuestCard);
+
+    // Row 3: 4 Active Next Goal Cards (2x2 on wide, 1-col on narrow mobile)
     const nextGoalsGrid = el('div', 'goals-next-grid');
     for (const track of GOAL_TRACK_ORDER) {
       const card = el('div', `goals-next-card is-${track}`);
       card.dataset.testid = `goals-next-${track}`;
 
       const headRow = el('div', 'goals-next-head');
+      const pillsWrap = el('div', 'goals-next-pills');
       const catPill = el(
         'span',
         `goals-cat-pill is-${track}`,
         GOAL_TRACK_LABELS[track].toUpperCase(),
       );
+      const badgeTierEl = el('span', 'goals-badge-tier is-bronze', 'Bronze · +25');
+      pillsWrap.append(catPill, badgeTierEl);
       const counterEl = el('span', 'goals-next-counter', '0 / 1');
-      headRow.append(catPill, counterEl);
+      headRow.append(pillsWrap, counterEl);
 
       const titleEl = el('div', 'goals-next-title', '');
       const descEl = el('div', 'goals-next-desc', '');
@@ -1808,6 +1970,7 @@ export class GameUI {
 
       const refs: NextGoalCardRefs = {
         card,
+        badgeTierEl,
         counterEl,
         titleEl,
         descEl,
@@ -1818,7 +1981,6 @@ export class GameUI {
 
       ctaBtn.addEventListener('click', () => {
         if (ctaBtn.disabled) return;
-        this.disarmResetElo();
         this.handlers.onExecuteGoalAction(refs.currentAction);
       });
 
@@ -1827,11 +1989,11 @@ export class GameUI {
       this.nextGoalCards.set(track, refs);
     }
 
-    // Expandable All Goals (X / 24)
+    // Row 4: Expandable Achievement Badges Wall (X / 39)
     this.toggleAllGoalsBtn = el(
       'button',
       'goals-toggle-all-btn',
-      'All Goals (0 / 24) ▾',
+      `${LOBBY_GOALS_COPY.allBadgesLabel} (0 / 39) ▾`,
     );
     this.toggleAllGoalsBtn.type = 'button';
     this.toggleAllGoalsBtn.dataset.testid = 'btn-toggle-all-goals';
@@ -1859,6 +2021,7 @@ export class GameUI {
 
     goalsPanel.append(
       goalsTopGrid,
+      goalsQuestsGrid,
       nextGoalsGrid,
       this.toggleAllGoalsBtn,
       this.goalsAllList,
@@ -2071,29 +2234,14 @@ export class GameUI {
     this.lobbyStreakValue = el('span', 'lobby-elo-value', '0');
     eloStreakItem.append(this.lobbyStreakValue);
 
-    this.lobbyResetEloBtn = el('button', 'lobby-reset-elo-btn', 'Reset Elo');
-    this.lobbyResetEloBtn.type = 'button';
-    this.lobbyResetEloBtn.dataset.testid = 'lobby-reset-elo';
-    this.lobbyResetEloBtn.setAttribute('aria-pressed', 'false');
-    this.lobbyResetEloBtn.title = 'Click twice to reset career Elo stats';
-    this.lobbyResetEloBtn.addEventListener('click', () => {
-      if (!this.resetEloArmed) {
-        this.armResetElo();
-      } else {
-        this.disarmResetElo();
-        this.handlers.onResetElo();
-      }
-    });
-
     lobbyEloStrip.append(
       eloCurrentItem,
       eloPeakItem,
       eloRecordItem,
       eloStreakItem,
-      this.lobbyResetEloBtn,
     );
 
-    // Dual-Tab Leaderboard (Global Top 50 + Local Profiles)
+    // Dual-Tab & Dual-Metric Leaderboard (Global Top 50 / Local Profiles x Elo / Dedication)
     this.lobbyLeaderboardSection = el('div', 'lobby-leaderboard');
     this.lobbyLeaderboardSection.dataset.testid = 'lobby-leaderboard';
 
@@ -2116,7 +2264,11 @@ export class GameUI {
       this.lobbyLeaderboardTab = 'global';
       this.lastLeaderboardKey = '';
       if (this.lastCloudState) {
-        this.syncLeaderboard(this.lastLocalLeaderboardRows, this.lastCloudState);
+        this.syncLeaderboard(
+          this.lastLocalLeaderboardRows,
+          this.lastLocalDedicationRows,
+          this.lastCloudState,
+        );
       }
     });
 
@@ -2130,11 +2282,63 @@ export class GameUI {
       this.lobbyLeaderboardTab = 'local';
       this.lastLeaderboardKey = '';
       if (this.lastCloudState) {
-        this.syncLeaderboard(this.lastLocalLeaderboardRows, this.lastCloudState);
+        this.syncLeaderboard(
+          this.lastLocalLeaderboardRows,
+          this.lastLocalDedicationRows,
+          this.lastCloudState,
+        );
       }
     });
 
     lbTabs.append(this.lobbyLbGlobalTabBtn, this.lobbyLbLocalTabBtn);
+
+    const lbMetrics = el('div', 'lobby-lb-metrics');
+    lbMetrics.setAttribute('role', 'group');
+    lbMetrics.setAttribute('aria-label', LOBBY_GOALS_COPY.lbMetricAriaLabel);
+
+    this.lobbyLbMetricEloBtn = el(
+      'button',
+      'lobby-lb-metric-btn is-active',
+      LOBBY_GOALS_COPY.lbMetricElo,
+    );
+    this.lobbyLbMetricEloBtn.type = 'button';
+    this.lobbyLbMetricEloBtn.setAttribute('aria-pressed', 'true');
+    this.lobbyLbMetricEloBtn.dataset.testid = 'tab-lb-metric-elo';
+    this.lobbyLbMetricEloBtn.addEventListener('click', () => {
+      if (this.lobbyLeaderboardMetric === 'elo') return;
+      this.lobbyLeaderboardMetric = 'elo';
+      this.lastLeaderboardKey = '';
+      if (this.lastCloudState) {
+        this.syncLeaderboard(
+          this.lastLocalLeaderboardRows,
+          this.lastLocalDedicationRows,
+          this.lastCloudState,
+        );
+      }
+    });
+
+    this.lobbyLbMetricDedicationBtn = el(
+      'button',
+      'lobby-lb-metric-btn',
+      LOBBY_GOALS_COPY.lbMetricDedication,
+    );
+    this.lobbyLbMetricDedicationBtn.type = 'button';
+    this.lobbyLbMetricDedicationBtn.setAttribute('aria-pressed', 'false');
+    this.lobbyLbMetricDedicationBtn.dataset.testid = 'tab-lb-metric-dedication';
+    this.lobbyLbMetricDedicationBtn.addEventListener('click', () => {
+      if (this.lobbyLeaderboardMetric === 'dedication') return;
+      this.lobbyLeaderboardMetric = 'dedication';
+      this.lastLeaderboardKey = '';
+      if (this.lastCloudState) {
+        this.syncLeaderboard(
+          this.lastLocalLeaderboardRows,
+          this.lastLocalDedicationRows,
+          this.lastCloudState,
+        );
+      }
+    });
+
+    lbMetrics.append(this.lobbyLbMetricEloBtn, this.lobbyLbMetricDedicationBtn);
 
     this.lobbyLbRefreshBtn = el(
       'button',
@@ -2148,7 +2352,7 @@ export class GameUI {
       this.handlers.onRefreshGlobalLeaderboard();
     });
 
-    lbHeader.append(lbTabs, this.lobbyLbRefreshBtn);
+    lbHeader.append(lbTabs, lbMetrics, this.lobbyLbRefreshBtn);
 
     const lbScroll = el('div', 'lobby-leaderboard-scroll');
     const lbTable = el('table', 'lobby-leaderboard-table');
@@ -2242,7 +2446,6 @@ export class GameUI {
     this.lobbyEnterBtn.dataset.testid = 'lobby-enter';
     this.lobbyEnterBtn.disabled = true;
     this.lobbyEnterBtn.addEventListener('click', () => {
-      this.disarmResetElo();
       this.handlers.onEnterArena({
         playerColor: this.lobbySelectedColor,
         difficulty: this.lobbySelectedDifficulty,
@@ -2256,7 +2459,6 @@ export class GameUI {
     this.lobbyNewMatchBtn.dataset.testid = 'lobby-new-match';
     this.lobbyNewMatchBtn.hidden = true;
     this.lobbyNewMatchBtn.addEventListener('click', () => {
-      this.disarmResetElo();
       this.handlers.onEnterArena({
         playerColor: this.lobbySelectedColor,
         difficulty: this.lobbySelectedDifficulty,
@@ -2274,7 +2476,6 @@ export class GameUI {
     this.lobbyOpeningsBtn.dataset.testid = 'lobby-openings';
     this.lobbyOpeningsBtn.disabled = true;
     this.lobbyOpeningsBtn.addEventListener('click', () => {
-      this.disarmResetElo();
       this.handlers.onOpenOpeningTrainer();
     });
 
@@ -2287,7 +2488,6 @@ export class GameUI {
     this.lobbyPuzzlesBtn.dataset.testid = 'lobby-puzzles';
     this.lobbyPuzzlesBtn.disabled = true;
     this.lobbyPuzzlesBtn.addEventListener('click', () => {
-      this.disarmResetElo();
       this.handlers.onOpenPuzzleTrainer();
     });
 
@@ -2295,7 +2495,6 @@ export class GameUI {
     this.lobbyInspectorBtn.type = 'button';
     this.lobbyInspectorBtn.dataset.testid = 'lobby-inspector';
     this.lobbyInspectorBtn.addEventListener('click', () => {
-      this.disarmResetElo();
       this.handlers.onSwitchToInspector();
     });
 
@@ -3710,7 +3909,6 @@ export class GameUI {
     window.removeEventListener('keydown', this.handleKeyDown);
     document.removeEventListener('pointerdown', this.handleDocumentPointerDown);
     this.disarmResign();
-    this.disarmResetElo();
     this.disarmDeleteProfile();
     this.clearProfileFeedbackTimer();
     this.clearCelebrationTimer();
@@ -3780,33 +3978,6 @@ export class GameUI {
       this.resignBtn.textContent = 'Resign';
       this.resignBtn.classList.remove('btn-danger-armed');
       this.resignBtn.setAttribute('aria-pressed', 'false');
-    }
-  }
-
-  private armResetElo(): void {
-    this.resetEloArmed = true;
-    this.lobbyResetEloBtn.textContent = 'Confirm Reset?';
-    this.lobbyResetEloBtn.classList.add('btn-danger-armed');
-    this.lobbyResetEloBtn.setAttribute('aria-pressed', 'true');
-    if (this.resetEloArmTimer !== null) {
-      window.clearTimeout(this.resetEloArmTimer);
-    }
-    this.resetEloArmTimer = window.setTimeout(() => {
-      this.resetEloArmTimer = null;
-      this.disarmResetElo();
-    }, CONFIRM_DISARM_MS);
-  }
-
-  private disarmResetElo(): void {
-    if (this.resetEloArmTimer !== null) {
-      window.clearTimeout(this.resetEloArmTimer);
-      this.resetEloArmTimer = null;
-    }
-    if (this.resetEloArmed) {
-      this.resetEloArmed = false;
-      this.lobbyResetEloBtn.textContent = 'Reset Elo';
-      this.lobbyResetEloBtn.classList.remove('btn-danger-armed');
-      this.lobbyResetEloBtn.setAttribute('aria-pressed', 'false');
     }
   }
 
@@ -3918,7 +4089,6 @@ export class GameUI {
         this.lobbySelectedDifficulty = this.currentDifficulty;
         this.renderLobbyDraftSelection();
         this.disarmDeleteProfile();
-        this.disarmResetElo();
         this.closeProfileForms();
         this.showProfileFeedback(`Imported ${res.count} profile(s)!`, 'success');
       } else {
@@ -3970,7 +4140,6 @@ export class GameUI {
       chip.addEventListener('click', () => {
         if (profile.id === this.currentActiveProfileId) return;
         this.disarmDeleteProfile();
-        this.disarmResetElo();
         this.closeProfileForms();
         this.handlers.onSelectProfile(profile.id);
       });
@@ -4181,6 +4350,91 @@ export class GameUI {
     });
   }
 
+  private renderGlobalDedicationRows(
+    rows: readonly GlobalLeaderboardEntry[],
+    currentUid: string | null,
+    isLoading: boolean,
+    errorText: string | null,
+  ): void {
+    this.renderLeaderboardHeader([
+      '#',
+      'Player',
+      'Dedication',
+      'Badges',
+      'Quests',
+      'Elo',
+    ]);
+    this.lobbyLeaderboardBody.replaceChildren();
+
+    if (isLoading && rows.length === 0) {
+      const tr = document.createElement('tr');
+      const td = el(
+        'td',
+        'lb-empty-cell',
+        LOBBY_GOALS_COPY.lbGlobalDedicationLoading,
+      );
+      td.colSpan = 6;
+      tr.append(td);
+      this.lobbyLeaderboardBody.append(tr);
+      return;
+    }
+
+    if (errorText && rows.length === 0) {
+      const tr = document.createElement('tr');
+      const td = el('td', 'lb-empty-cell is-error', errorText);
+      td.colSpan = 6;
+      tr.append(td);
+      this.lobbyLeaderboardBody.append(tr);
+      return;
+    }
+
+    if (rows.length === 0) {
+      const tr = document.createElement('tr');
+      const td = el(
+        'td',
+        'lb-empty-cell',
+        LOBBY_GOALS_COPY.lbGlobalDedicationEmpty,
+      );
+      td.colSpan = 6;
+      tr.append(td);
+      this.lobbyLeaderboardBody.append(tr);
+      return;
+    }
+
+    rows.forEach((row, index) => {
+      const isSelf = currentUid !== null && row.uid === currentUid;
+      const tr = document.createElement('tr');
+      if (isSelf) {
+        tr.className = 'is-active-row';
+      }
+
+      const tdRank = el('td', 'lb-col-num', String(index + 1));
+
+      const tdName = el('td', 'lb-col-player');
+      const nameWrap = el('span', 'lb-player-wrap');
+      const nameText = el('span', 'lb-player-name', row.displayName);
+      nameText.title = row.displayName;
+      nameWrap.append(nameText);
+      if (isSelf) {
+        const youBadge = el('span', 'lb-you-badge', 'YOU');
+        nameWrap.append(youBadge);
+      }
+      tdName.append(nameWrap);
+
+      const tdDed = el(
+        'td',
+        'lb-col-num is-accent',
+        `${row.dedicationPoints} ${LOBBY_GOALS_COPY.ptsUnit}`,
+      );
+      const tdBadges = el('td', 'lb-col-num', String(row.badgesCount));
+      const tdQuests = el('td', 'lb-col-num', String(row.questsCompleted));
+      const tdElo = el('td', 'lb-col-num', String(row.currentElo));
+
+      tr.append(tdRank, tdName, tdDed, tdBadges, tdQuests, tdElo);
+      this.lobbyLeaderboardBody.append(tr);
+    });
+  }
+
   private renderLocalLeaderboardRows(rows: readonly LeaderboardRow[]): void {
     this.renderLeaderboardHeader([
       '#',
@@ -4225,30 +4479,89 @@ export class GameUI {
     }
   }
 
+  private renderLocalDedicationRows(rows: readonly LeaderboardRow[]): void {
+    this.renderLeaderboardHeader([
+      '#',
+      'Player',
+      'Dedication',
+      'Badges',
+      'Quests',
+      'Elo',
+    ]);
+    this.lobbyLeaderboardBody.replaceChildren();
+    for (const row of rows) {
+      const tr = document.createElement('tr');
+      if (row.isActive) {
+        tr.className = 'is-active-row';
+      }
+
+      const tdRank = el('td', 'lb-col-num', String(row.rank));
+
+      const tdName = el('td', 'lb-col-player');
+      const nameWrap = el('span', 'lb-player-wrap');
+      const nameText = el('span', 'lb-player-name', row.name);
+      nameWrap.append(nameText);
+      if (row.hasSavedMatch) {
+        const dot = el('span', 'profile-chip-saved-dot');
+        dot.title = 'Paused match saved';
+        dot.setAttribute('aria-label', 'Paused match saved');
+        nameWrap.append(dot);
+      }
+      tdName.append(nameWrap);
+
+      const tdDed = el(
+        'td',
+        'lb-col-num is-accent',
+        `${row.dedicationPoints} ${LOBBY_GOALS_COPY.ptsUnit}`,
+      );
+      const tdBadges = el('td', 'lb-col-num', String(row.badgesCount));
+      const tdQuests = el('td', 'lb-col-num', String(row.questsCompleted));
+      const tdElo = el('td', 'lb-col-num', String(row.currentElo));
+
+      tr.append(tdRank, tdName, tdDed, tdBadges, tdQuests, tdElo);
+      this.lobbyLeaderboardBody.append(tr);
+    }
+  }
+
   private syncLeaderboard(
-    localRows: readonly LeaderboardRow[],
+    localEloRows: readonly LeaderboardRow[],
+    localDedicationRows: readonly LeaderboardRow[],
     cloud: CloudUIState,
   ): void {
-    this.lastLocalLeaderboardRows = localRows;
+    this.lastLocalLeaderboardRows = localEloRows;
+    this.lastLocalDedicationRows = localDedicationRows;
     this.lastCloudState = cloud;
     this.lobbyLeaderboardSection.hidden = false;
 
     const isGlobal = this.lobbyLeaderboardTab === 'global';
+    const isDedication = this.lobbyLeaderboardMetric === 'dedication';
+
     this.lobbyLbGlobalTabBtn.classList.toggle('is-active', isGlobal);
     this.lobbyLbGlobalTabBtn.setAttribute('aria-selected', String(isGlobal));
     this.lobbyLbLocalTabBtn.classList.toggle('is-active', !isGlobal);
     this.lobbyLbLocalTabBtn.setAttribute('aria-selected', String(!isGlobal));
 
+    this.lobbyLbMetricEloBtn.classList.toggle('is-active', !isDedication);
+    this.lobbyLbMetricEloBtn.setAttribute('aria-pressed', String(!isDedication));
+    this.lobbyLbMetricDedicationBtn.classList.toggle('is-active', isDedication);
+    this.lobbyLbMetricDedicationBtn.setAttribute(
+      'aria-pressed',
+      String(isDedication),
+    );
+
+    const isGlobalLoading = isDedication
+      ? cloud.globalDedicationLeaderboardLoading
+      : cloud.globalLeaderboardLoading;
     this.lobbyLbRefreshBtn.hidden = !isGlobal;
-    this.lobbyLbRefreshBtn.disabled = cloud.globalLeaderboardLoading;
-    this.lobbyLbRefreshBtn.textContent = cloud.globalLeaderboardLoading
+    this.lobbyLbRefreshBtn.disabled = isGlobalLoading;
+    this.lobbyLbRefreshBtn.textContent = isGlobalLoading
       ? '↻ Syncing...'
       : '↻ Refresh';
 
-    if (isGlobal) {
+    if (isGlobal && !isDedication) {
       const currentUid = cloud.user?.uid ?? '';
       const key =
-        'global|' +
+        'global|elo|' +
         currentUid +
         '|' +
         (cloud.globalLeaderboardLoading ? '1' : '0') +
@@ -4282,28 +4595,85 @@ export class GameUI {
       return;
     }
 
+    if (isGlobal && isDedication) {
+      const currentUid = cloud.user?.uid ?? '';
+      const key =
+        'global|dedication|' +
+        currentUid +
+        '|' +
+        (cloud.globalDedicationLeaderboardLoading ? '1' : '0') +
+        '|' +
+        (cloud.globalDedicationLeaderboardError ?? '') +
+        '|' +
+        cloud.globalDedicationLeaderboard
+          .map((r) =>
+            [
+              r.uid,
+              r.displayName,
+              String(r.dedicationPoints),
+              String(r.badgesCount),
+              String(r.questsCompleted),
+              String(r.currentElo),
+            ].join('\x1f'),
+          )
+          .join('\x1e');
+      if (key === this.lastLeaderboardKey) return;
+      this.lastLeaderboardKey = key;
+      this.renderGlobalDedicationRows(
+        cloud.globalDedicationLeaderboard,
+        cloud.user?.uid ?? null,
+        cloud.globalDedicationLeaderboardLoading,
+        cloud.globalDedicationLeaderboardError,
+      );
+      return;
+    }
+
+    if (!isDedication) {
+      const key =
+        'local|elo|' +
+        localEloRows
+          .map((r) =>
+            [
+              String(r.rank),
+              r.profileId,
+              r.name,
+              r.isActive ? '1' : '0',
+              String(r.currentElo),
+              String(r.peakElo),
+              String(r.wins),
+              String(r.draws),
+              String(r.losses),
+              String(r.winStreak),
+              r.hasSavedMatch ? '1' : '0',
+            ].join('\x1f'),
+          )
+          .join('\x1e');
+      if (key === this.lastLeaderboardKey) return;
+      this.lastLeaderboardKey = key;
+      this.renderLocalLeaderboardRows(localEloRows);
+      return;
+    }
+
     const key =
-      'local|' +
-      localRows
+      'local|dedication|' +
+      localDedicationRows
         .map((r) =>
           [
             String(r.rank),
             r.profileId,
             r.name,
             r.isActive ? '1' : '0',
+            String(r.dedicationPoints),
+            String(r.badgesCount),
+            String(r.questsCompleted),
             String(r.currentElo),
-            String(r.peakElo),
-            String(r.wins),
-            String(r.draws),
-            String(r.losses),
-            String(r.winStreak),
             r.hasSavedMatch ? '1' : '0',
           ].join('\x1f'),
         )
         .join('\x1e');
     if (key === this.lastLeaderboardKey) return;
     this.lastLeaderboardKey = key;
-    this.renderLocalLeaderboardRows(localRows);
+    this.renderLocalDedicationRows(localDedicationRows);
   }
 
   private syncCapturedTray(
@@ -4383,7 +4753,6 @@ export class GameUI {
 
     this.lobbyOverlay.hidden = !state.inLobby;
     if (!state.inLobby) {
-      this.disarmResetElo();
       this.disarmDeleteProfile();
       this.closeDeleteAccountPanel();
       this.closeProfileForms();
@@ -4391,7 +4760,11 @@ export class GameUI {
 
     this.syncCloudBar(state.cloud);
     this.syncProfileChips(state);
-    this.syncLeaderboard(state.leaderboard, state.cloud);
+    this.syncLeaderboard(
+      state.leaderboard,
+      state.dedicationLeaderboard,
+      state.cloud,
+    );
     this.syncGoalsPanel(state);
 
     const is2D = state.viewMode === '2d';
@@ -5392,30 +5765,43 @@ export class GameUI {
   }
 
   private syncGoalsPanel(state: GameUIState): void {
-    const { goals, dailyQuest } = state;
+    const { goals, activeDailyQuest, activeWeeklyQuest } = state;
     this.lastGoalsSummary = goals;
 
-    // 1. Rank Ladder Card
-    const { rank } = goals;
+    const ctasDisabled =
+      state.viewMode === '3d' && (state.isLoading || Boolean(state.loadError));
+
+    // 1. Performance Rank Card
+    const { rank, dedication } = goals;
     this.goalsRankTitle.textContent = rank.currentRank.label;
     this.goalsRankElo.textContent = `${rank.currentElo} Elo`;
     this.goalsRankProgress.textContent = rank.nextRank
       ? `${rank.currentElo} / ${rank.nextRank.minElo} Elo · Next: ${rank.nextRank.label}`
-      : 'Top Rank Reached!';
+      : LOBBY_GOALS_COPY.topRankLabel;
     this.goalsRankFill.style.width = `${Math.round(rank.progressRatio * 100)}%`;
 
-    // 2. Peaceful Today's Quest Card
-    this.syncDailyQuestCard(dailyQuest);
+    // 2. Dedication Tier Card
+    this.goalsDedicationTitle.textContent = dedication.currentTier.label;
+    this.goalsDedicationPts.textContent = `${dedication.totalPoints} ${LOBBY_GOALS_COPY.ptsUnit}`;
+    this.goalsDedicationProgress.textContent = dedication.nextTier
+      ? `${dedication.totalPoints} / ${dedication.nextTier.minPoints} ${LOBBY_GOALS_COPY.ptsUnit} · Next: ${dedication.nextTier.label}`
+      : `${LOBBY_GOALS_COPY.topDedicationPrefix} · ${dedication.badgesUnlocked} ${LOBBY_GOALS_COPY.badgesWord}`;
+    this.goalsDedicationFill.style.width = `${Math.round(dedication.progressRatio * 100)}%`;
 
-    // 3. 3 Active Next Goal Cards
-    const ctasDisabled =
-      state.viewMode === '3d' && (state.isLoading || Boolean(state.loadError));
+    // 3. Daily & Weekly Quest Cards
+    this.syncQuestCard(activeDailyQuest, ctasDisabled, 'daily');
+    this.syncQuestCard(activeWeeklyQuest, ctasDisabled, 'weekly');
+
+    // 4. 4 Active Next Goal Cards
     for (const track of GOAL_TRACK_ORDER) {
       const refs = this.nextGoalCards.get(track);
       if (!refs) continue;
       const next = goals.nextByTrack[track];
       if (next) {
         refs.card.classList.remove('is-complete');
+        refs.badgeTierEl.hidden = false;
+        refs.badgeTierEl.className = `goals-badge-tier is-${next.badgeTier}`;
+        refs.badgeTierEl.textContent = `${BADGE_TIER_LABELS[next.badgeTier]} · +${next.points}`;
         refs.counterEl.textContent = `${next.displayCurrent} / ${next.target}`;
         refs.titleEl.textContent = next.title;
         refs.descEl.textContent = next.description;
@@ -5424,9 +5810,10 @@ export class GameUI {
         refs.currentAction = next.cta;
       } else {
         refs.card.classList.add('is-complete');
+        refs.badgeTierEl.hidden = true;
         refs.counterEl.textContent = `${goals.tracks[track].totalCount} / ${goals.tracks[track].totalCount}`;
-        refs.titleEl.textContent = `All ${GOAL_TRACK_LABELS[track]} Goals Complete!`;
-        refs.descEl.textContent = `Every ${GOAL_TRACK_LABELS[track].toLowerCase()} milestone unlocked.`;
+        refs.titleEl.textContent = `All ${GOAL_TRACK_LABELS[track]} Badges Unlocked!`;
+        refs.descEl.textContent = `Every ${GOAL_TRACK_LABELS[track].toLowerCase()} badge unlocked.`;
         refs.fillEl.style.width = '100%';
         refs.ctaBtn.textContent = 'Practice';
         refs.currentAction = DEFAULT_TRACK_CTA_ACTION[track];
@@ -5434,36 +5821,59 @@ export class GameUI {
       refs.ctaBtn.disabled = ctasDisabled;
     }
 
-    // 4. Expandable All Goals
+    // 5. Expandable Achievement Badges Wall
     this.updateToggleAllGoalsLabel(goals);
     if (this.allGoalsExpanded) {
       this.renderAllGoalsList(goals);
     }
   }
 
-  private syncDailyQuestCard(quest: ProfileDailyQuest): void {
-    this.dailyQuestCard.dataset.completed = String(quest.completed);
-    this.dailyQuestProgress.textContent = quest.completed
-      ? 'Done for Today ✓'
-      : `${quest.displayPoints} / ${quest.targetPoints}`;
-    const ratio =
-      quest.targetPoints > 0
-        ? Math.min(1, quest.displayPoints / quest.targetPoints)
-        : 1;
-    this.dailyQuestFill.style.width = `${Math.round(ratio * 100)}%`;
-    this.dailyQuestSubtitle.textContent = quest.completed
-      ? 'Great session! Come back anytime.'
-      : 'Puzzle +1 · Opening +2 · Match +3';
+  private syncQuestCard(
+    quest: ActiveQuestViewModel,
+    ctasDisabled: boolean,
+    kind: 'daily' | 'weekly',
+  ): void {
+    const isDaily = kind === 'daily';
+    const card = isDaily ? this.dailyQuestCard : this.weeklyQuestCard;
+    const rewardEl = isDaily ? this.dailyQuestReward : this.weeklyQuestReward;
+    const progressEl = isDaily
+      ? this.dailyQuestProgress
+      : this.weeklyQuestProgress;
+    const titleEl = isDaily ? this.dailyQuestTitle : this.weeklyQuestTitle;
+    const descEl = isDaily ? this.dailyQuestDesc : this.weeklyQuestDesc;
+    const fillEl = isDaily ? this.dailyQuestFill : this.weeklyQuestFill;
+    const ctaBtn = isDaily ? this.dailyQuestCtaBtn : this.weeklyQuestCtaBtn;
+
+    card.dataset.completed = String(quest.completed);
+    rewardEl.textContent = `+${quest.rewardPoints} ${LOBBY_GOALS_COPY.ptsUnit}`;
+    progressEl.textContent = quest.completed
+      ? LOBBY_GOALS_COPY.questDoneShort
+      : `${quest.displayProgress} / ${quest.target}`;
+    titleEl.textContent = quest.title;
+    descEl.textContent = quest.description;
+    fillEl.style.width = `${Math.round(quest.progressRatio * 100)}%`;
+    ctaBtn.textContent = quest.completed
+      ? LOBBY_GOALS_COPY.questCompletedCta
+      : quest.ctaLabel;
+    ctaBtn.disabled = quest.completed || ctasDisabled;
+
+    if (isDaily) {
+      this.currentDailyQuestAction = quest.cta;
+    } else {
+      this.currentWeeklyQuestAction = quest.cta;
+    }
   }
 
   private updateToggleAllGoalsLabel(goals: GoalsSummary): void {
     const arrow = this.allGoalsExpanded ? '▴' : '▾';
-    this.toggleAllGoalsBtn.textContent = `All Goals (${goals.completedCount} / ${goals.totalCount}) ${arrow}`;
+    this.toggleAllGoalsBtn.textContent = `${LOBBY_GOALS_COPY.allBadgesLabel} (${goals.completedCount} / ${goals.totalCount}) ${arrow}`;
   }
 
   private renderAllGoalsList(goals: GoalsSummary): void {
     const key = goals.allMilestones
-      .map((m) => `${m.id}:${m.status}:${m.displayCurrent}`)
+      .map(
+        (m) => `${m.id}:${m.status}:${m.displayCurrent}:${m.badgeTier}:${m.points}`,
+      )
       .join('|');
     if (key === this.lastAllGoalsKey) return;
     this.lastAllGoalsKey = key;
@@ -5494,10 +5904,20 @@ export class GameUI {
         statusIcon.setAttribute('aria-hidden', 'true');
 
         const copy = el('div', 'goals-milestone-copy');
-        copy.append(
-          el('div', 'goals-milestone-title', m.title),
-          el('div', 'goals-milestone-desc', m.description),
+        const titleRow = el('div', 'goals-milestone-title-row');
+        const titleEl = el('span', 'goals-milestone-title', m.title);
+        const tierPill = el(
+          'span',
+          `goals-badge-tier is-${m.badgeTier}`,
+          BADGE_TIER_LABELS[m.badgeTier],
         );
+        const ptsEl = el(
+          'span',
+          'goals-milestone-pts',
+          `+${m.points} ${LOBBY_GOALS_COPY.ptsUnit}`,
+        );
+        titleRow.append(titleEl, tierPill, ptsEl);
+        copy.append(titleRow, el('div', 'goals-milestone-desc', m.description));
 
         const prog = el(
           'span',
@@ -5564,9 +5984,6 @@ export class GameUI {
       }
       if (this.resignArmed) {
         this.disarmResign();
-      }
-      if (this.resetEloArmed) {
-        this.disarmResetElo();
       }
       if (this.deleteProfileArmed) {
         this.disarmDeleteProfile();
