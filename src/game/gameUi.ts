@@ -34,13 +34,25 @@ import type {
   ChessColor,
   PieceKind,
   PromotionPiece,
+  SquareName,
 } from '../chess/types';
+import type { ViewMode } from '../chess/viewMode';
+import {
+  GOAL_TRACK_LABELS,
+  GOAL_TRACK_ORDER,
+  type GoalCtaAction,
+  type GoalTrack,
+  type GoalsSummary,
+  type ProfileDailyQuest,
+} from '../chess/goals';
 import type {
   CloudUIState,
   EnterArenaConfig,
   GameUIState,
   PromotionRequest,
 } from './ChessGameApp';
+import { Board2D } from './Board2D';
+import { createPieceSvgElement } from './pieceSvgs';
 import type { GlobalLeaderboardEntry } from '../cloud/cloudMerge';
 import type { CameraPreset, VisualQuality } from './types';
 
@@ -96,6 +108,12 @@ export interface GameUIHandlers {
   onSignOutGoogle: () => void;
   onDeleteCloudAccount: (clearLocalProfile: boolean) => void;
   onRefreshGlobalLeaderboard: () => void;
+  onSetViewMode: (mode: ViewMode) => void;
+  onCancel3DLoading: () => void;
+  onDismissViewModeNotice: () => void;
+  onBoard2DSquareTap: (square: SquareName) => void;
+  onDismissActiveCelebration: () => void;
+  onExecuteGoalAction: (action: GoalCtaAction) => void;
 }
 
 const CAMERA_PRESET_ITEMS: ReadonlyArray<{ preset: CameraPreset; label: string }> = [
@@ -106,7 +124,24 @@ const CAMERA_PRESET_ITEMS: ReadonlyArray<{ preset: CameraPreset; label: string }
 ];
 
 const CONFIRM_DISARM_MS = 4000;
+const CELEBRATION_AUTODISMISS_MS = 4000;
 const MAX_BACKUP_FILE_BYTES = 2 * 1024 * 1024;
+
+const DEFAULT_TRACK_CTA_ACTION: Record<GoalTrack, GoalCtaAction> = {
+  arena: 'arena',
+  tactics: 'puzzle_library',
+  openings: 'opening_drill',
+};
+
+interface NextGoalCardRefs {
+  card: HTMLElement;
+  counterEl: HTMLElement;
+  titleEl: HTMLElement;
+  descEl: HTMLElement;
+  fillEl: HTMLElement;
+  ctaBtn: HTMLButtonElement;
+  currentAction: GoalCtaAction;
+}
 
 const PIECE_KIND_LABELS: Record<PieceKind, string> = {
   p: 'Pawn',
@@ -327,12 +362,47 @@ function getDisplayInitial(name: string): string {
 }
 
 export class GameUI {
+  private readonly shell: HTMLElement;
   private readonly handlers: GameUIHandlers;
+
+  // 2D Classic Board Stage & Play Column
+  private readonly board2dStage: HTMLElement;
+  private readonly board2d: Board2D;
+  private readonly board2dOppDot: HTMLElement;
+  private readonly board2dOppName: HTMLElement;
+  private readonly board2dOppCaptured: HTMLElement;
+  private readonly board2dOppAdv: HTMLElement;
+  private readonly board2dTimer: HTMLElement;
+  private readonly board2dSelfDot: HTMLElement;
+  private readonly board2dSelfName: HTMLElement;
+  private readonly board2dSelfCaptured: HTMLElement;
+  private readonly board2dSelfAdv: HTMLElement;
+  private readonly board2dRecentMoves: HTMLElement;
+  private readonly board2dArenaFooter: HTMLElement;
+  private readonly board2dStatusCard: HTMLElement;
+  private readonly board2dHintBtn: HTMLButtonElement;
+  private readonly board2dUndoBtn: HTMLButtonElement;
+  private readonly board2dNewGameBtn: HTMLButtonElement;
+
+  // Lazy 3D Loading & Offline Fallback Banners
+  private readonly view3dLoadingBanner: HTMLElement;
+  private readonly view3dLoadingLabel: HTMLElement;
+  private readonly view3dLoadingBarFill: HTMLElement;
+  private readonly view3dErrorBanner: HTMLElement;
+  private readonly view3dErrorText: HTMLElement;
+
+  // In-Game Celebration Toast
+  private readonly celebrationToast: HTMLElement;
+  private readonly celebrationBadgeEl: HTMLElement;
+  private readonly celebrationTitleEl: HTMLElement;
+  private readonly celebrationSubtitleEl: HTMLElement;
 
   // Overlap-free Flex HUD root & Topbar (hidden while in Lobby)
   private readonly hudRoot: HTMLElement;
   private readonly topbar: HTMLElement;
   private readonly hudFlow: HTMLElement;
+  private readonly mobile2dLobbyBtn: HTMLButtonElement;
+  private readonly viewModeToggleBtn: HTMLButtonElement;
   private readonly mobileTurnChip: HTMLElement;
   private readonly mobileTurnDot: HTMLElement;
   private readonly mobileTurnLabel: HTMLElement;
@@ -401,10 +471,25 @@ export class GameUI {
 
   // Themed Loading & Lobby overlay
   private readonly lobbyOverlay: HTMLElement;
+  private readonly lobbyView3dBtn: HTMLButtonElement;
+  private readonly lobbyView2dBtn: HTMLButtonElement;
   private readonly lobbyLoadingSection: HTMLElement;
   private readonly loadingLabel: HTMLElement;
   private readonly loadingBarFill: HTMLElement;
   private readonly loadingError: HTMLElement;
+  private readonly lobbyFallback2dBtn: HTMLButtonElement;
+  // Goals & Quests Lobby Panel
+  private readonly goalsRankTitle: HTMLElement;
+  private readonly goalsRankElo: HTMLElement;
+  private readonly goalsRankProgress: HTMLElement;
+  private readonly goalsRankFill: HTMLElement;
+  private readonly dailyQuestCard: HTMLElement;
+  private readonly dailyQuestProgress: HTMLElement;
+  private readonly dailyQuestFill: HTMLElement;
+  private readonly dailyQuestSubtitle: HTMLElement;
+  private readonly nextGoalCards = new Map<GoalTrack, NextGoalCardRefs>();
+  private readonly toggleAllGoalsBtn: HTMLButtonElement;
+  private readonly goalsAllList: HTMLElement;
   private readonly lobbyProfilesSection: HTMLElement;
   private readonly lobbyProfileChips: HTMLElement;
   private readonly addProfileBtn: HTMLButtonElement;
@@ -579,6 +664,7 @@ export class GameUI {
   private readonly puzzleRushAgainBtn: HTMLButtonElement;
   private readonly puzzleRushToLibraryBtn: HTMLButtonElement;
 
+  private currentViewMode: ViewMode = '3d';
   private currentPlayerColor: ChessColor = 'w';
   private currentDifficulty: AIDifficulty = 'tactical';
   private currentQuality: VisualQuality = 'high';
@@ -586,6 +672,11 @@ export class GameUI {
   private currentInOpeningTrainer = false;
   private currentInPuzzleTrainer = false;
   private currentShowEndgameOverlay = false;
+  private allGoalsExpanded = false;
+  private lastAllGoalsKey = '';
+  private lastGoalsSummary: GoalsSummary | null = null;
+  private lastCelebrationKey = '';
+  private celebrationTimer: number | null = null;
   private currentActiveProfileId = 'profile_default';
   private currentActiveProfileName = 'Player 1';
   private lobbySelectedColor: ChessColor = 'w';
@@ -627,12 +718,119 @@ export class GameUI {
   private profileFeedbackTimer: number | null = null;
 
   constructor(rootOverlayHost: HTMLElement, handlers: GameUIHandlers) {
+    this.shell = rootOverlayHost;
     this.handlers = handlers;
 
     // 1. Subtle CSS Cinematic Vignette (pointer-events: none)
     const vignette = el('div', 'arena-vignette');
     vignette.setAttribute('aria-hidden', 'true');
     rootOverlayHost.append(vignette);
+
+    // 1b. 2D Classic Board Stage (mounted right after canvas/vignette)
+    this.board2dStage = el('section', 'board2d-stage');
+    this.board2dStage.dataset.testid = 'board-2d-stage';
+    this.board2dStage.setAttribute('aria-label', '2D Classic Chess Board');
+    this.board2dStage.hidden = true;
+
+    const board2dColumn = el('div', 'board2d-play-column');
+
+    // Opponent Player Bar
+    const oppBar = el('div', 'board2d-player-bar is-opponent');
+    const oppLeft = el('div', 'board2d-player-identity');
+    this.board2dOppDot = el('span', 'board2d-player-dot is-black');
+    this.board2dOppDot.setAttribute('aria-hidden', 'true');
+    this.board2dOppName = el('span', 'board2d-player-name', 'Black · Tactical 1400');
+    oppLeft.append(this.board2dOppDot, this.board2dOppName);
+
+    const oppRight = el('div', 'board2d-player-meta');
+    const oppCapWrap = el('div', 'board2d-captured-summary');
+    this.board2dOppCaptured = el('span', 'board2d-captured-glyphs', '');
+    this.board2dOppAdv = el('span', 'board2d-material-adv', '');
+    this.board2dOppAdv.hidden = true;
+    oppCapWrap.append(this.board2dOppCaptured, this.board2dOppAdv);
+    this.board2dTimer = el('span', 'board2d-match-timer', '00:00');
+    oppRight.append(oppCapWrap, this.board2dTimer);
+    oppBar.append(oppLeft, oppRight);
+
+    // Square 2D Board Frame
+    const board2dFrame = el('div', 'board2d-board-frame');
+    this.board2d = new Board2D(board2dFrame, (sq) => {
+      this.handlers.onBoard2DSquareTap(sq);
+    });
+
+    // Self Player Bar
+    const selfBar = el('div', 'board2d-player-bar is-self');
+    const selfLeft = el('div', 'board2d-player-identity');
+    this.board2dSelfDot = el('span', 'board2d-player-dot is-white');
+    this.board2dSelfDot.setAttribute('aria-hidden', 'true');
+    this.board2dSelfName = el('span', 'board2d-player-name', 'Player 1');
+    selfLeft.append(this.board2dSelfDot, this.board2dSelfName);
+
+    const selfRight = el('div', 'board2d-player-meta');
+    const selfCapWrap = el('div', 'board2d-captured-summary');
+    this.board2dSelfCaptured = el('span', 'board2d-captured-glyphs', '');
+    this.board2dSelfAdv = el('span', 'board2d-material-adv', '');
+    this.board2dSelfAdv.hidden = true;
+    selfCapWrap.append(this.board2dSelfCaptured, this.board2dSelfAdv);
+    this.board2dRecentMoves = el('span', 'board2d-recent-moves', '');
+    this.board2dRecentMoves.hidden = true;
+    selfRight.append(selfCapWrap, this.board2dRecentMoves);
+    selfBar.append(selfLeft, selfRight);
+
+    // Arena-Only Footer (Status Card + 3 Tactile Beveled Buttons)
+    this.board2dArenaFooter = el('div', 'board2d-arena-footer');
+    this.board2dStatusCard = el(
+      'div',
+      'board2d-status-card',
+      'Your turn (White)',
+    );
+    this.board2dStatusCard.dataset.testid = 'board2d-status-card';
+    this.board2dStatusCard.setAttribute('role', 'status');
+    this.board2dStatusCard.setAttribute('aria-live', 'polite');
+
+    const board2dActionBar = el('div', 'board2d-action-bar');
+    board2dActionBar.dataset.testid = 'board2d-action-bar';
+
+    this.board2dHintBtn = el('button', 'board2d-action-btn is-hint', 'Hint');
+    this.board2dHintBtn.type = 'button';
+    this.board2dHintBtn.dataset.testid = 'board2d-btn-hint';
+    this.board2dHintBtn.addEventListener('click', () => {
+      this.handlers.onTriggerAIMove();
+    });
+
+    this.board2dUndoBtn = el('button', 'board2d-action-btn is-secondary', 'Undo');
+    this.board2dUndoBtn.type = 'button';
+    this.board2dUndoBtn.dataset.testid = 'board2d-btn-undo';
+    this.board2dUndoBtn.addEventListener('click', () => {
+      this.handlers.onUndo();
+    });
+
+    this.board2dNewGameBtn = el(
+      'button',
+      'board2d-action-btn is-primary',
+      'New Game',
+    );
+    this.board2dNewGameBtn.type = 'button';
+    this.board2dNewGameBtn.dataset.testid = 'board2d-btn-new-game';
+    this.board2dNewGameBtn.addEventListener('click', () => {
+      this.disarmResign();
+      this.handlers.onNewGame();
+    });
+
+    board2dActionBar.append(
+      this.board2dHintBtn,
+      this.board2dUndoBtn,
+      this.board2dNewGameBtn,
+    );
+    this.board2dArenaFooter.append(this.board2dStatusCard, board2dActionBar);
+
+    board2dColumn.append(
+      oppBar,
+      board2dFrame,
+      selfBar,
+      this.board2dArenaFooter,
+    );
+    this.board2dStage.append(board2dColumn);
 
     // 2. Overlap-Free Flex Arena HUD Root (Topbar + Flow Area)
     this.hudRoot = el('div', 'arena-hud-root is-hud-hidden');
@@ -643,6 +841,18 @@ export class GameUI {
 
     const leftCluster = el('div', 'topbar-cluster topbar-left');
     const mobileHeaderRow = el('div', 'topbar-mobile-header');
+
+    this.mobile2dLobbyBtn = el('button', 'game-btn btn-2d-lobby', '←');
+    this.mobile2dLobbyBtn.type = 'button';
+    this.mobile2dLobbyBtn.dataset.testid = 'btn-2d-lobby';
+    this.mobile2dLobbyBtn.setAttribute('aria-label', 'Back to Lobby');
+    this.mobile2dLobbyBtn.title = 'Back to Lobby';
+    this.mobile2dLobbyBtn.addEventListener('click', () => {
+      this.disarmResign();
+      this.setMobileDrawerOpen(false);
+      this.handlers.onOpenLobby();
+    });
+
     const brand = el('div', 'arena-brand');
     const brandDot = el('span', 'arena-brand-dot');
     brandDot.setAttribute('aria-hidden', 'true');
@@ -667,6 +877,18 @@ export class GameUI {
       this.handlers.onToggleMute();
     });
 
+    this.viewModeToggleBtn = el('button', 'game-btn game-btn-view-mode', '2D');
+    this.viewModeToggleBtn.type = 'button';
+    this.viewModeToggleBtn.dataset.testid = 'btn-view-mode';
+    this.viewModeToggleBtn.setAttribute('aria-label', 'Switch to 2D Classic');
+    this.viewModeToggleBtn.setAttribute('aria-busy', 'false');
+    this.viewModeToggleBtn.title = 'Switch Board View Mode';
+    this.viewModeToggleBtn.addEventListener('click', () => {
+      if (this.viewModeToggleBtn.disabled) return;
+      const nextMode: ViewMode = this.currentViewMode === '3d' ? '2d' : '3d';
+      this.handlers.onSetViewMode(nextMode);
+    });
+
     this.mobileMenuToggleBtn = el('button', 'game-btn mobile-menu-toggle', '☰ Menu');
     this.mobileMenuToggleBtn.type = 'button';
     this.mobileMenuToggleBtn.dataset.testid = 'mobile-menu-toggle';
@@ -679,9 +901,10 @@ export class GameUI {
     mobileHeaderMeta.append(
       this.mobileTurnChip,
       this.mobileQuickMuteBtn,
+      this.viewModeToggleBtn,
       this.mobileMenuToggleBtn,
     );
-    mobileHeaderRow.append(brand, mobileHeaderMeta);
+    mobileHeaderRow.append(this.mobile2dLobbyBtn, brand, mobileHeaderMeta);
 
     const navCluster = el('div', 'topbar-nav-items');
 
@@ -990,7 +1213,7 @@ export class GameUI {
     centerStack.append(this.statusPill, this.telemetryStrip);
     this.hudFlow.append(this.capturedTray, centerStack);
     this.hudRoot.append(this.topbar, this.hudFlow);
-    rootOverlayHost.append(this.hudRoot);
+    rootOverlayHost.append(this.hudRoot, this.board2dStage);
 
     // 5. Bottom-Left Compact Camera & Visual Pills
     this.cameraBar = el('div', 'camera-bar is-hud-hidden');
@@ -1444,6 +1667,39 @@ export class GameUI {
 
     lobbyHeader.append(lobbyHeaderTop, lobbyTagline, this.lobbyCloudBar);
 
+    // Lobby View Mode Segmented Switch (3D Sanctum vs 2D Classic)
+    const lobbyViewModeGroup = el('div', 'lobby-view-mode');
+    lobbyViewModeGroup.dataset.testid = 'lobby-view-mode';
+    lobbyViewModeGroup.setAttribute('role', 'group');
+    lobbyViewModeGroup.setAttribute('aria-label', 'Board View Mode');
+
+    this.lobbyView3dBtn = el('button', 'lobby-view-option is-3d is-active');
+    this.lobbyView3dBtn.type = 'button';
+    this.lobbyView3dBtn.dataset.testid = 'lobby-view-3d';
+    this.lobbyView3dBtn.setAttribute('aria-pressed', 'true');
+    this.lobbyView3dBtn.setAttribute('aria-busy', 'false');
+    this.lobbyView3dBtn.append(
+      el('span', 'lobby-view-option-title', '3D Sanctum'),
+      el('span', 'lobby-view-option-sub', 'Cathedral & VFX'),
+    );
+    this.lobbyView3dBtn.addEventListener('click', () => {
+      this.handlers.onSetViewMode('3d');
+    });
+
+    this.lobbyView2dBtn = el('button', 'lobby-view-option is-2d');
+    this.lobbyView2dBtn.type = 'button';
+    this.lobbyView2dBtn.dataset.testid = 'lobby-view-2d';
+    this.lobbyView2dBtn.setAttribute('aria-pressed', 'false');
+    this.lobbyView2dBtn.append(
+      el('span', 'lobby-view-option-title', '2D Classic'),
+      el('span', 'lobby-view-option-sub', 'Crisp · Mobile Ready'),
+    );
+    this.lobbyView2dBtn.addEventListener('click', () => {
+      this.handlers.onSetViewMode('2d');
+    });
+
+    lobbyViewModeGroup.append(this.lobbyView3dBtn, this.lobbyView2dBtn);
+
     // Loading progress inside Lobby card
     this.lobbyLoadingSection = el('div', 'lobby-loading');
     this.lobbyLoadingSection.dataset.testid = 'game-loading';
@@ -1453,10 +1709,159 @@ export class GameUI {
     progressTrack.append(this.loadingBarFill);
     this.loadingError = el('div', 'game-loading-error');
     this.loadingError.hidden = true;
+    this.lobbyFallback2dBtn = el(
+      'button',
+      'lobby-pill lobby-fallback-2d-btn',
+      'Switch to 2D Classic',
+    );
+    this.lobbyFallback2dBtn.type = 'button';
+    this.lobbyFallback2dBtn.dataset.testid = 'btn-lobby-fallback-2d';
+    this.lobbyFallback2dBtn.hidden = true;
+    this.lobbyFallback2dBtn.addEventListener('click', () => {
+      this.handlers.onSetViewMode('2d');
+    });
     this.lobbyLoadingSection.append(
       this.loadingLabel,
       progressTrack,
       this.loadingError,
+      this.lobbyFallback2dBtn,
+    );
+
+    // Goals & Quests Section (visible in BOTH 3D and 2D Lobby)
+    const goalsPanel = el('section', 'goals-panel');
+    goalsPanel.dataset.testid = 'goals-panel';
+    goalsPanel.setAttribute('aria-label', 'Rank, Today Quest, and Goals');
+
+    const goalsTopGrid = el('div', 'goals-top-grid');
+
+    // Rank Ladder Card
+    const rankCard = el('div', 'goals-card goals-rank-card');
+    rankCard.dataset.testid = 'goals-rank-card';
+    const rankHead = el('div', 'goals-card-head');
+    const rankTitleWrap = el('div', 'goals-rank-title-wrap');
+    const rankBadge = el('span', 'goals-rank-badge', 'RANK');
+    this.goalsRankTitle = el('span', 'goals-rank-title', 'Pawn');
+    this.goalsRankTitle.dataset.testid = 'goals-rank-title';
+    rankTitleWrap.append(rankBadge, this.goalsRankTitle);
+    this.goalsRankElo = el('span', 'goals-rank-elo', '0 Elo');
+    rankHead.append(rankTitleWrap, this.goalsRankElo);
+
+    this.goalsRankProgress = el(
+      'div',
+      'goals-rank-progress',
+      '0 / 100 Elo · Next: Squire',
+    );
+    this.goalsRankProgress.dataset.testid = 'goals-rank-progress';
+    const rankTrack = el('div', 'goals-progress-track');
+    this.goalsRankFill = el('div', 'goals-progress-fill is-rank');
+    rankTrack.append(this.goalsRankFill);
+    rankCard.append(rankHead, this.goalsRankProgress, rankTrack);
+
+    // Peaceful Today's Quest Card
+    this.dailyQuestCard = el('div', 'goals-card goals-daily-card');
+    this.dailyQuestCard.dataset.testid = 'daily-quest-card';
+    this.dailyQuestCard.dataset.completed = 'false';
+    const questHead = el('div', 'goals-card-head');
+    const questTitle = el('span', 'goals-daily-title', "Today's Quest");
+    this.dailyQuestProgress = el('span', 'goals-daily-progress', '0 / 3');
+    this.dailyQuestProgress.dataset.testid = 'daily-quest-progress';
+    questHead.append(questTitle, this.dailyQuestProgress);
+
+    const questTrack = el('div', 'goals-progress-track');
+    this.dailyQuestFill = el('div', 'goals-progress-fill is-quest');
+    questTrack.append(this.dailyQuestFill);
+
+    this.dailyQuestSubtitle = el(
+      'div',
+      'goals-daily-subtitle',
+      'Puzzle +1 · Opening +2 · Match +3',
+    );
+    this.dailyQuestCard.append(questHead, questTrack, this.dailyQuestSubtitle);
+
+    goalsTopGrid.append(rankCard, this.dailyQuestCard);
+
+    // 3 Active Next Goal Cards
+    const nextGoalsGrid = el('div', 'goals-next-grid');
+    for (const track of GOAL_TRACK_ORDER) {
+      const card = el('div', `goals-next-card is-${track}`);
+      card.dataset.testid = `goals-next-${track}`;
+
+      const headRow = el('div', 'goals-next-head');
+      const catPill = el(
+        'span',
+        `goals-cat-pill is-${track}`,
+        GOAL_TRACK_LABELS[track].toUpperCase(),
+      );
+      const counterEl = el('span', 'goals-next-counter', '0 / 1');
+      headRow.append(catPill, counterEl);
+
+      const titleEl = el('div', 'goals-next-title', '');
+      const descEl = el('div', 'goals-next-desc', '');
+
+      const trackBar = el('div', 'goals-progress-track');
+      const fillEl = el('div', `goals-progress-fill is-${track}`);
+      trackBar.append(fillEl);
+
+      const ctaBtn = el('button', `goals-cta-btn is-${track}`, 'Go');
+      ctaBtn.type = 'button';
+      ctaBtn.dataset.testid = `btn-goal-go-${track}`;
+
+      const refs: NextGoalCardRefs = {
+        card,
+        counterEl,
+        titleEl,
+        descEl,
+        fillEl,
+        ctaBtn,
+        currentAction: DEFAULT_TRACK_CTA_ACTION[track],
+      };
+
+      ctaBtn.addEventListener('click', () => {
+        if (ctaBtn.disabled) return;
+        this.disarmResetElo();
+        this.handlers.onExecuteGoalAction(refs.currentAction);
+      });
+
+      card.append(headRow, titleEl, descEl, trackBar, ctaBtn);
+      nextGoalsGrid.append(card);
+      this.nextGoalCards.set(track, refs);
+    }
+
+    // Expandable All Goals (X / 24)
+    this.toggleAllGoalsBtn = el(
+      'button',
+      'goals-toggle-all-btn',
+      'All Goals (0 / 24) ▾',
+    );
+    this.toggleAllGoalsBtn.type = 'button';
+    this.toggleAllGoalsBtn.dataset.testid = 'btn-toggle-all-goals';
+    this.toggleAllGoalsBtn.setAttribute('aria-expanded', 'false');
+    this.toggleAllGoalsBtn.setAttribute('aria-controls', 'goals-all-list');
+    this.toggleAllGoalsBtn.addEventListener('click', () => {
+      this.allGoalsExpanded = !this.allGoalsExpanded;
+      this.toggleAllGoalsBtn.setAttribute(
+        'aria-expanded',
+        String(this.allGoalsExpanded),
+      );
+      this.goalsAllList.hidden = !this.allGoalsExpanded;
+      if (this.lastGoalsSummary) {
+        this.updateToggleAllGoalsLabel(this.lastGoalsSummary);
+        if (this.allGoalsExpanded) {
+          this.renderAllGoalsList(this.lastGoalsSummary);
+        }
+      }
+    });
+
+    this.goalsAllList = el('div', 'goals-all-list');
+    this.goalsAllList.id = 'goals-all-list';
+    this.goalsAllList.dataset.testid = 'goals-all-list';
+    this.goalsAllList.hidden = true;
+
+    goalsPanel.append(
+      goalsTopGrid,
+      nextGoalsGrid,
+      this.toggleAllGoalsBtn,
+      this.goalsAllList,
     );
 
     // Lobby Player Profile Switcher & Management
@@ -1958,7 +2363,9 @@ export class GameUI {
 
     lobbyCard.append(
       lobbyHeader,
+      lobbyViewModeGroup,
       this.lobbyLoadingSection,
+      goalsPanel,
       this.lobbyProfilesSection,
       lobbyEloStrip,
       this.lobbyLeaderboardSection,
@@ -2784,6 +3191,104 @@ export class GameUI {
     );
     rootOverlayHost.append(this.puzzleHud);
 
+    // 12. Lazy 3D Loading & Offline Fallback Banners
+    this.view3dLoadingBanner = el(
+      'div',
+      'view-3d-banner view-3d-loading-banner',
+    );
+    this.view3dLoadingBanner.dataset.testid = 'view-3d-loading-banner';
+    this.view3dLoadingBanner.setAttribute('role', 'status');
+    this.view3dLoadingBanner.setAttribute('aria-live', 'polite');
+    this.view3dLoadingBanner.hidden = true;
+
+    const loadBannerBody = el('div', 'view-3d-banner-body');
+    this.view3dLoadingLabel = el(
+      'div',
+      'view-3d-banner-text',
+      'Loading 3D Sanctum (0 / 12)...',
+    );
+    const loadBannerTrack = el('div', 'view-3d-progress-track');
+    this.view3dLoadingBarFill = el('div', 'view-3d-progress-fill');
+    this.view3dLoadingBarFill.dataset.testid = 'view-3d-loading-bar';
+    loadBannerTrack.append(this.view3dLoadingBarFill);
+    loadBannerBody.append(this.view3dLoadingLabel, loadBannerTrack);
+
+    const cancel3dBtn = el(
+      'button',
+      'view-3d-banner-btn is-secondary',
+      'Stay in 2D',
+    );
+    cancel3dBtn.type = 'button';
+    cancel3dBtn.dataset.testid = 'btn-cancel-3d-load';
+    cancel3dBtn.addEventListener('click', () => {
+      this.handlers.onCancel3DLoading();
+    });
+
+    this.view3dLoadingBanner.append(loadBannerBody, cancel3dBtn);
+    rootOverlayHost.append(this.view3dLoadingBanner);
+
+    this.view3dErrorBanner = el('div', 'view-3d-banner view-3d-error-banner');
+    this.view3dErrorBanner.dataset.testid = 'view-3d-error-banner';
+    this.view3dErrorBanner.setAttribute('role', 'alert');
+    this.view3dErrorBanner.hidden = true;
+
+    this.view3dErrorText = el('div', 'view-3d-banner-text', '');
+    const errorActions = el('div', 'view-3d-banner-actions');
+
+    const retry3dBtn = el('button', 'view-3d-banner-btn is-primary', 'Retry 3D');
+    retry3dBtn.type = 'button';
+    retry3dBtn.dataset.testid = 'btn-retry-3d-load';
+    retry3dBtn.addEventListener('click', () => {
+      this.handlers.onSetViewMode('3d');
+    });
+
+    const dismiss3dErrBtn = el(
+      'button',
+      'view-3d-banner-btn is-secondary',
+      'Dismiss',
+    );
+    dismiss3dErrBtn.type = 'button';
+    dismiss3dErrBtn.dataset.testid = 'btn-dismiss-3d-error';
+    dismiss3dErrBtn.addEventListener('click', () => {
+      this.handlers.onDismissViewModeNotice();
+    });
+
+    errorActions.append(retry3dBtn, dismiss3dErrBtn);
+    this.view3dErrorBanner.append(this.view3dErrorText, errorActions);
+    rootOverlayHost.append(this.view3dErrorBanner);
+
+    // 13. In-Game Celebration Toast
+    this.celebrationToast = el('div', 'celebration-toast');
+    this.celebrationToast.dataset.testid = 'celebration-toast';
+    this.celebrationToast.setAttribute('role', 'status');
+    this.celebrationToast.setAttribute('aria-live', 'polite');
+    this.celebrationToast.hidden = true;
+
+    const celIcon = el('span', 'celebration-toast-icon', '★');
+    celIcon.setAttribute('aria-hidden', 'true');
+
+    const celBody = el('div', 'celebration-toast-body');
+    this.celebrationBadgeEl = el('div', 'celebration-toast-badge', 'Milestone');
+    this.celebrationTitleEl = el('div', 'celebration-toast-title', '');
+    this.celebrationTitleEl.dataset.testid = 'celebration-toast-title';
+    this.celebrationSubtitleEl = el('div', 'celebration-toast-subtitle', '');
+    celBody.append(
+      this.celebrationBadgeEl,
+      this.celebrationTitleEl,
+      this.celebrationSubtitleEl,
+    );
+
+    const celCloseBtn = el('button', 'celebration-toast-close', '×');
+    celCloseBtn.type = 'button';
+    celCloseBtn.setAttribute('aria-label', 'Dismiss notification');
+    celCloseBtn.addEventListener('click', () => {
+      this.clearCelebrationTimer();
+      this.handlers.onDismissActiveCelebration();
+    });
+
+    this.celebrationToast.append(celIcon, celBody, celCloseBtn);
+    rootOverlayHost.append(this.celebrationToast);
+
     window.addEventListener('keydown', this.handleKeyDown);
     document.addEventListener('pointerdown', this.handleDocumentPointerDown);
   }
@@ -2799,8 +3304,15 @@ export class GameUI {
     for (const item of PROMOTION_CHOICES) {
       const glyphEl = this.promotionGlyphs.get(item.piece);
       if (glyphEl) {
-        glyphEl.textContent =
-          request.color === 'w' ? item.whiteGlyph : item.blackGlyph;
+        glyphEl.replaceChildren();
+        if (this.currentViewMode === '2d') {
+          glyphEl.append(
+            createPieceSvgElement(request.color, item.piece, 'promo-piece-svg'),
+          );
+        } else {
+          glyphEl.textContent =
+            request.color === 'w' ? item.whiteGlyph : item.blackGlyph;
+        }
       }
     }
 
@@ -2818,6 +3330,16 @@ export class GameUI {
     const prevPlayerColor = this.currentPlayerColor;
     const prevDifficulty = this.currentDifficulty;
 
+    this.currentViewMode = state.viewMode;
+    this.shell.dataset.viewMode = state.viewMode;
+    this.shell.dataset.activeScreen = state.inLobby
+      ? 'lobby'
+      : state.inOpeningTrainer
+        ? 'openings'
+        : state.inPuzzleTrainer
+          ? 'puzzles'
+          : 'arena';
+
     this.currentPlayerColor = state.playerColor;
     this.currentDifficulty = state.difficulty;
     this.currentQuality = state.quality;
@@ -2825,6 +3347,8 @@ export class GameUI {
     this.currentInOpeningTrainer = state.inOpeningTrainer;
     this.currentInPuzzleTrainer = state.inPuzzleTrainer;
     this.currentShowEndgameOverlay = state.showEndgameOverlay;
+
+    const blockedBy3DLoad = state.viewMode === '3d' && state.isLoading;
 
     const enteredOpeningTrainer =
       state.inOpeningTrainer &&
@@ -2887,13 +3411,27 @@ export class GameUI {
     this.cameraBar.classList.toggle('is-hud-hidden', hideArenaHud);
 
     // 1. Topbar controls (Opening Trainer / Puzzles vs Live Match)
+    this.viewModeToggleBtn.textContent = state.viewMode === '3d' ? '2D' : '3D';
+    this.viewModeToggleBtn.setAttribute(
+      'aria-label',
+      state.viewMode === '3d'
+        ? 'Switch to 2D Classic'
+        : 'Switch to 3D Sanctum',
+    );
+    this.viewModeToggleBtn.title =
+      state.viewMode === '3d'
+        ? 'Switch to 2D Classic'
+        : 'Switch to 3D Sanctum';
+    this.viewModeToggleBtn.disabled = state.isLoading3D;
+    this.viewModeToggleBtn.setAttribute('aria-busy', String(state.isLoading3D));
+
     this.openingsModeBtn.classList.toggle('is-active', state.inOpeningTrainer);
     this.openingsModeBtn.setAttribute('aria-pressed', String(state.inOpeningTrainer));
-    this.openingsModeBtn.disabled = state.isLoading;
+    this.openingsModeBtn.disabled = blockedBy3DLoad;
 
     this.puzzlesModeBtn.classList.toggle('is-active', state.inPuzzleTrainer);
     this.puzzlesModeBtn.setAttribute('aria-pressed', String(state.inPuzzleTrainer));
-    this.puzzlesModeBtn.disabled = state.isLoading;
+    this.puzzlesModeBtn.disabled = blockedBy3DLoad;
 
     this.trainerToArenaBtn.hidden = !inAnyTrainer;
     this.playSideBtn.hidden = inAnyTrainer;
@@ -2926,14 +3464,14 @@ export class GameUI {
     const resignDisabled =
       state.status.isGameOver ||
       state.status.moveCount === 0 ||
-      state.isLoading ||
+      blockedBy3DLoad ||
       state.inLobby;
     this.resignBtn.disabled = resignDisabled;
     if (resignDisabled) {
       this.disarmResign();
     }
 
-    this.newGameBtn.disabled = state.isLoading;
+    this.newGameBtn.disabled = blockedBy3DLoad;
 
     // Mute / SFX toggles (Topbar + Lobby header)
     this.muteBtn.classList.toggle('is-muted', state.isMuted);
@@ -3156,6 +3694,15 @@ export class GameUI {
 
     // 10. Tactics Puzzles & Puzzle Rush Overlay HUD
     this.syncPuzzleHud(state);
+
+    // 11. 2D Classic Board Stage
+    this.syncBoard2DStage(state);
+
+    // 12. Lazy 3D Loading & Offline Fallback Banners
+    this.syncView3DBanners(state);
+
+    // 13. In-Game Celebration Toast
+    this.syncCelebrationToast(state);
   }
 
   public destroy(): void {
@@ -3166,7 +3713,9 @@ export class GameUI {
     this.disarmResetElo();
     this.disarmDeleteProfile();
     this.clearProfileFeedbackTimer();
+    this.clearCelebrationTimer();
     this.finishPromotion(null);
+    this.board2d.destroy();
   }
 
   private isMobileViewport(): boolean {
@@ -3843,6 +4392,15 @@ export class GameUI {
     this.syncCloudBar(state.cloud);
     this.syncProfileChips(state);
     this.syncLeaderboard(state.leaderboard, state.cloud);
+    this.syncGoalsPanel(state);
+
+    const is2D = state.viewMode === '2d';
+    this.lobbyView3dBtn.classList.toggle('is-active', !is2D);
+    this.lobbyView3dBtn.setAttribute('aria-pressed', String(!is2D));
+    this.lobbyView3dBtn.disabled = state.isLoading3D;
+    this.lobbyView3dBtn.setAttribute('aria-busy', String(state.isLoading3D));
+    this.lobbyView2dBtn.classList.toggle('is-active', is2D);
+    this.lobbyView2dBtn.setAttribute('aria-pressed', String(is2D));
 
     const canDelete = state.profiles.length > 1;
     this.deleteProfileBtn.disabled = !canDelete;
@@ -3864,14 +4422,20 @@ export class GameUI {
     this.lobbyQualityBtn.classList.toggle('is-active', isHighQuality);
     this.lobbyQualityBtn.setAttribute('aria-pressed', String(isHighQuality));
 
-    if (state.loadError) {
+    if (is2D) {
+      this.lobbyLoadingSection.hidden = true;
+      this.loadingError.hidden = true;
+      this.lobbyFallback2dBtn.hidden = true;
+    } else if (state.loadError) {
       this.lobbyLoadingSection.hidden = false;
       this.loadingLabel.textContent = 'Asset Loading Failed';
       this.loadingError.textContent = state.loadError;
       this.loadingError.hidden = false;
+      this.lobbyFallback2dBtn.hidden = false;
     } else if (state.isLoading) {
       this.lobbyLoadingSection.hidden = false;
       this.loadingError.hidden = true;
+      this.lobbyFallback2dBtn.hidden = true;
       const loaded = state.loadProgress?.loaded ?? 0;
       const total = state.loadProgress?.total ?? 12;
       const pct = total > 0 ? Math.round((loaded / total) * 100) : 0;
@@ -3880,27 +4444,30 @@ export class GameUI {
     } else {
       this.loadingBarFill.style.width = '100%';
       this.loadingError.hidden = true;
+      this.lobbyFallback2dBtn.hidden = true;
       this.lobbyLoadingSection.hidden = true;
     }
 
+    const ctasDisabled =
+      state.viewMode === '3d' && (state.isLoading || Boolean(state.loadError));
     const canResume = state.hasSavedMatch;
     this.lobbyEnterBtn.textContent = canResume
       ? `Resume Saved Match (Move ${state.savedMatchFullMoves} · ${formatMatchTime(state.matchElapsedSeconds)})`
       : 'Enter Arena';
-    this.lobbyEnterBtn.disabled = state.isLoading || Boolean(state.loadError);
+    this.lobbyEnterBtn.disabled = ctasDisabled;
 
     this.lobbyNewMatchBtn.hidden = !canResume;
-    this.lobbyNewMatchBtn.disabled = state.isLoading || Boolean(state.loadError);
+    this.lobbyNewMatchBtn.disabled = ctasDisabled;
 
     this.lobbyOpeningsBtn.textContent = `Opening Trainer (${state.openingMastery.totalStars}/${state.openingMastery.maxStars} ★)`;
-    this.lobbyOpeningsBtn.disabled = state.isLoading || Boolean(state.loadError);
+    this.lobbyOpeningsBtn.disabled = ctasDisabled;
 
     const puzzleSummarySuffix =
       state.puzzleStats.rating > 0
         ? `${state.puzzleMastery.totalStars}/${state.puzzleMastery.maxStars} ★ · ${state.puzzleStats.rating}`
         : `${state.puzzleMastery.totalStars}/${state.puzzleMastery.maxStars} ★`;
     this.lobbyPuzzlesBtn.textContent = `Tactics Puzzles (${puzzleSummarySuffix})`;
-    this.lobbyPuzzlesBtn.disabled = state.isLoading || Boolean(state.loadError);
+    this.lobbyPuzzlesBtn.disabled = ctasDisabled;
 
     // Lobby Audio Track Label
     const lobbyMusicAudible = state.musicEnabled && !state.isMuted;
@@ -4268,7 +4835,7 @@ export class GameUI {
       trainerState.waitingForOpponent ||
       state.isAnimating ||
       trainerState.stepHintLevel >= 2;
-    this.trainerRestartBtn.disabled = state.isLoading;
+    this.trainerRestartBtn.disabled = state.viewMode === '3d' && state.isLoading;
 
       this.trainerCompleteCard.hidden = !trainerState.completed;
       if (trainerState.completed) {
@@ -4596,9 +5163,9 @@ export class GameUI {
         state.isAnimating ||
         state.pendingPromotion !== null ||
         ps.stepHintLevel >= 2;
-      this.puzzleRestartBtn.disabled = state.isLoading;
+      this.puzzleRestartBtn.disabled = state.viewMode === '3d' && state.isLoading;
     } else {
-      this.puzzleRestartRushBtn.disabled = state.isLoading;
+      this.puzzleRestartRushBtn.disabled = state.viewMode === '3d' && state.isLoading;
     }
 
     // Solved Card (Library only)
@@ -4652,6 +5219,332 @@ export class GameUI {
       } else {
         this.puzzleRushOverMainElo.hidden = true;
       }
+    }
+  }
+
+  private syncBoard2DStage(state: GameUIState): void {
+    const show2D = state.viewMode === '2d' && !state.inLobby;
+    this.board2dStage.hidden = !show2D;
+    if (state.viewMode !== '2d') return;
+
+    this.board2d.sync(state.board2d);
+
+    const inTrainer = state.inOpeningTrainer || state.inPuzzleTrainer;
+    this.board2dArenaFooter.hidden = inTrainer;
+
+    if (state.inOpeningTrainer) {
+      const opening = state.trainerState.opening;
+      const selfIsWhite = opening.side === 'w';
+      const oppLabel = selfIsWhite ? 'Black' : 'White';
+      this.board2dOppDot.className = selfIsWhite
+        ? 'board2d-player-dot is-black'
+        : 'board2d-player-dot is-white';
+      this.board2dOppName.textContent = `${oppLabel} · Book (${opening.eco})`;
+      this.board2dOppCaptured.textContent = '';
+      this.board2dOppAdv.hidden = true;
+      this.board2dTimer.textContent =
+        state.trainerState.mode === 'drill'
+          ? `${state.trainerState.thinkTimeSec.toFixed(1)}s`
+          : 'Guided';
+
+      this.board2dSelfDot.className = selfIsWhite
+        ? 'board2d-player-dot is-white'
+        : 'board2d-player-dot is-black';
+      this.board2dSelfName.textContent = `${state.activeProfile.name} · ${opening.name}`;
+      this.board2dSelfCaptured.textContent = '';
+      this.board2dSelfAdv.hidden = true;
+      this.board2dRecentMoves.textContent = `Move ${state.trainerState.playerMovesDone}/${state.trainerState.playerMovesTotal}`;
+      this.board2dRecentMoves.hidden = false;
+      return;
+    }
+
+    if (state.inPuzzleTrainer && state.puzzleState) {
+      const ps = state.puzzleState;
+      const selfIsWhite = ps.puzzle.side === 'w';
+      const oppLabel = selfIsWhite ? 'Black' : 'White';
+      this.board2dOppDot.className = selfIsWhite
+        ? 'board2d-player-dot is-black'
+        : 'board2d-player-dot is-white';
+      this.board2dOppName.textContent = `${oppLabel} · ${PUZZLE_TIER_LABELS[ps.puzzle.tier]} ${ps.puzzle.rating}`;
+      this.board2dOppCaptured.textContent = '';
+      this.board2dOppAdv.hidden = true;
+      this.board2dTimer.textContent = formatPuzzleClock(ps.thinkSeconds);
+
+      this.board2dSelfDot.className = selfIsWhite
+        ? 'board2d-player-dot is-white'
+        : 'board2d-player-dot is-black';
+      this.board2dSelfName.textContent =
+        ps.mode === 'rush'
+          ? `${state.activeProfile.name} · Rush ${ps.rushScore}`
+          : `${state.activeProfile.name} · ${ps.puzzle.title}`;
+      this.board2dSelfCaptured.textContent = '';
+      this.board2dSelfAdv.hidden = true;
+      this.board2dRecentMoves.textContent = `Move ${ps.completedPlayerMoves}/${ps.totalPlayerMoves}`;
+      this.board2dRecentMoves.hidden = false;
+      return;
+    }
+
+    // Live Arena 2D
+    const selfIsWhite = state.playerColor === 'w';
+    const oppColorLabel = selfIsWhite ? 'Black' : 'White';
+    const diffInfo = AI_DIFFICULTY_INFO[state.difficulty];
+
+    this.board2dOppDot.className = selfIsWhite
+      ? 'board2d-player-dot is-black'
+      : 'board2d-player-dot is-white';
+    this.board2dOppName.textContent = `${oppColorLabel} · ${diffInfo.label} ${diffInfo.elo}`;
+    this.board2dTimer.textContent = formatMatchTime(state.matchElapsedSeconds);
+
+    this.board2dSelfDot.className = selfIsWhite
+      ? 'board2d-player-dot is-white'
+      : 'board2d-player-dot is-black';
+    this.board2dSelfName.textContent = `${state.activeProfile.name} · ${state.eloLedger.currentElo} Elo`;
+
+    const summary = state.capturedSummary;
+    const oppCapturedText = selfIsWhite
+      ? summary.capturedByBlack.map((k) => PIECE_UNICODE_WHITE[k]).join('')
+      : summary.capturedByWhite.map((k) => PIECE_UNICODE_BLACK[k]).join('');
+    const selfCapturedText = selfIsWhite
+      ? summary.capturedByWhite.map((k) => PIECE_UNICODE_BLACK[k]).join('')
+      : summary.capturedByBlack.map((k) => PIECE_UNICODE_WHITE[k]).join('');
+
+    this.board2dOppCaptured.textContent = oppCapturedText;
+    this.board2dSelfCaptured.textContent = selfCapturedText;
+
+    const oppAdv = selfIsWhite ? -summary.advantage : summary.advantage;
+    const selfAdv = selfIsWhite ? summary.advantage : -summary.advantage;
+    if (oppAdv > 0) {
+      this.board2dOppAdv.textContent = `+${oppAdv}`;
+      this.board2dOppAdv.hidden = false;
+    } else {
+      this.board2dOppAdv.hidden = true;
+    }
+    if (selfAdv > 0) {
+      this.board2dSelfAdv.textContent = `+${selfAdv}`;
+      this.board2dSelfAdv.hidden = false;
+    } else {
+      this.board2dSelfAdv.hidden = true;
+    }
+
+    const recentSlice = state.recentMoves.slice(-4);
+    if (recentSlice.length > 0) {
+      this.board2dRecentMoves.textContent = recentSlice.join(' ');
+      this.board2dRecentMoves.hidden = false;
+    } else {
+      this.board2dRecentMoves.textContent = '';
+      this.board2dRecentMoves.hidden = true;
+    }
+
+    // Crisp light status pill
+    const { status } = state;
+    this.board2dStatusCard.classList.toggle(
+      'is-check',
+      status.inCheck && !status.isGameOver,
+    );
+    this.board2dStatusCard.classList.toggle('is-gameover', status.isGameOver);
+    this.board2dStatusCard.classList.toggle('is-thinking', state.isAIThinking);
+
+    if (status.isGameOver) {
+      if (status.isResigned) {
+        const winner = status.winner === 'w' ? 'White' : 'Black';
+        this.board2dStatusCard.textContent = `Resigned · ${winner} Wins!`;
+      } else if (status.isCheckmate) {
+        const winner = status.winner === 'w' ? 'White' : 'Black';
+        this.board2dStatusCard.textContent = `Checkmate! ${winner} Wins.`;
+      } else if (status.isStalemate) {
+        this.board2dStatusCard.textContent = 'Stalemate · Draw.';
+      } else {
+        const reason = status.drawReason ? ` (${status.drawReason})` : '';
+        this.board2dStatusCard.textContent = `Draw${reason}`;
+      }
+    } else if (state.isAIThinking) {
+      this.board2dStatusCard.textContent = 'AI is thinking...';
+    } else if (status.inCheck) {
+      this.board2dStatusCard.textContent = 'Check! Protect your King.';
+    } else if (status.turn === state.playerColor) {
+      const side = state.playerColor === 'w' ? 'White' : 'Black';
+      this.board2dStatusCard.textContent = `Your turn (${side})`;
+    } else {
+      const side = status.turn === 'w' ? 'White' : 'Black';
+      this.board2dStatusCard.textContent = `${side} to move`;
+    }
+
+    this.board2dHintBtn.disabled = state.isBusy || status.isGameOver;
+    this.board2dUndoBtn.disabled = !state.canUndo || state.isBusy;
+    this.board2dNewGameBtn.disabled = state.isLoading3D;
+  }
+
+  private syncView3DBanners(state: GameUIState): void {
+    this.view3dLoadingBanner.hidden = !state.isLoading3D;
+    if (state.isLoading3D) {
+      const loaded = state.loadProgress?.loaded ?? 0;
+      const total = state.loadProgress?.total ?? 12;
+      const pct = total > 0 ? Math.round((loaded / total) * 100) : 0;
+      this.view3dLoadingLabel.textContent = `Loading 3D Sanctum (${loaded} / ${total})...`;
+      this.view3dLoadingBarFill.style.width = `${pct}%`;
+    }
+
+    const hasNotice = Boolean(state.viewModeNotice) && !state.isLoading3D;
+    this.view3dErrorBanner.hidden = !hasNotice;
+    if (hasNotice && state.viewModeNotice) {
+      this.view3dErrorText.textContent = state.viewModeNotice;
+    }
+  }
+
+  private syncGoalsPanel(state: GameUIState): void {
+    const { goals, dailyQuest } = state;
+    this.lastGoalsSummary = goals;
+
+    // 1. Rank Ladder Card
+    const { rank } = goals;
+    this.goalsRankTitle.textContent = rank.currentRank.label;
+    this.goalsRankElo.textContent = `${rank.currentElo} Elo`;
+    this.goalsRankProgress.textContent = rank.nextRank
+      ? `${rank.currentElo} / ${rank.nextRank.minElo} Elo · Next: ${rank.nextRank.label}`
+      : 'Top Rank Reached!';
+    this.goalsRankFill.style.width = `${Math.round(rank.progressRatio * 100)}%`;
+
+    // 2. Peaceful Today's Quest Card
+    this.syncDailyQuestCard(dailyQuest);
+
+    // 3. 3 Active Next Goal Cards
+    const ctasDisabled =
+      state.viewMode === '3d' && (state.isLoading || Boolean(state.loadError));
+    for (const track of GOAL_TRACK_ORDER) {
+      const refs = this.nextGoalCards.get(track);
+      if (!refs) continue;
+      const next = goals.nextByTrack[track];
+      if (next) {
+        refs.card.classList.remove('is-complete');
+        refs.counterEl.textContent = `${next.displayCurrent} / ${next.target}`;
+        refs.titleEl.textContent = next.title;
+        refs.descEl.textContent = next.description;
+        refs.fillEl.style.width = `${Math.round(next.progressRatio * 100)}%`;
+        refs.ctaBtn.textContent = next.ctaLabel;
+        refs.currentAction = next.cta;
+      } else {
+        refs.card.classList.add('is-complete');
+        refs.counterEl.textContent = `${goals.tracks[track].totalCount} / ${goals.tracks[track].totalCount}`;
+        refs.titleEl.textContent = `All ${GOAL_TRACK_LABELS[track]} Goals Complete!`;
+        refs.descEl.textContent = `Every ${GOAL_TRACK_LABELS[track].toLowerCase()} milestone unlocked.`;
+        refs.fillEl.style.width = '100%';
+        refs.ctaBtn.textContent = 'Practice';
+        refs.currentAction = DEFAULT_TRACK_CTA_ACTION[track];
+      }
+      refs.ctaBtn.disabled = ctasDisabled;
+    }
+
+    // 4. Expandable All Goals
+    this.updateToggleAllGoalsLabel(goals);
+    if (this.allGoalsExpanded) {
+      this.renderAllGoalsList(goals);
+    }
+  }
+
+  private syncDailyQuestCard(quest: ProfileDailyQuest): void {
+    this.dailyQuestCard.dataset.completed = String(quest.completed);
+    this.dailyQuestProgress.textContent = quest.completed
+      ? 'Done for Today ✓'
+      : `${quest.displayPoints} / ${quest.targetPoints}`;
+    const ratio =
+      quest.targetPoints > 0
+        ? Math.min(1, quest.displayPoints / quest.targetPoints)
+        : 1;
+    this.dailyQuestFill.style.width = `${Math.round(ratio * 100)}%`;
+    this.dailyQuestSubtitle.textContent = quest.completed
+      ? 'Great session! Come back anytime.'
+      : 'Puzzle +1 · Opening +2 · Match +3';
+  }
+
+  private updateToggleAllGoalsLabel(goals: GoalsSummary): void {
+    const arrow = this.allGoalsExpanded ? '▴' : '▾';
+    this.toggleAllGoalsBtn.textContent = `All Goals (${goals.completedCount} / ${goals.totalCount}) ${arrow}`;
+  }
+
+  private renderAllGoalsList(goals: GoalsSummary): void {
+    const key = goals.allMilestones
+      .map((m) => `${m.id}:${m.status}:${m.displayCurrent}`)
+      .join('|');
+    if (key === this.lastAllGoalsKey) return;
+    this.lastAllGoalsKey = key;
+
+    this.goalsAllList.replaceChildren();
+    for (const track of GOAL_TRACK_ORDER) {
+      const summary = goals.tracks[track];
+      const groupEl = el('div', `goals-track-group is-${track}`);
+      const groupHead = el('div', 'goals-track-head');
+      groupHead.append(
+        el('span', 'goals-track-name', summary.label),
+        el(
+          'span',
+          'goals-track-count',
+          `${summary.completedCount} / ${summary.totalCount}`,
+        ),
+      );
+      groupEl.append(groupHead);
+
+      for (const m of summary.milestones) {
+        const item = el('div', 'goals-milestone-item');
+        item.dataset.testid = `goal-item-${m.id}`;
+        item.dataset.status = m.status;
+
+        const iconChar =
+          m.status === 'completed' ? '✓' : m.status === 'active' ? '●' : '○';
+        const statusIcon = el('span', 'goals-milestone-icon', iconChar);
+        statusIcon.setAttribute('aria-hidden', 'true');
+
+        const copy = el('div', 'goals-milestone-copy');
+        copy.append(
+          el('div', 'goals-milestone-title', m.title),
+          el('div', 'goals-milestone-desc', m.description),
+        );
+
+        const prog = el(
+          'span',
+          'goals-milestone-prog',
+          `${m.displayCurrent}/${m.target}`,
+        );
+
+        item.append(statusIcon, copy, prog);
+        groupEl.append(item);
+      }
+
+      this.goalsAllList.append(groupEl);
+    }
+  }
+
+  private clearCelebrationTimer(): void {
+    if (this.celebrationTimer !== null) {
+      window.clearTimeout(this.celebrationTimer);
+      this.celebrationTimer = null;
+    }
+  }
+
+  private syncCelebrationToast(state: GameUIState): void {
+    const cel = state.activeCelebration;
+    if (!cel) {
+      this.celebrationToast.hidden = true;
+      this.lastCelebrationKey = '';
+      this.clearCelebrationTimer();
+      return;
+    }
+
+    const key = `${cel.kind}:${cel.id}`;
+    this.celebrationToast.hidden = false;
+    this.celebrationToast.dataset.kind = cel.kind;
+    this.celebrationBadgeEl.textContent = cel.badge;
+    this.celebrationTitleEl.textContent = cel.title;
+    this.celebrationSubtitleEl.textContent = cel.subtitle;
+
+    if (key !== this.lastCelebrationKey) {
+      this.lastCelebrationKey = key;
+      this.clearCelebrationTimer();
+      this.celebrationTimer = window.setTimeout(() => {
+        this.celebrationTimer = null;
+        if (!this.destroyed) {
+          this.handlers.onDismissActiveCelebration();
+        }
+      }, CELEBRATION_AUTODISMISS_MS);
     }
   }
 

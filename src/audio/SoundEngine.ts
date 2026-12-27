@@ -343,6 +343,31 @@ export class SoundEngine {
     }
   }
 
+  public playCelebration(): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, out, now } = ready;
+
+    // Warm, short ascending bell chime: G4 -> B4 -> D5 -> G5 (~0.48s total)
+    const notes = [392.0, 493.88, 587.33, 783.99];
+    for (let i = 0; i < notes.length; i++) {
+      const start = now + i * 0.065;
+      const isFinal = i === notes.length - 1;
+      const duration = isFinal ? 0.285 : 0.24;
+      const fundamentalGain = isFinal ? 0.085 : 0.072;
+      this.triggerBellTone(ctx, out, start, notes[i], duration, fundamentalGain, 'triangle');
+      this.triggerBellTone(
+        ctx,
+        out,
+        start + 0.004,
+        notes[i] * 2,
+        duration * 0.55,
+        0.022,
+        'sine',
+      );
+    }
+  }
+
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;

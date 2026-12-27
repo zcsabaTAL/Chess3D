@@ -186,6 +186,14 @@ function mountArena(
     onRefreshGlobalLeaderboard: () => {
       void app.refreshGlobalLeaderboard();
     },
+    onSetViewMode: (mode) => {
+      void app.setViewMode(mode);
+    },
+    onCancel3DLoading: () => app.cancel3DLoading(),
+    onDismissViewModeNotice: () => app.dismissViewModeNotice(),
+    onBoard2DSquareTap: (sq) => app.handleBoardSquareInput(sq),
+    onDismissActiveCelebration: () => app.dismissActiveCelebration(),
+    onExecuteGoalAction: (action) => app.executeGoalAction(action),
   });
 
   ui.syncState(app.getState());

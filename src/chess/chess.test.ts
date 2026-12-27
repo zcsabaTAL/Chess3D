@@ -98,6 +98,30 @@ import {
   normalizePhotoUrl,
   type CloudUserProfileDoc,
 } from '../cloud/cloudMerge.ts';
+import {
+  VIEW_MODE_STORAGE_KEY,
+  isViewMode,
+  loadViewMode,
+  saveViewMode,
+  type StorageLike,
+} from './viewMode.ts';
+import {
+  DAILY_QUEST_POINTS,
+  DAILY_QUEST_STORAGE_KEY,
+  DAILY_QUEST_TARGET_POINTS,
+  RANK_LADDER,
+  captureGoalBaseline,
+  clearProfileDailyQuest,
+  createEmptyDailyQuest,
+  diffGoalCelebrations,
+  evaluateGoals,
+  evaluateRankLadder,
+  getLocalDateKey,
+  getProfileDailyQuest,
+  loadDailyQuestStore,
+  recordDailyQuestActivity,
+  saveDailyQuestStore,
+} from './goals.ts';
 import type { AIDifficulty } from './types.ts';
 
 test('initializes 32 pieces with stable IDs across moves and undo', () => {
@@ -3491,4 +3515,496 @@ test('wipeProfileInStore deletes only the linked profile when siblings exist and
   assert.equal(wipedFamily.activeProfileId, geriId);
   assert.equal(getActiveProfile(wipedFamily).name, 'Geri');
   assert.equal(getActiveProfile(wipedFamily).ledger.currentElo, 152);
+});
+
+// ============================================================================
+// WP1 Tests: ViewMode persistence & Goals / Rank Ladder / Daily Quest
+// ============================================================================
+
+function createMemoryStorage(): StorageLike & { data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    getItem(key: string): string | null {
+      return data.has(key) ? (data.get(key) ?? null) : null;
+    },
+    setItem(key: string, value: string): void {
+      data.set(key, value);
+    },
+  };
+}
+
+test('viewMode defaults to 3d, round-trips 2d/3d, falls back on corrupt strings, and handles throwing storage safely', () => {
+  assert.equal(isViewMode('3d'), true);
+  assert.equal(isViewMode('2d'), true);
+  assert.equal(isViewMode('4d'), false);
+  assert.equal(isViewMode(null), false);
+  assert.equal(isViewMode(undefined), false);
+
+  // Explicit null storage defaults cleanly to 3d and does not throw on save
+  assert.equal(loadViewMode(null), '3d');
+  assert.doesNotThrow(() => saveViewMode('2d', null));
+
+  const mem = createMemoryStorage();
+  assert.equal(loadViewMode(mem), '3d');
+
+  saveViewMode('2d', mem);
+  assert.equal(mem.data.get(VIEW_MODE_STORAGE_KEY), '2d');
+  assert.equal(loadViewMode(mem), '2d');
+
+  saveViewMode('3d', mem);
+  assert.equal(mem.data.get(VIEW_MODE_STORAGE_KEY), '3d');
+  assert.equal(loadViewMode(mem), '3d');
+
+  // Corrupt stored value falls back to 3d
+  mem.data.set(VIEW_MODE_STORAGE_KEY, 'isometric');
+  assert.equal(loadViewMode(mem), '3d');
+
+  // Throwing storage never throws on load or save
+  const throwingStorage: StorageLike = {
+    getItem() {
+      throw new Error('storage blocked');
+    },
+    setItem() {
+      throw new Error('quota exceeded');
+    },
+  };
+  assert.equal(loadViewMode(throwingStorage), '3d');
+  assert.doesNotThrow(() => saveViewMode('2d', throwingStorage));
+});
+
+test('evaluateRankLadder covers all 8 rank boundaries and clamps negative Elo to 0', () => {
+  assert.equal(RANK_LADDER.length, 8);
+
+  const cases: Array<{
+    elo: number;
+    expectedId: string;
+    expectedLabel: string;
+    expectedNextId: string | null;
+    expectedEloToNext: number;
+    expectedProgressInBand: number;
+    expectedBandSpan: number;
+  }> = [
+    {
+      elo: -120,
+      expectedId: 'pawn',
+      expectedLabel: 'Pawn',
+      expectedNextId: 'squire',
+      expectedEloToNext: 100,
+      expectedProgressInBand: 0,
+      expectedBandSpan: 100,
+    },
+    {
+      elo: 0,
+      expectedId: 'pawn',
+      expectedLabel: 'Pawn',
+      expectedNextId: 'squire',
+      expectedEloToNext: 100,
+      expectedProgressInBand: 0,
+      expectedBandSpan: 100,
+    },
+    {
+      elo: 99,
+      expectedId: 'pawn',
+      expectedLabel: 'Pawn',
+      expectedNextId: 'squire',
+      expectedEloToNext: 1,
+      expectedProgressInBand: 99,
+      expectedBandSpan: 100,
+    },
+    {
+      elo: 100,
+      expectedId: 'squire',
+      expectedLabel: 'Squire',
+      expectedNextId: 'knight',
+      expectedEloToNext: 150,
+      expectedProgressInBand: 0,
+      expectedBandSpan: 150,
+    },
+    {
+      elo: 250,
+      expectedId: 'knight',
+      expectedLabel: 'Knight',
+      expectedNextId: 'bishop',
+      expectedEloToNext: 250,
+      expectedProgressInBand: 0,
+      expectedBandSpan: 250,
+    },
+    {
+      elo: 500,
+      expectedId: 'bishop',
+      expectedLabel: 'Bishop',
+      expectedNextId: 'rook',
+      expectedEloToNext: 250,
+      expectedProgressInBand: 0,
+      expectedBandSpan: 250,
+    },
+    {
+      elo: 750,
+      expectedId: 'rook',
+      expectedLabel: 'Rook',
+      expectedNextId: 'queen',
+      expectedEloToNext: 250,
+      expectedProgressInBand: 0,
+      expectedBandSpan: 250,
+    },
+    {
+      elo: 1000,
+      expectedId: 'queen',
+      expectedLabel: 'Queen',
+      expectedNextId: 'sanctum_master',
+      expectedEloToNext: 400,
+      expectedProgressInBand: 0,
+      expectedBandSpan: 400,
+    },
+    {
+      elo: 1400,
+      expectedId: 'sanctum_master',
+      expectedLabel: 'Sanctum Master',
+      expectedNextId: 'grandmaster',
+      expectedEloToNext: 400,
+      expectedProgressInBand: 0,
+      expectedBandSpan: 400,
+    },
+    {
+      elo: 1800,
+      expectedId: 'grandmaster',
+      expectedLabel: 'Grandmaster',
+      expectedNextId: null,
+      expectedEloToNext: 0,
+      expectedProgressInBand: 0,
+      expectedBandSpan: 0,
+    },
+    {
+      elo: 2500,
+      expectedId: 'grandmaster',
+      expectedLabel: 'Grandmaster',
+      expectedNextId: null,
+      expectedEloToNext: 0,
+      expectedProgressInBand: 700,
+      expectedBandSpan: 0,
+    },
+  ];
+
+  for (const c of cases) {
+    const result = evaluateRankLadder(c.elo);
+    assert.equal(result.currentRank.id, c.expectedId, `elo=${c.elo}`);
+    assert.equal(result.currentRank.label, c.expectedLabel, `elo=${c.elo}`);
+    assert.equal(result.nextRank?.id ?? null, c.expectedNextId, `elo=${c.elo}`);
+    assert.equal(result.eloToNext, c.expectedEloToNext, `elo=${c.elo}`);
+    assert.equal(result.progressInBand, c.expectedProgressInBand, `elo=${c.elo}`);
+    assert.equal(result.bandSpan, c.expectedBandSpan, `elo=${c.elo}`);
+    if (c.elo <= 0) {
+      assert.equal(result.currentElo, 0);
+      assert.equal(result.progressRatio, 0);
+    }
+    if (c.expectedNextId === null) {
+      assert.equal(result.progressRatio, 1);
+    }
+  }
+});
+
+test('evaluateGoals evaluates empty, partial, and fully mastered profiles across all 24 milestones', () => {
+  // 1. Fresh 0-Elo profile
+  const emptyStore = createDefaultProfileStore();
+  const emptyProfile = getActiveProfile(emptyStore);
+  const emptyGoals = evaluateGoals(emptyProfile);
+
+  assert.equal(emptyGoals.totalCount, 24);
+  assert.equal(emptyGoals.completedCount, 0);
+  assert.equal(emptyGoals.rank.currentRank.id, 'pawn');
+  assert.equal(emptyGoals.nextGoals.length, 3);
+  assert.equal(emptyGoals.nextByTrack.arena?.id, 'arena_first_match');
+  assert.equal(emptyGoals.nextByTrack.tactics?.id, 'tactics_solve_1');
+  assert.equal(emptyGoals.nextByTrack.openings?.id, 'openings_star_1');
+
+  const activeCount = emptyGoals.allMilestones.filter(
+    (m) => m.status === 'active',
+  ).length;
+  const lockedCount = emptyGoals.allMilestones.filter(
+    (m) => m.status === 'locked',
+  ).length;
+  assert.equal(activeCount, 3);
+  assert.equal(lockedCount, 21);
+
+  // 2. Partial progress (including out-of-order milestone completion and progress fallback)
+  const partialPuzzleProgress: Record<string, PuzzleProgressEntry> = {};
+  for (let i = 0; i < 3; i++) {
+    const p = PUZZLES_CATALOG[i];
+    partialPuzzleProgress[p.id] = {
+      stars: 3,
+      bestTimeSec: 12,
+      solvedCount: 1,
+      updatedAt: '2026-12-27T00:00:00.000Z',
+    };
+  }
+  const partialOpeningProgress: Record<
+    string,
+    { stars: 0 | 1 | 2 | 3; bestTimeSec: number | null; completions: number; updatedAt: string }
+  > = {
+    [OPENINGS_CATALOG[0].id]: {
+      stars: 3,
+      bestTimeSec: 20,
+      completions: 1,
+      updatedAt: '2026-12-27T00:00:00.000Z',
+    },
+  };
+
+  const partialProfile = {
+    ...emptyProfile,
+    ledger: {
+      ...createDefaultLedger(),
+      currentElo: 280,
+      peakElo: 280,
+      gamesPlayed: 4,
+      wins: 3,
+      bestStreak: 2,
+    },
+    puzzleProgress: partialPuzzleProgress,
+    puzzleStats: {
+      ...createDefaultPuzzleStats(),
+      solvedTotal: 1, // Deliberately lower than 3 entries in puzzleProgress
+      bestRushScore: 6,
+    },
+    openingProgress: partialOpeningProgress,
+  };
+
+  const partialGoals = evaluateGoals(partialProfile);
+  assert.equal(partialGoals.rank.currentRank.id, 'knight');
+  // Arena: first_match, first_win, three_wins, elo_250 completed -> next is arena_streak_3
+  assert.equal(partialGoals.tracks.arena.completedCount, 4);
+  assert.equal(partialGoals.nextByTrack.arena?.id, 'arena_streak_3');
+  // Tactics: solve_1 (3 >= 1) and rush_5 (6 >= 5) completed -> next is solve_5 (3/5)
+  assert.equal(partialGoals.tracks.tactics.completedCount, 2);
+  assert.equal(partialGoals.nextByTrack.tactics?.id, 'tactics_solve_5');
+  assert.equal(partialGoals.nextByTrack.tactics?.current, 3);
+  const rush5 = partialGoals.tracks.tactics.milestones.find(
+    (m) => m.id === 'tactics_rush_5',
+  );
+  assert.equal(rush5?.status, 'completed');
+  // Openings: star_1 (3 >= 1) and master_1 (1 >= 1) completed -> next is openings_stars_9
+  assert.equal(partialGoals.tracks.openings.completedCount, 2);
+  assert.equal(partialGoals.nextByTrack.openings?.id, 'openings_stars_9');
+
+  // 3. Full mastery across all 24 milestones
+  const fullPuzzleProgress: Record<string, PuzzleProgressEntry> = {};
+  for (let i = 0; i < 50; i++) {
+    const p = PUZZLES_CATALOG[i];
+    fullPuzzleProgress[p.id] = {
+      stars: 3,
+      bestTimeSec: 8,
+      solvedCount: 1,
+      updatedAt: '2026-12-27T00:00:00.000Z',
+    };
+  }
+  const fullOpeningProgress: Record<
+    string,
+    { stars: 0 | 1 | 2 | 3; bestTimeSec: number | null; completions: number; updatedAt: string }
+  > = {};
+  for (let i = 0; i < 24; i++) {
+    const o = OPENINGS_CATALOG[i];
+    fullOpeningProgress[o.id] = {
+      stars: 3,
+      bestTimeSec: 18,
+      completions: 1,
+      updatedAt: '2026-12-27T00:00:00.000Z',
+    };
+  }
+
+  const masterProfile = {
+    ...emptyProfile,
+    ledger: {
+      ...createDefaultLedger(),
+      currentElo: 1850,
+      peakElo: 1850,
+      gamesPlayed: 20,
+      wins: 15,
+      bestStreak: 5,
+    },
+    puzzleProgress: fullPuzzleProgress,
+    puzzleStats: {
+      ...createDefaultPuzzleStats(),
+      solvedTotal: 50,
+      bestRushScore: 18,
+    },
+    openingProgress: fullOpeningProgress,
+  };
+
+  const masterGoals = evaluateGoals(masterProfile);
+  assert.equal(masterGoals.rank.currentRank.id, 'grandmaster');
+  assert.equal(masterGoals.completedCount, 24);
+  assert.equal(masterGoals.nextByTrack.arena, null);
+  assert.equal(masterGoals.nextByTrack.tactics, null);
+  assert.equal(masterGoals.nextByTrack.openings, null);
+  assert.equal(masterGoals.nextGoals.length, 0);
+});
+
+test('captureGoalBaseline and diffGoalCelebrations suppress false events and emit exact rank_up + milestone unlocks', () => {
+  const baseProfile = getActiveProfile(createDefaultProfileStore());
+  const beforeSummary = evaluateGoals(baseProfile);
+  const baseline = captureGoalBaseline(beforeSummary);
+
+  // Identical snapshot produces zero events
+  assert.deepEqual(diffGoalCelebrations(baseline, beforeSummary), []);
+
+  // Real progression: first win reaching 120 Elo unlocks Squire rank + 2 arena milestones
+  const progressedProfile = {
+    ...baseProfile,
+    ledger: {
+      ...createDefaultLedger(),
+      currentElo: 120,
+      peakElo: 120,
+      gamesPlayed: 1,
+      wins: 1,
+      winStreak: 1,
+      bestStreak: 1,
+    },
+  };
+  const afterSummary = evaluateGoals(progressedProfile);
+  const events = diffGoalCelebrations(baseline, afterSummary);
+
+  assert.equal(events.length, 3);
+  assert.equal(events[0].kind, 'rank_up');
+  assert.equal(events[0].id, 'rank_squire');
+  assert.equal(events[0].title, 'Squire');
+  assert.deepEqual(
+    events.slice(1).map((e) => ({ kind: e.kind, id: e.id })),
+    [
+      { kind: 'milestone', id: 'arena_first_match' },
+      { kind: 'milestone', id: 'arena_first_win' },
+    ],
+  );
+
+  // Elo drop or reset never emits rank_up or duplicate milestone events
+  const progressedBaseline = captureGoalBaseline(afterSummary);
+  const droppedProfile = {
+    ...progressedProfile,
+    ledger: {
+      ...progressedProfile.ledger,
+      currentElo: 40,
+    },
+  };
+  assert.deepEqual(
+    diffGoalCelebrations(progressedBaseline, evaluateGoals(droppedProfile)),
+    [],
+  );
+  assert.deepEqual(
+    diffGoalCelebrations(progressedBaseline, beforeSummary),
+    [],
+  );
+});
+
+test('DailyQuestStore tracks points (+1/+2/+3), fires justCompleted once, isolates profiles, rolls over by local date, and handles corrupt/throwing storage', () => {
+  assert.equal(DAILY_QUEST_TARGET_POINTS, 3);
+  assert.deepEqual(DAILY_QUEST_POINTS, {
+    puzzle_solve: 1,
+    opening_complete: 2,
+    arena_match: 3,
+  });
+
+  const day1 = new Date(2026, 11, 27, 10, 15, 0);
+  const day2 = new Date(2026, 11, 28, 8, 5, 0);
+  assert.equal(getLocalDateKey(day1), '2026-12-27');
+  assert.equal(getLocalDateKey(day2), '2026-12-28');
+
+  const emptyQuest = createEmptyDailyQuest('2026-12-27');
+  assert.equal(emptyQuest.points, 0);
+  assert.equal(emptyQuest.displayPoints, 0);
+  assert.equal(emptyQuest.completed, false);
+
+  const mem = createMemoryStorage();
+  let store = loadDailyQuestStore(mem, day1);
+  assert.deepEqual(store.byProfileId, {});
+
+  // Profile A: +1 puzzle -> 1/3, not completed
+  const step1 = recordDailyQuestActivity(store, 'prof_a', 'puzzle_solve', day1);
+  store = step1.store;
+  assert.equal(step1.quest.points, 1);
+  assert.equal(step1.quest.displayPoints, 1);
+  assert.equal(step1.quest.puzzlesSolved, 1);
+  assert.equal(step1.quest.completed, false);
+  assert.equal(step1.justCompleted, false);
+  assert.equal(step1.celebration, null);
+
+  // Profile A: +2 opening -> 3/3, justCompleted fires once with celebration
+  const step2 = recordDailyQuestActivity(
+    store,
+    'prof_a',
+    'opening_complete',
+    day1,
+  );
+  store = step2.store;
+  assert.equal(step2.quest.points, 3);
+  assert.equal(step2.quest.displayPoints, 3);
+  assert.equal(step2.quest.openingsCompleted, 1);
+  assert.equal(step2.quest.completed, true);
+  assert.equal(step2.justCompleted, true);
+  assert.equal(step2.celebration?.kind, 'daily_quest');
+  assert.equal(step2.celebration?.id, 'daily_quest_2026-12-27');
+
+  // Profile A: additional activity on same day increments points/matches, does NOT re-trigger justCompleted
+  const step3 = recordDailyQuestActivity(store, 'prof_a', 'arena_match', day1);
+  store = step3.store;
+  assert.equal(step3.quest.points, 6);
+  assert.equal(step3.quest.displayPoints, 3);
+  assert.equal(step3.quest.matchesPlayed, 1);
+  assert.equal(step3.quest.completed, true);
+  assert.equal(step3.justCompleted, false);
+  assert.equal(step3.celebration, null);
+
+  // Profile B is completely isolated and starts at 0/3; a single arena_match (+3) completes it immediately
+  assert.equal(getProfileDailyQuest(store, 'prof_b', day1).points, 0);
+  const stepB = recordDailyQuestActivity(store, 'prof_b', 'arena_match', day1);
+  store = stepB.store;
+  assert.equal(stepB.quest.points, 3);
+  assert.equal(stepB.quest.completed, true);
+  assert.equal(stepB.justCompleted, true);
+
+  // Save and reload on same day preserves both profiles
+  saveDailyQuestStore(store, mem);
+  const reloadedDay1 = loadDailyQuestStore(mem, day1);
+  assert.equal(getProfileDailyQuest(reloadedDay1, 'prof_a', day1).points, 6);
+  assert.equal(getProfileDailyQuest(reloadedDay1, 'prof_b', day1).points, 3);
+
+  // Local calendar date rollover resets peacefully to 0/3 and prunes stale entries on load
+  assert.equal(getProfileDailyQuest(reloadedDay1, 'prof_a', day2).points, 0);
+  assert.equal(
+    getProfileDailyQuest(reloadedDay1, 'prof_a', day2).dateKey,
+    '2026-12-28',
+  );
+  const reloadedDay2 = loadDailyQuestStore(mem, day2);
+  assert.deepEqual(reloadedDay2.byProfileId, {});
+
+  // Corrupt JSON and throwing storage are handled safely
+  mem.data.set(DAILY_QUEST_STORAGE_KEY, '{not-valid-json');
+  assert.deepEqual(loadDailyQuestStore(mem, day1).byProfileId, {});
+
+  const throwingStorage: StorageLike = {
+    getItem() {
+      throw new Error('blocked');
+    },
+    setItem() {
+      throw new Error('quota');
+    },
+  };
+  assert.deepEqual(loadDailyQuestStore(throwingStorage, day1).byProfileId, {});
+  assert.doesNotThrow(() => saveDailyQuestStore(store, throwingStorage));
+});
+
+test('clearProfileDailyQuest removes only the target profile entry cleanly without mutating the source store', () => {
+  const day = new Date(2026, 11, 27, 14, 0, 0);
+  let store = loadDailyQuestStore(null, day);
+  store = recordDailyQuestActivity(store, 'prof_a', 'puzzle_solve', day).store;
+  store = recordDailyQuestActivity(store, 'prof_b', 'opening_complete', day).store;
+
+  const cleared = clearProfileDailyQuest(store, 'prof_a');
+  assert.notEqual(cleared, store);
+  assert.equal(getProfileDailyQuest(cleared, 'prof_a', day).points, 0);
+  assert.equal(getProfileDailyQuest(cleared, 'prof_b', day).points, 2);
+  // Original store remains unmutated
+  assert.equal(getProfileDailyQuest(store, 'prof_a', day).points, 1);
+
+  // Missing or invalid profile IDs are clean no-ops
+  assert.equal(clearProfileDailyQuest(cleared, 'missing_profile'), cleared);
+  assert.equal(clearProfileDailyQuest(cleared, '__proto__'), cleared);
 });

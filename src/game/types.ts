@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import type { ChessColor, PieceKind, SquareName } from '../chess/types';
 import type { PieceType, ThemeId } from '../inspector/types';
 
+export type { ViewMode } from '../chess/viewMode';
+
 export type VisualQuality = 'high' | 'balanced';
 
 export type CameraPreset = 'white' | 'black' | 'cinematic' | 'top';

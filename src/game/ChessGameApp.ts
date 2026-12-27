@@ -88,6 +88,7 @@ import type {
   AIDifficulty,
   AIWorkerRequest,
   AIWorkerResponse,
+  BoardPiece,
   ChessColor,
   GameStatus,
   LegalMove,
@@ -97,7 +98,30 @@ import type {
   PromotionPiece,
   SquareName,
 } from '../chess/types';
+import {
+  loadViewMode,
+  saveViewMode,
+  type ViewMode,
+} from '../chess/viewMode';
+import {
+  captureGoalBaseline,
+  clearProfileDailyQuest,
+  diffGoalCelebrations,
+  evaluateGoals,
+  getProfileDailyQuest,
+  loadDailyQuestStore,
+  recordDailyQuestActivity,
+  saveDailyQuestStore,
+  type DailyQuestActivity,
+  type DailyQuestStore,
+  type GoalBaseline,
+  type GoalCelebrationEvent,
+  type GoalCtaAction,
+  type GoalsSummary,
+  type ProfileDailyQuest,
+} from '../chess/goals';
 import type { AssetManifest } from '../inspector/types';
+import type { Board2DSnapshot } from './Board2D';
 import { SanctumEnvironment } from './SanctumEnvironment';
 import { ChessBoard3D } from './ChessBoard3D';
 import { PieceManager } from './PieceManager';
@@ -315,6 +339,13 @@ export interface GameUIState {
   puzzleMastery: PuzzleMasterySummary;
   puzzleState: PuzzleUIState | null;
   cloud: CloudUIState;
+  viewMode: ViewMode;
+  isLoading3D: boolean;
+  viewModeNotice: string | null;
+  board2d: Board2DSnapshot;
+  goals: GoalsSummary;
+  dailyQuest: ProfileDailyQuest;
+  activeCelebration: GoalCelebrationEvent | null;
 }
 
 export interface ChessGameAppCallbacks {
@@ -416,6 +447,11 @@ export class ChessGameApp {
   private readonly lobbyScratchPos = new THREE.Vector3();
 
   // Runtime state
+  private viewMode: ViewMode;
+  private isLoading3D = false;
+  private viewModeNotice: string | null = null;
+  private viewModeSeq = 0;
+  private templatesLoadPromise: Promise<void> | null = null;
   private templatesReady = false;
   private profileHydrated = false;
   private isLoading = true;
@@ -427,12 +463,20 @@ export class ChessGameApp {
   private pendingPromotionResolver: ((choice: PromotionPiece | null) => void) | null =
     null;
 
-  // Selection & pointer tracking
+  // Selection, hints & pointer tracking
   private selectedSquare: SquareName | null = null;
+  private selectedLegalMoves: LegalMove[] = [];
   private selectedLegalTargets = new Set<SquareName>();
+  private activeHintFrom: SquareName | null = null;
+  private activeHintTo: SquareName | null = null;
   private hoveredPiece: HoveredPieceInfo | null = null;
   private pointerDown: PointerDownRecord | null = null;
   private cameraTransition: CameraTransition | null = null;
+
+  // Goals, Daily Quest & Celebrations
+  private dailyQuestStore: DailyQuestStore;
+  private goalBaseline: GoalBaseline;
+  private celebrationQueue: GoalCelebrationEvent[] = [];
 
   // Timing & FPS telemetry
   private elapsedSeconds = 0;
@@ -526,6 +570,13 @@ export class ChessGameApp {
     this.container = container;
     this.manifest = manifest;
     this.callbacks = callbacks;
+
+    this.viewMode = loadViewMode();
+    this.isLoading = this.viewMode === '3d';
+    this.dailyQuestStore = loadDailyQuestStore();
+    this.goalBaseline = captureGoalBaseline(
+      evaluateGoals(getActiveProfile(this.profileStore)),
+    );
 
     this.isMobileDevice = detectMobileViewport();
     this.quality = this.isMobileDevice ? 'balanced' : 'high';
@@ -660,9 +711,323 @@ export class ChessGameApp {
     this.animate();
   }
 
+  private isBoardReady(): boolean {
+    return this.viewMode === '2d' || this.templatesReady;
+  }
+
+  private getCurrentBoardOrientation(): ChessColor {
+    if (this.inOpeningTrainer) {
+      return this.getActiveTrainerOpening().side;
+    }
+    if (this.inPuzzleTrainer) {
+      return this.getActivePuzzle().side;
+    }
+    return this.playerColor;
+  }
+
+  private ensure3DTemplatesLoaded(): Promise<void> {
+    if (this.templatesReady) {
+      return Promise.resolve();
+    }
+    if (this.templatesLoadPromise) {
+      return this.templatesLoadPromise;
+    }
+
+    const promise = this.pieceManager
+      .loadTemplates(this.manifest, (progress) => {
+        if (this.disposed) return;
+        if (this.isLoading || this.isLoading3D) {
+          this.loadProgress = progress;
+          this.emitState();
+        }
+      })
+      .then(() => {
+        if (this.disposed) return;
+        this.templatesReady = true;
+      })
+      .catch((err) => {
+        this.templatesLoadPromise = null;
+        throw err;
+      });
+
+    this.templatesLoadPromise = promise;
+    return promise;
+  }
+
+  private sync3DSceneToCurrentState(): void {
+    if (this.templatesReady) {
+      this.pieceManager.syncBoard(this.game.getPieces());
+    }
+    this.syncBoardStatusAndAtmosphere();
+
+    if (this.selectedSquare) {
+      const piece = this.game.getPieceAt(this.selectedSquare);
+      if (piece) {
+        this.board.setSelectedSquare(this.selectedSquare, piece.color);
+        this.board.setLegalMoves(this.selectedLegalMoves);
+        if (this.templatesReady) {
+          this.pieceManager.setSelectedPiece(piece.id);
+        }
+      } else {
+        this.clearSelection();
+      }
+    } else {
+      this.board.setSelectedSquare(null);
+      this.board.setLegalMoves([]);
+      if (this.templatesReady) {
+        this.pieceManager.setSelectedPiece(null);
+      }
+    }
+
+    if (this.activeHintFrom !== null) {
+      this.board.setTrainerHint(this.activeHintFrom, this.activeHintTo);
+    } else {
+      this.board.clearTrainerHint();
+    }
+
+    if (!this.inLobby) {
+      const orientation = this.getCurrentBoardOrientation();
+      const targetPreset: CameraPreset =
+        this.cameraPreset === 'cinematic' || this.cameraPreset === 'top'
+          ? this.cameraPreset
+          : orientation === 'w'
+            ? 'white'
+            : 'black';
+      this.cameraPreset = targetPreset;
+      this.startCameraTransition(targetPreset, 0.35);
+    }
+  }
+
+  public async setViewMode(nextMode: ViewMode): Promise<void> {
+    if (this.disposed) return;
+    if (nextMode === '3d' && this.isLoading3D) return;
+    const seq = ++this.viewModeSeq;
+    this.viewModeNotice = null;
+
+    if (nextMode === '2d') {
+      this.viewMode = '2d';
+      saveViewMode('2d');
+      this.isLoading = false;
+      this.isLoading3D = false;
+      this.loadError = null;
+      this.loadProgress = null;
+
+      this.hoveredPiece = null;
+      this.board.setHoverSquare(null);
+      if (this.templatesReady) {
+        this.pieceManager.setHoveredPiece(null);
+        if (this.pieceManager.isAnimating()) {
+          this.pieceManager.syncBoard(this.game.getPieces());
+        }
+      }
+      this.shakeRemaining = 0;
+      this.shatterSystem.reset();
+      this.renderer.domElement.style.cursor = 'default';
+      this.emitState();
+      return;
+    }
+
+    if (this.templatesReady) {
+      this.viewMode = '3d';
+      saveViewMode('3d');
+      this.isLoading = false;
+      this.isLoading3D = false;
+      this.loadError = null;
+      this.loadProgress = null;
+      this.sync3DSceneToCurrentState();
+      this.emitState();
+      requestAnimationFrame(() => {
+        if (!this.disposed && this.viewMode === '3d') {
+          this.handleResize();
+        }
+      });
+      return;
+    }
+
+    this.isLoading3D = true;
+    this.loadProgress = {
+      loaded: 0,
+      total: this.manifest.pieces.length,
+      currentId: '',
+    };
+    this.emitState();
+
+    try {
+      await this.ensure3DTemplatesLoaded();
+      if (this.disposed || seq !== this.viewModeSeq) return;
+
+      this.viewMode = '3d';
+      saveViewMode('3d');
+      this.isLoading = false;
+      this.isLoading3D = false;
+      this.loadError = null;
+      this.loadProgress = null;
+      this.sync3DSceneToCurrentState();
+      this.emitState();
+      requestAnimationFrame(() => {
+        if (!this.disposed && this.viewMode === '3d') {
+          this.handleResize();
+        }
+      });
+    } catch {
+      if (this.disposed || seq !== this.viewModeSeq) return;
+
+      this.isLoading = false;
+      this.isLoading3D = false;
+      this.loadProgress = null;
+      this.loadError = null;
+      this.viewMode = '2d';
+      saveViewMode('2d');
+      this.viewModeNotice =
+        'Could not load 3D Sanctum right now. Staying in 2D Classic.';
+      this.emitState();
+    }
+  }
+
+  public cancel3DLoading(): void {
+    void this.setViewMode('2d');
+  }
+
+  public dismissViewModeNotice(): void {
+    if (this.viewModeNotice !== null) {
+      this.viewModeNotice = null;
+      this.emitState();
+    }
+  }
+
+  public dismissActiveCelebration(): void {
+    if (this.disposed || this.celebrationQueue.length === 0) return;
+    this.celebrationQueue.shift();
+    this.emitState();
+  }
+
+  public executeGoalAction(action: GoalCtaAction): void {
+    if (this.disposed) return;
+    switch (action) {
+      case 'arena':
+        this.enterArena({ startFresh: false });
+        break;
+      case 'puzzle_library':
+        this.openPuzzleTrainer('library');
+        break;
+      case 'puzzle_rush':
+        this.openPuzzleTrainer('rush');
+        break;
+      case 'opening_drill':
+        this.openOpeningTrainer(undefined, 'drill');
+        break;
+    }
+  }
+
+  private resetGoalBaseline(): void {
+    const profile = getActiveProfile(this.profileStore);
+    this.goalBaseline = captureGoalBaseline(evaluateGoals(profile));
+    this.celebrationQueue = [];
+  }
+
+  private evaluateAndCelebrateProgress(
+    dailyActivity?: DailyQuestActivity,
+  ): void {
+    const profile = getActiveProfile(this.profileStore);
+    const events: GoalCelebrationEvent[] = [];
+
+    const afterSummary = evaluateGoals(profile);
+    const goalEvents = diffGoalCelebrations(this.goalBaseline, afterSummary);
+    this.goalBaseline = captureGoalBaseline(afterSummary);
+    events.push(...goalEvents);
+
+    if (dailyActivity) {
+      const res = recordDailyQuestActivity(
+        this.dailyQuestStore,
+        profile.id,
+        dailyActivity,
+      );
+      this.dailyQuestStore = res.store;
+      saveDailyQuestStore(this.dailyQuestStore);
+      if (res.justCompleted && res.celebration) {
+        events.push(res.celebration);
+      }
+    }
+
+    if (events.length > 0) {
+      for (const evt of events) {
+        if (this.celebrationQueue.length < 12) {
+          this.celebrationQueue.push(evt);
+        }
+      }
+      this.soundEngine.playCelebration();
+    }
+  }
+
+  private buildBoard2DSnapshot(
+    status: GameStatus,
+    pieces: readonly BoardPiece[],
+    lastMove: MoveRecord | null,
+  ): Board2DSnapshot {
+    const quietTargets = new Set<SquareName>();
+    const captureTargets = new Set<SquareName>();
+    for (const move of this.selectedLegalMoves) {
+      if (move.captured) {
+        captureTargets.add(move.to);
+      } else {
+        quietTargets.add(move.to);
+      }
+    }
+
+    let checkSquare: SquareName | null = null;
+    if (status.inCheck) {
+      for (const piece of pieces) {
+        if (piece.type === 'k' && piece.color === status.turn) {
+          checkSquare = piece.square;
+          break;
+        }
+      }
+    }
+
+    const baseCanInteract =
+      !this.inLobby &&
+      !this.showEndgameOverlay &&
+      !this.isBusy() &&
+      this.pendingPromotion === null;
+
+    const interactive = baseCanInteract
+      ? this.inOpeningTrainer
+        ? !this.trainerCompleted &&
+          !this.trainerOpponentPending &&
+          this.isTrainerPlayersTurn()
+        : this.inPuzzleTrainer
+          ? this.puzzleStatus === 'playing' && !this.puzzlePending
+          : !status.isGameOver && status.turn === this.playerColor
+      : false;
+
+    return {
+      pieces: pieces.map((piece) => ({ ...piece })),
+      orientation: this.getCurrentBoardOrientation(),
+      selectedSquare: this.selectedSquare,
+      legalTargets: Array.from(quietTargets),
+      captureTargets: Array.from(captureTargets),
+      lastMove: lastMove ? { from: lastMove.from, to: lastMove.to } : null,
+      checkSquare,
+      hintFrom: this.activeHintFrom,
+      hintTo: this.activeHintTo,
+      interactive,
+    };
+  }
+
   public async start(): Promise<void> {
     if (this.disposed) return;
 
+    if (this.viewMode === '2d') {
+      this.isLoading = false;
+      this.loadError = null;
+      this.loadProgress = null;
+      this.syncBoardStatusAndAtmosphere();
+      this.resetGoalBaseline();
+      this.emitState();
+      return;
+    }
+
+    const seq = this.viewModeSeq;
     this.isLoading = true;
     this.loadError = null;
     this.loadProgress = {
@@ -673,17 +1038,15 @@ export class ChessGameApp {
     this.emitState();
 
     try {
-      await this.pieceManager.loadTemplates(this.manifest, (progress) => {
-        if (this.disposed) return;
-        this.loadProgress = progress;
-        this.emitState();
-      });
+      await this.ensure3DTemplatesLoaded();
 
-      if (this.disposed) return;
-      this.templatesReady = true;
+      if (this.disposed || this.viewMode !== '3d' || seq !== this.viewModeSeq) {
+        return;
+      }
       this.isLoading = false;
-      this.pieceManager.syncBoard(this.game.getPieces());
-      this.syncBoardStatusAndAtmosphere();
+      this.loadProgress = null;
+      this.sync3DSceneToCurrentState();
+      this.resetGoalBaseline();
       this.emitState();
 
       const status = this.game.getStatus();
@@ -697,8 +1060,11 @@ export class ChessGameApp {
         this.scheduleAIMove(300);
       }
     } catch (err) {
-      if (this.disposed) return;
+      if (this.disposed || this.viewMode !== '3d' || seq !== this.viewModeSeq) {
+        return;
+      }
       this.isLoading = false;
+      this.loadProgress = null;
       this.loadError =
         err instanceof Error ? err.message : 'Failed to load 3D chess pieces.';
       this.emitState();
@@ -710,11 +1076,7 @@ export class ChessGameApp {
     const history = this.game.getHistory();
     const livePieces = this.game.getPieces();
     const lastMove = history.length > 0 ? history[history.length - 1] : null;
-    const isBusy =
-      this.isLoading ||
-      this.isAnimating ||
-      this.isAIThinking ||
-      this.pendingPromotion !== null;
+    const isBusy = this.isBusy();
 
     const ratedDifficulty =
       status.moveCount > 0 ? this.matchMinDifficulty : this.difficulty;
@@ -774,7 +1136,7 @@ export class ChessGameApp {
       isAnimating: this.isAnimating,
       isBusy,
       canUndo:
-        this.templatesReady &&
+        this.isBoardReady() &&
         !this.inOpeningTrainer &&
         !this.inPuzzleTrainer &&
         status.moveCount > 0 &&
@@ -859,6 +1221,14 @@ export class ChessGameApp {
         globalLeaderboardLoading: this.globalLeaderboardLoading,
         globalLeaderboardError: this.globalLeaderboardError,
       },
+      viewMode: this.viewMode,
+      isLoading3D: this.isLoading3D,
+      viewModeNotice: this.viewModeNotice,
+      board2d: this.buildBoard2DSnapshot(status, livePieces, lastMove),
+      goals: evaluateGoals(activeProfile),
+      dailyQuest: getProfileDailyQuest(this.dailyQuestStore, activeProfile.id),
+      activeCelebration:
+        this.celebrationQueue.length > 0 ? { ...this.celebrationQueue[0] } : null,
     };
   }
 
@@ -912,7 +1282,7 @@ export class ChessGameApp {
     this.inOpeningTrainer = false;
     this.inPuzzleTrainer = false;
     this.isPracticeMatch = false;
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
     this.inLobby = true;
     this.showEndgameOverlay = false;
     this.cancelEndgameTimer();
@@ -920,7 +1290,9 @@ export class ChessGameApp {
     this.cancelPendingPromotion();
     this.clearSelection();
     this.board.setHoverSquare(null);
-    this.pieceManager.setHoveredPiece(null);
+    if (this.templatesReady) {
+      this.pieceManager.setHoveredPiece(null);
+    }
     this.hoveredPiece = null;
     this.renderer.domElement.style.cursor = 'default';
     this.cameraTransition = null;
@@ -957,7 +1329,7 @@ export class ChessGameApp {
     this.inOpeningTrainer = false;
     this.inPuzzleTrainer = false;
     this.isPracticeMatch = false;
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
     this.inLobby = false;
     this.hasEnteredArenaOnce = true;
     this.showEndgameOverlay = false;
@@ -976,7 +1348,7 @@ export class ChessGameApp {
 
     const status = this.game.getStatus();
     if (
-      this.templatesReady &&
+      this.isBoardReady() &&
       !this.isAnimating &&
       !status.isGameOver &&
       status.turn !== this.playerColor
@@ -986,7 +1358,7 @@ export class ChessGameApp {
   }
 
   public openOpeningTrainer(openingId?: string, mode?: OpeningMode): void {
-    if (this.disposed || !this.templatesReady) return;
+    if (this.disposed || !this.isBoardReady()) return;
     if (
       !this.inOpeningTrainer &&
       !this.inPuzzleTrainer &&
@@ -1050,7 +1422,7 @@ export class ChessGameApp {
     if (this.trainerStepHintLevel === 0) {
       this.trainerStepHintLevel = 1;
       this.trainerHintsUsed += 1;
-      this.board.setTrainerHint(expected.from, null);
+      this.setActiveBoardHint(expected.from, null);
       this.trainerFeedback = {
         tone: 'neutral',
         text: 'Hint: move the highlighted piece.',
@@ -1059,7 +1431,7 @@ export class ChessGameApp {
     } else if (this.trainerStepHintLevel === 1) {
       this.trainerStepHintLevel = 2;
       this.trainerHintsUsed += 1;
-      this.board.setTrainerHint(expected.from, expected.to);
+      this.setActiveBoardHint(expected.from, expected.to);
       this.trainerFeedback = {
         tone: 'neutral',
         text: `Hint: play ${expected.san}.`,
@@ -1067,7 +1439,7 @@ export class ChessGameApp {
       this.soundEngine.playSelect();
     } else {
       // Already at full hint (level 2): keep showing without double-charging
-      this.board.setTrainerHint(expected.from, expected.to);
+      this.setActiveBoardHint(expected.from, expected.to);
     }
     this.emitState();
   }
@@ -1097,10 +1469,12 @@ export class ChessGameApp {
     this.shakeRemaining = 0;
     this.shatterSystem.reset();
     this.showEndgameOverlay = false;
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
     this.clearSelection();
     this.board.setHoverSquare(null);
-    this.pieceManager.setHoveredPiece(null);
+    if (this.templatesReady) {
+      this.pieceManager.setHoveredPiece(null);
+    }
     this.hoveredPiece = null;
 
     this.matchMinDifficulty = this.difficulty;
@@ -1120,7 +1494,7 @@ export class ChessGameApp {
 
     const status = this.game.getStatus();
     if (
-      this.templatesReady &&
+      this.isBoardReady() &&
       !this.isAnimating &&
       !status.isGameOver &&
       status.turn !== this.playerColor
@@ -1130,7 +1504,7 @@ export class ChessGameApp {
   }
 
   public openPuzzleTrainer(mode?: PuzzleMode): void {
-    if (this.disposed || !this.templatesReady) return;
+    if (this.disposed || !this.isBoardReady()) return;
     if (
       !this.inOpeningTrainer &&
       !this.inPuzzleTrainer &&
@@ -1145,7 +1519,7 @@ export class ChessGameApp {
     this.cancelEndgameTimer();
     this.cancelPendingAI();
     this.cancelPendingPromotion();
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
 
     this.inLobby = false;
     this.hasEnteredArenaOnce = true;
@@ -1236,19 +1610,19 @@ export class ChessGameApp {
     if (this.puzzleStepHintLevel === 0) {
       this.puzzleStepHintLevel = 1;
       this.puzzleHintsUsed += 1;
-      this.board.setTrainerHint(expected.from, null);
+      this.setActiveBoardHint(expected.from, null);
       this.puzzleFeedbackKind = 'hint';
       this.puzzleFeedbackText = `Hint: look closely at the piece on ${expected.from.toUpperCase()}.`;
       this.soundEngine.playSelect();
     } else if (this.puzzleStepHintLevel === 1) {
       this.puzzleStepHintLevel = 2;
       this.puzzleHintsUsed += 1;
-      this.board.setTrainerHint(expected.from, expected.to);
+      this.setActiveBoardHint(expected.from, expected.to);
       this.puzzleFeedbackKind = 'hint';
       this.puzzleFeedbackText = `Reveal: play ${expected.san} (${expected.from} to ${expected.to}).`;
       this.soundEngine.playSelect();
     } else {
-      this.board.setTrainerHint(expected.from, expected.to);
+      this.setActiveBoardHint(expected.from, expected.to);
     }
     this.emitState();
   }
@@ -1290,10 +1664,12 @@ export class ChessGameApp {
     this.shakeRemaining = 0;
     this.shatterSystem.reset();
     this.showEndgameOverlay = false;
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
     this.clearSelection();
     this.board.setHoverSquare(null);
-    this.pieceManager.setHoveredPiece(null);
+    if (this.templatesReady) {
+      this.pieceManager.setHoveredPiece(null);
+    }
     this.hoveredPiece = null;
 
     this.matchMinDifficulty = this.difficulty;
@@ -1313,7 +1689,7 @@ export class ChessGameApp {
 
     const status = this.game.getStatus();
     if (
-      this.templatesReady &&
+      this.isBoardReady() &&
       !this.isAnimating &&
       !status.isGameOver &&
       status.turn !== this.playerColor
@@ -1337,7 +1713,7 @@ export class ChessGameApp {
       this.inOpeningTrainer = false;
       this.inPuzzleTrainer = false;
       this.isPracticeMatch = false;
-      this.board.clearTrainerHint();
+      this.clearActiveBoardHint();
       if (!config?.startFresh) {
         this.restoreActiveProfileMatch();
         if (
@@ -1388,7 +1764,7 @@ export class ChessGameApp {
 
     const status = this.game.getStatus();
     if (
-      this.templatesReady &&
+      this.isBoardReady() &&
       !this.isAnimating &&
       !status.isGameOver &&
       status.turn !== this.playerColor
@@ -1419,7 +1795,7 @@ export class ChessGameApp {
     if (!stayingInPractice) {
       this.preTrainerPlayerColor = null;
     }
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
 
     const nextColor: ChessColor = this.playerColor === 'w' ? 'b' : 'w';
     this.playerColor = nextColor;
@@ -1435,7 +1811,7 @@ export class ChessGameApp {
     this.startCameraTransition(preset, CAMERA_TRANSITION_SECONDS);
     this.emitState();
 
-    if (this.templatesReady && nextColor === 'b') {
+    if (this.isBoardReady() && nextColor === 'b') {
       this.scheduleAIMove(320);
     }
   }
@@ -1489,7 +1865,7 @@ export class ChessGameApp {
 
     const status = this.game.getStatus();
     if (
-      this.templatesReady &&
+      this.isBoardReady() &&
       !this.isAnimating &&
       !status.isGameOver &&
       status.turn !== this.playerColor
@@ -1567,12 +1943,14 @@ export class ChessGameApp {
     }
 
     // Enforce DPR cap (<= 1.5 on mobile or balanced quality, <= 2 on desktop high)
-    const dpr = this.computeEffectiveDpr();
-    const width = Math.max(this.container.clientWidth, 1);
-    const height = Math.max(this.container.clientHeight, 1);
-    this.renderer.setPixelRatio(dpr);
-    this.renderer.setSize(width, height, false);
-    this.composerPipeline.setSize(width, height, dpr);
+    if (this.viewMode === '3d') {
+      const dpr = this.computeEffectiveDpr();
+      const width = Math.max(this.container.clientWidth, 1);
+      const height = Math.max(this.container.clientHeight, 1);
+      this.renderer.setPixelRatio(dpr);
+      this.renderer.setSize(width, height, false);
+      this.composerPipeline.setSize(width, height, dpr);
+    }
   }
 
   public setBloomEnabled(enabled: boolean): void {
@@ -1588,7 +1966,7 @@ export class ChessGameApp {
   public triggerAIMoveNow(): void {
     if (
       this.disposed ||
-      !this.templatesReady ||
+      !this.isBoardReady() ||
       this.inLobby ||
       this.inOpeningTrainer ||
       this.inPuzzleTrainer
@@ -1615,7 +1993,7 @@ export class ChessGameApp {
   public undoMove(): void {
     if (
       this.disposed ||
-      !this.templatesReady ||
+      !this.isBoardReady() ||
       this.isAnimating ||
       this.inOpeningTrainer ||
       this.inPuzzleTrainer
@@ -1634,7 +2012,7 @@ export class ChessGameApp {
     this.cancelPendingPromotion();
     this.cancelEndgameTimer();
     this.cancelTrainerReplyTimer();
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
     this.showEndgameOverlay = false;
     this.isAnimating = false;
     this.shakeRemaining = 0;
@@ -1660,7 +2038,9 @@ export class ChessGameApp {
       this.undosUsed += 1;
     }
 
-    this.pieceManager.syncBoard(this.game.getPieces());
+    if (this.templatesReady) {
+      this.pieceManager.syncBoard(this.game.getPieces());
+    }
     this.syncBoardStatusAndAtmosphere();
     this.persistActiveMatchSnapshot();
     this.emitState();
@@ -1678,7 +2058,7 @@ export class ChessGameApp {
   public resignMatch(): void {
     if (
       this.disposed ||
-      !this.templatesReady ||
+      !this.isBoardReady() ||
       this.inLobby ||
       this.inOpeningTrainer ||
       this.inPuzzleTrainer
@@ -1694,15 +2074,19 @@ export class ChessGameApp {
     this.cancelPendingPromotion();
     this.cancelEndgameTimer();
     this.cancelTrainerReplyTimer();
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
     this.isAnimating = false;
     this.shakeRemaining = 0;
     this.clearSelection();
     this.board.setHoverSquare(null);
-    this.pieceManager.setHoveredPiece(null);
+    if (this.templatesReady) {
+      this.pieceManager.setHoveredPiece(null);
+    }
     this.hoveredPiece = null;
     this.renderer.domElement.style.cursor = 'default';
-    this.pieceManager.syncBoard(this.game.getPieces());
+    if (this.templatesReady) {
+      this.pieceManager.syncBoard(this.game.getPieces());
+    }
     this.shatterSystem.reset();
 
     const status = this.game.resign(this.playerColor);
@@ -1792,9 +2176,15 @@ export class ChessGameApp {
       if (clearLocalProfile) {
         this.profileStore = wipeProfileInStore(this.profileStore, linkedId);
         saveProfileStore(this.profileStore);
+        this.dailyQuestStore = clearProfileDailyQuest(
+          this.dailyQuestStore,
+          linkedId,
+        );
+        saveDailyQuestStore(this.dailyQuestStore);
         this.eloLedger = { ...getActiveProfile(this.profileStore).ledger };
         this.lastMatchElo = null;
         this.restoreActiveProfileMatch();
+        this.resetGoalBaseline();
       }
 
       this.cloudSyncStatus = 'guest';
@@ -2008,6 +2398,7 @@ export class ChessGameApp {
       };
       this.eloLedger = mergedProfile.ledger;
       saveProfileStore(this.profileStore);
+      this.resetGoalBaseline();
 
       if (
         activeMatchChanged &&
@@ -2064,6 +2455,7 @@ export class ChessGameApp {
     }
     this.resetTrainerModesForProfileSwitch();
     this.restoreActiveProfileMatch();
+    this.resetGoalBaseline();
     this.emitState();
   }
 
@@ -2085,6 +2477,7 @@ export class ChessGameApp {
     }
     this.resetTrainerModesForProfileSwitch();
     this.restoreActiveProfileMatch();
+    this.resetGoalBaseline();
     this.emitState();
     return { ok: true };
   }
@@ -2130,6 +2523,11 @@ export class ChessGameApp {
     this.cancelCloudSyncTimer();
     this.profileStore = deleted.state;
     saveProfileStore(this.profileStore);
+    this.dailyQuestStore = clearProfileDailyQuest(
+      this.dailyQuestStore,
+      profileId,
+    );
+    saveDailyQuestStore(this.dailyQuestStore);
     const activeAfter = getActiveProfile(this.profileStore).id;
     if (this.cloudUser && this.cloudLinkedProfileId) {
       this.cloudStatusMessage =
@@ -2140,6 +2538,7 @@ export class ChessGameApp {
     if (activeAfter !== activeBefore) {
       this.resetTrainerModesForProfileSwitch();
       this.restoreActiveProfileMatch();
+      this.resetGoalBaseline();
     } else {
       this.eloLedger = getActiveProfile(this.profileStore).ledger;
     }
@@ -2156,6 +2555,7 @@ export class ChessGameApp {
     this.persistProfileStore(true);
     this.eloLedger = getActiveProfile(this.profileStore).ledger;
     this.lastMatchElo = null;
+    this.resetGoalBaseline();
     this.emitState();
   }
 
@@ -2180,6 +2580,7 @@ export class ChessGameApp {
     this.persistProfileStore(true);
     this.resetTrainerModesForProfileSwitch();
     this.restoreActiveProfileMatch();
+    this.resetGoalBaseline();
     this.emitState();
     return { ok: true, count: this.profileStore.profiles.length };
   }
@@ -2187,7 +2588,7 @@ export class ChessGameApp {
   private resetTrainerModesForProfileSwitch(): void {
     this.cancelTrainerReplyTimer();
     this.cancelPuzzleTimer();
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
     this.inOpeningTrainer = false;
     this.inPuzzleTrainer = false;
     this.isPracticeMatch = false;
@@ -2240,13 +2641,15 @@ export class ChessGameApp {
     this.cancelEndgameTimer();
     this.cancelTrainerReplyTimer();
     this.cancelPuzzleTimer();
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
     this.isAnimating = false;
     this.shakeRemaining = 0;
     this.shatterSystem.reset();
     this.clearSelection();
     this.board.setHoverSquare(null);
-    this.pieceManager.setHoveredPiece(null);
+    if (this.templatesReady) {
+      this.pieceManager.setHoveredPiece(null);
+    }
     this.hoveredPiece = null;
     this.showEndgameOverlay = false;
 
@@ -2352,6 +2755,7 @@ export class ChessGameApp {
     this.eloLedger = getActiveProfile(this.profileStore).ledger;
     this.lastMatchElo = breakdown;
     this.matchScoreRecorded = true;
+    this.evaluateAndCelebrateProgress('arena_match');
   }
 
   public newGame(): void {
@@ -2367,14 +2771,14 @@ export class ChessGameApp {
     if (!stayingInPractice) {
       this.preTrainerPlayerColor = null;
     }
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
 
     this.cancelEndgameTimer();
     this.showEndgameOverlay = false;
     this.resetMatchState();
     this.emitState();
 
-    if (!this.inLobby && this.templatesReady && this.playerColor === 'b') {
+    if (!this.inLobby && this.isBoardReady() && this.playerColor === 'b') {
       this.scheduleAIMove(320);
     }
   }
@@ -2446,7 +2850,7 @@ export class ChessGameApp {
       this.authUnsubscribe();
       this.authUnsubscribe = null;
     }
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
 
     if (this.aiWorker) {
       this.aiWorker.onmessage = null;
@@ -2660,13 +3064,15 @@ export class ChessGameApp {
     this.shatterSystem.reset();
     this.clearSelection();
     this.board.setHoverSquare(null);
-    this.pieceManager.setHoveredPiece(null);
+    if (this.templatesReady) {
+      this.pieceManager.setHoveredPiece(null);
+    }
     this.hoveredPiece = null;
     this.renderer.domElement.style.cursor = 'default';
 
     this.game.reset();
     this.board.clearHighlights();
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
 
     if (this.templatesReady) {
       this.pieceManager.syncBoard(this.game.getPieces());
@@ -2705,19 +3111,19 @@ export class ChessGameApp {
   private applyTrainerTurnPrompt(): void {
     const opening = this.getActiveTrainerOpening();
     if (this.trainerCompleted || this.trainerStepIndex >= opening.moves.length) {
-      this.board.clearTrainerHint();
+      this.clearActiveBoardHint();
       return;
     }
 
     const expected = opening.moves[this.trainerStepIndex];
     if (this.trainerMode === 'guided') {
-      this.board.setTrainerHint(expected.from, expected.to);
+      this.setActiveBoardHint(expected.from, expected.to);
       this.trainerFeedback = {
         tone: 'neutral',
         text: expected.note,
       };
     } else {
-      this.board.clearTrainerHint();
+      this.clearActiveBoardHint();
       this.trainerFeedback = {
         tone: 'neutral',
         text: 'Play the next book move from memory.',
@@ -2742,6 +3148,21 @@ export class ChessGameApp {
     const isCastle =
       moveResult.record.isCastleKingside || moveResult.record.isCastleQueenside;
     const isKnight = moveResult.record.piece === 'n';
+    const isCapture = Boolean(
+      moveResult.capturedPiece || moveResult.record.captured,
+    );
+
+    if (this.viewMode === '2d' || !this.templatesReady) {
+      if (isCapture) {
+        this.soundEngine.playCapture(moveResult.record.color);
+      } else if (isCastle) {
+        this.soundEngine.playCastle();
+      } else {
+        this.soundEngine.playMove(isKnight);
+      }
+      return;
+    }
+
     let captureImpactFired = false;
 
     await this.pieceManager.animateMove(moveResult, {
@@ -2834,9 +3255,11 @@ export class ChessGameApp {
     if (!moveResult) return;
 
     this.clearSelection();
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
     this.board.setHoverSquare(null);
-    this.pieceManager.setHoveredPiece(null);
+    if (this.templatesReady) {
+      this.pieceManager.setHoveredPiece(null);
+    }
     this.hoveredPiece = null;
     this.renderer.domElement.style.cursor = 'default';
     this.board.setLastMove(moveResult.record.from, moveResult.record.to);
@@ -2884,7 +3307,7 @@ export class ChessGameApp {
 
   private finishTrainerLine(opening: OpeningDefinition): void {
     this.trainerCompleted = true;
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
     this.soundEngine.playPromotion();
 
     if (this.trainerMode === 'drill') {
@@ -2903,6 +3326,8 @@ export class ChessGameApp {
       );
       this.persistProfileStore(true);
     }
+
+    this.evaluateAndCelebrateProgress('opening_complete');
   }
 
   private getActivePuzzle(): PuzzleDefinition {
@@ -2992,6 +3417,7 @@ export class ChessGameApp {
       this.rushScore,
     );
     this.persistProfileStore(true);
+    this.evaluateAndCelebrateProgress();
     const isPerfect = this.rushScore >= this.rushQueue.length;
     this.puzzleStatus = 'rush_over';
     this.puzzlePending = false;
@@ -3046,13 +3472,15 @@ export class ChessGameApp {
     this.shatterSystem.reset();
     this.clearSelection();
     this.board.setHoverSquare(null);
-    this.pieceManager.setHoveredPiece(null);
+    if (this.templatesReady) {
+      this.pieceManager.setHoveredPiece(null);
+    }
     this.hoveredPiece = null;
     this.renderer.domElement.style.cursor = 'default';
 
     this.game.reset(puzzle.fen);
     this.board.clearHighlights();
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
 
     if (this.templatesReady) {
       this.pieceManager.syncBoard(this.game.getPieces());
@@ -3225,7 +3653,7 @@ export class ChessGameApp {
       this.persistProfileStore(false);
       this.puzzleLastRatingDelta = miss.ratingDelta;
       this.rushRatingDeltaTotal += miss.ratingDelta;
-      this.board.setTrainerHint(expected.from, expected.to);
+      this.setActiveBoardHint(expected.from, expected.to);
       this.puzzleFeedbackKind = 'error';
       this.puzzleFeedbackText = `Missed! Best was ${expected.san}.`;
 
@@ -3237,6 +3665,7 @@ export class ChessGameApp {
           this.rushScore,
         );
         this.persistProfileStore(true);
+        this.evaluateAndCelebrateProgress();
         this.puzzleStatus = 'rush_over';
         this.puzzlePending = false;
         this.soundEngine.playGameOver('loss');
@@ -3273,9 +3702,11 @@ export class ChessGameApp {
     }
 
     this.clearSelection();
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
     this.board.setHoverSquare(null);
-    this.pieceManager.setHoveredPiece(null);
+    if (this.templatesReady) {
+      this.pieceManager.setHoveredPiece(null);
+    }
     this.hoveredPiece = null;
     this.renderer.domElement.style.cursor = 'default';
     this.board.setLastMove(moveResult.record.from, moveResult.record.to);
@@ -3443,7 +3874,7 @@ export class ChessGameApp {
       mistakes: this.puzzleMistakes,
     });
     this.puzzleLastEvaluation = evaluation;
-    this.board.clearTrainerHint();
+    this.clearActiveBoardHint();
 
     if (this.puzzleMode === 'library') {
       const solvedClean =
@@ -3486,6 +3917,7 @@ export class ChessGameApp {
       this.puzzleFeedbackKind = 'success';
       this.puzzleFeedbackText = puzzle.explanation;
       this.soundEngine.playPromotion();
+      this.evaluateAndCelebrateProgress('puzzle_solve');
       this.emitState();
       return;
     }
@@ -3514,6 +3946,7 @@ export class ChessGameApp {
     this.rushRatingDeltaTotal += result.ratingDelta;
     this.rushMainEloDeltaTotal += result.mainEloDelta;
     this.soundEngine.playPromotion();
+    this.evaluateAndCelebrateProgress('puzzle_solve');
 
     if (this.rushIndex + 1 >= this.rushQueue.length) {
       this.finishPuzzleRushQueue();
@@ -3553,7 +3986,9 @@ export class ChessGameApp {
       this.showEndgameOverlay = true;
       this.clearSelection();
       this.board.setHoverSquare(null);
-      this.pieceManager.setHoveredPiece(null);
+      if (this.templatesReady) {
+        this.pieceManager.setHoveredPiece(null);
+      }
       this.hoveredPiece = null;
       this.renderer.domElement.style.cursor = 'default';
       this.emitState();
@@ -3568,7 +4003,7 @@ export class ChessGameApp {
 
   private isBusy(): boolean {
     return (
-      !this.templatesReady ||
+      !this.isBoardReady() ||
       this.isLoading ||
       this.isAnimating ||
       this.isAIThinking ||
@@ -3576,21 +4011,46 @@ export class ChessGameApp {
     );
   }
 
+  private setActiveBoardHint(
+    from: SquareName | null,
+    to: SquareName | null,
+  ): void {
+    this.activeHintFrom = from;
+    this.activeHintTo = from !== null ? to : null;
+    if (from !== null) {
+      this.board.setTrainerHint(from, to);
+    } else {
+      this.board.clearTrainerHint();
+    }
+  }
+
+  private clearActiveBoardHint(): void {
+    this.activeHintFrom = null;
+    this.activeHintTo = null;
+    this.board.clearTrainerHint();
+  }
+
   private clearSelection(): void {
     this.selectedSquare = null;
+    this.selectedLegalMoves = [];
     this.selectedLegalTargets.clear();
     this.board.setSelectedSquare(null);
     this.board.setLegalMoves([]);
-    this.pieceManager.setSelectedPiece(null);
+    if (this.templatesReady) {
+      this.pieceManager.setSelectedPiece(null);
+    }
   }
 
   private selectSquare(square: SquareName, color: ChessColor, pieceId: string): void {
     const moves: LegalMove[] = this.game.getLegalMovesFrom(square);
     this.selectedSquare = square;
+    this.selectedLegalMoves = moves;
     this.selectedLegalTargets = new Set(moves.map((m) => m.to));
     this.board.setSelectedSquare(square, color);
     this.board.setLegalMoves(moves);
-    this.pieceManager.setSelectedPiece(pieceId);
+    if (this.templatesReady) {
+      this.pieceManager.setSelectedPiece(pieceId);
+    }
     this.soundEngine.playSelect();
   }
 
@@ -3626,7 +4086,9 @@ export class ChessGameApp {
 
     this.clearSelection();
     this.board.setHoverSquare(null);
-    this.pieceManager.setHoveredPiece(null);
+    if (this.templatesReady) {
+      this.pieceManager.setHoveredPiece(null);
+    }
     this.hoveredPiece = null;
     this.renderer.domElement.style.cursor = 'default';
     this.board.setLastMove(moveResult.record.from, moveResult.record.to);
@@ -3762,6 +4224,7 @@ export class ChessGameApp {
   }
 
   private handlePointerDown = (event: PointerEvent): void => {
+    if (this.disposed || this.viewMode === '2d') return;
     this.unlockAudio();
     if (event.button !== 0) return;
     if (this.inLobby || this.showEndgameOverlay) {
@@ -3792,7 +4255,7 @@ export class ChessGameApp {
   }
 
   private handlePointerMove = (event: PointerEvent): void => {
-    if (this.disposed) return;
+    if (this.disposed || this.viewMode === '2d') return;
 
     const isDragging = (event.buttons & 1) !== 0;
     if (
@@ -3804,7 +4267,9 @@ export class ChessGameApp {
       this.showEndgameOverlay
     ) {
       this.board.setHoverSquare(null);
-      this.pieceManager.setHoveredPiece(null);
+      if (this.templatesReady) {
+        this.pieceManager.setHoveredPiece(null);
+      }
       this.setHoveredPieceInfo(null);
       this.renderer.domElement.style.cursor = isDragging ? 'grabbing' : 'default';
       return;
@@ -3865,6 +4330,7 @@ export class ChessGameApp {
     const start = this.pointerDown;
     this.pointerDown = null;
 
+    if (this.disposed || this.viewMode === '2d') return;
     if (!start || event.button !== 0 || start.button !== 0) return;
     if (start.pointerId !== event.pointerId) return;
 
@@ -3878,13 +4344,25 @@ export class ChessGameApp {
 
   private handlePointerLeave = (): void => {
     this.pointerDown = null;
+    if (this.disposed || this.viewMode === '2d') return;
     this.board.setHoverSquare(null);
-    this.pieceManager.setHoveredPiece(null);
+    if (this.templatesReady) {
+      this.pieceManager.setHoveredPiece(null);
+    }
     this.setHoveredPieceInfo(null);
     this.renderer.domElement.style.cursor = 'default';
   };
 
   private handleBoardClick(event: PointerEvent): void {
+    if (this.viewMode === '2d') return;
+    if (this.inLobby || this.showEndgameOverlay || this.isBusy()) return;
+    const clickedSq = this.pickSquareFromEvent(event);
+    this.handleBoardSquareInput(clickedSq);
+  }
+
+  public handleBoardSquareInput(square: SquareName | null): void {
+    if (this.disposed) return;
+    this.unlockAudio();
     if (this.inLobby || this.showEndgameOverlay || this.isBusy()) return;
 
     if (this.inOpeningTrainer) {
@@ -3896,28 +4374,32 @@ export class ChessGameApp {
         return;
       }
 
-      const clickedSq = this.pickSquareFromEvent(event);
-      if (!clickedSq) {
-        this.clearSelection();
+      if (!square) {
+        if (this.selectedSquare !== null) {
+          this.clearSelection();
+          this.emitState();
+        }
         return;
       }
 
       if (this.selectedSquare) {
-        if (clickedSq === this.selectedSquare) {
+        if (square === this.selectedSquare) {
           this.clearSelection();
+          this.emitState();
           return;
         }
 
-        if (this.selectedLegalTargets.has(clickedSq)) {
+        if (this.selectedLegalTargets.has(square)) {
           const from = this.selectedSquare;
           const opening = this.getActiveTrainerOpening();
           const expected = opening.moves[this.trainerStepIndex];
           if (!expected) {
             this.clearSelection();
+            this.emitState();
             return;
           }
 
-          if (from === expected.from && clickedSq === expected.to) {
+          if (from === expected.from && square === expected.to) {
             void this.executeTrainerPlayerMove(expected, this.actionSeq);
           } else {
             this.clearSelection();
@@ -3938,11 +4420,13 @@ export class ChessGameApp {
         }
       }
 
-      const clickedPiece = this.game.getPieceAt(clickedSq);
+      const clickedPiece = this.game.getPieceAt(square);
       if (clickedPiece && clickedPiece.color === this.playerColor) {
-        this.selectSquare(clickedSq, clickedPiece.color, clickedPiece.id);
-      } else {
+        this.selectSquare(square, clickedPiece.color, clickedPiece.id);
+        this.emitState();
+      } else if (this.selectedSquare !== null) {
         this.clearSelection();
+        this.emitState();
       }
       return;
     }
@@ -3952,26 +4436,29 @@ export class ChessGameApp {
         return;
       }
 
-      const clickedSq = this.pickSquareFromEvent(event);
-      if (!clickedSq) {
-        this.clearSelection();
+      if (!square) {
+        if (this.selectedSquare !== null) {
+          this.clearSelection();
+          this.emitState();
+        }
         return;
       }
 
       if (this.selectedSquare) {
-        if (clickedSq === this.selectedSquare) {
+        if (square === this.selectedSquare) {
           this.clearSelection();
+          this.emitState();
           return;
         }
 
-        if (this.selectedLegalTargets.has(clickedSq)) {
+        if (this.selectedLegalTargets.has(square)) {
           const from = this.selectedSquare;
-          if (this.game.isPromotionMove(from, clickedSq)) {
-            void this.handlePromotionFlow(from, clickedSq, this.playerColor);
+          if (this.game.isPromotionMove(from, square)) {
+            void this.handlePromotionFlow(from, square, this.playerColor);
           } else {
             void this.handlePuzzlePlayerMove(
               from,
-              clickedSq,
+              square,
               undefined,
               this.actionSeq,
             );
@@ -3980,11 +4467,13 @@ export class ChessGameApp {
         }
       }
 
-      const clickedPiece = this.game.getPieceAt(clickedSq);
+      const clickedPiece = this.game.getPieceAt(square);
       if (clickedPiece && clickedPiece.color === this.playerColor) {
-        this.selectSquare(clickedSq, clickedPiece.color, clickedPiece.id);
-      } else {
+        this.selectSquare(square, clickedPiece.color, clickedPiece.id);
+        this.emitState();
+      } else if (this.selectedSquare !== null) {
         this.clearSelection();
+        this.emitState();
       }
       return;
     }
@@ -3992,26 +4481,29 @@ export class ChessGameApp {
     const status = this.game.getStatus();
     if (status.isGameOver || status.turn !== this.playerColor) return;
 
-    const clickedSq = this.pickSquareFromEvent(event);
-    if (!clickedSq) {
-      this.clearSelection();
+    if (!square) {
+      if (this.selectedSquare !== null) {
+        this.clearSelection();
+        this.emitState();
+      }
       return;
     }
 
     if (this.selectedSquare) {
-      if (clickedSq === this.selectedSquare) {
+      if (square === this.selectedSquare) {
         this.clearSelection();
+        this.emitState();
         return;
       }
 
-      if (this.selectedLegalTargets.has(clickedSq)) {
+      if (this.selectedLegalTargets.has(square)) {
         const from = this.selectedSquare;
-        if (this.game.isPromotionMove(from, clickedSq)) {
-          void this.handlePromotionFlow(from, clickedSq, status.turn);
+        if (this.game.isPromotionMove(from, square)) {
+          void this.handlePromotionFlow(from, square, status.turn);
         } else {
           void this.commitAndAnimateMove(
             from,
-            clickedSq,
+            square,
             undefined,
             this.actionSeq,
           );
@@ -4020,11 +4512,13 @@ export class ChessGameApp {
       }
     }
 
-    const clickedPiece = this.game.getPieceAt(clickedSq);
+    const clickedPiece = this.game.getPieceAt(square);
     if (clickedPiece && clickedPiece.color === this.playerColor) {
-      this.selectSquare(clickedSq, clickedPiece.color, clickedPiece.id);
-    } else {
+      this.selectSquare(square, clickedPiece.color, clickedPiece.id);
+      this.emitState();
+    } else if (this.selectedSquare !== null) {
       this.clearSelection();
+      this.emitState();
     }
   }
 
@@ -4147,7 +4641,7 @@ export class ChessGameApp {
   }
 
   private handleResize(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.viewMode === '2d') return;
     const width = Math.max(this.container.clientWidth, 1);
     const height = Math.max(this.container.clientHeight, 1);
     const nextAspect = width / height;
@@ -4185,6 +4679,72 @@ export class ChessGameApp {
     const delta = Math.min(this.clock.getDelta(), 0.1);
     this.elapsedSeconds += delta;
 
+    let shouldEmit = false;
+
+    // Live match timer (1 Hz UI updates without 60 Hz DOM churn)
+    if (
+      !this.inLobby &&
+      !this.inOpeningTrainer &&
+      !this.inPuzzleTrainer &&
+      !this.isLoading &&
+      this.isBoardReady() &&
+      !this.pendingPromotion &&
+      !this.game.getStatus().isGameOver
+    ) {
+      this.matchElapsedSeconds += delta;
+      const wholeSeconds = Math.floor(this.matchElapsedSeconds);
+      if (wholeSeconds !== this.lastEmittedMatchSecond) {
+        this.lastEmittedMatchSecond = wholeSeconds;
+        shouldEmit = true;
+      }
+    }
+
+    // Opening Trainer Drill think timer (~5 Hz UI updates, paused during animations & opponent replies)
+    if (
+      !this.inLobby &&
+      this.inOpeningTrainer &&
+      this.trainerMode === 'drill' &&
+      !this.trainerCompleted &&
+      !this.isLoading &&
+      this.isBoardReady() &&
+      !this.isAnimating &&
+      !this.trainerOpponentPending &&
+      this.isTrainerPlayersTurn()
+    ) {
+      this.trainerThinkSec += delta;
+      const fifths = Math.floor(this.trainerThinkSec * 5);
+      if (fifths !== this.trainerLastEmittedFifths) {
+        this.trainerLastEmittedFifths = fifths;
+        shouldEmit = true;
+      }
+    }
+
+    // Puzzle Trainer think timer (~5 Hz UI updates, paused during setup, animations, replies & promotion)
+    if (
+      !this.inLobby &&
+      this.inPuzzleTrainer &&
+      this.puzzleStatus === 'playing' &&
+      !this.isLoading &&
+      this.isBoardReady() &&
+      !this.isAnimating &&
+      !this.puzzlePending &&
+      !this.pendingPromotion
+    ) {
+      this.puzzleThinkSec += delta;
+      const fifths = Math.floor(this.puzzleThinkSec * 5);
+      if (fifths !== this.puzzleLastEmittedFifths) {
+        this.puzzleLastEmittedFifths = fifths;
+        shouldEmit = true;
+      }
+    }
+
+    if (this.viewMode === '2d') {
+      if (shouldEmit) {
+        this.emitState();
+      }
+      return;
+    }
+
     if (this.inLobby && !this.isUserDraggingCamera && !this.cameraTransition) {
       this.lobbyOrbitAngle += delta * LOBBY_ORBIT_SPEED;
       const lobbyOrbit = this.getEffectiveLobbyOrbit();
@@ -4203,7 +4763,9 @@ export class ChessGameApp {
 
     this.environment.update(delta, this.elapsedSeconds);
     this.board.update(delta, this.elapsedSeconds);
-    this.pieceManager.update(delta, this.elapsedSeconds);
+    if (this.templatesReady) {
+      this.pieceManager.update(delta, this.elapsedSeconds);
+    }
     this.shatterSystem.update(delta);
 
     let appliedShake = false;
@@ -4235,65 +4797,6 @@ export class ChessGameApp {
     } finally {
       if (appliedShake) {
         this.camera.position.sub(this.shakeOffset);
-      }
-    }
-
-    let shouldEmit = false;
-
-    // Live match timer (1 Hz UI updates without 60 Hz DOM churn)
-    if (
-      !this.inLobby &&
-      !this.inOpeningTrainer &&
-      !this.inPuzzleTrainer &&
-      !this.isLoading &&
-      this.templatesReady &&
-      !this.pendingPromotion &&
-      !this.game.getStatus().isGameOver
-    ) {
-      this.matchElapsedSeconds += delta;
-      const wholeSeconds = Math.floor(this.matchElapsedSeconds);
-      if (wholeSeconds !== this.lastEmittedMatchSecond) {
-        this.lastEmittedMatchSecond = wholeSeconds;
-        shouldEmit = true;
-      }
-    }
-
-    // Opening Trainer Drill think timer (~5 Hz UI updates, paused during animations & opponent replies)
-    if (
-      !this.inLobby &&
-      this.inOpeningTrainer &&
-      this.trainerMode === 'drill' &&
-      !this.trainerCompleted &&
-      !this.isLoading &&
-      this.templatesReady &&
-      !this.isAnimating &&
-      !this.trainerOpponentPending &&
-      this.isTrainerPlayersTurn()
-    ) {
-      this.trainerThinkSec += delta;
-      const fifths = Math.floor(this.trainerThinkSec * 5);
-      if (fifths !== this.trainerLastEmittedFifths) {
-        this.trainerLastEmittedFifths = fifths;
-        shouldEmit = true;
-      }
-    }
-
-    // Puzzle Trainer think timer (~5 Hz UI updates, paused during setup, animations, replies & promotion)
-    if (
-      !this.inLobby &&
-      this.inPuzzleTrainer &&
-      this.puzzleStatus === 'playing' &&
-      !this.isLoading &&
-      this.templatesReady &&
-      !this.isAnimating &&
-      !this.puzzlePending &&
-      !this.pendingPromotion
-    ) {
-      this.puzzleThinkSec += delta;
-      const fifths = Math.floor(this.puzzleThinkSec * 5);
-      if (fifths !== this.puzzleLastEmittedFifths) {
-        this.puzzleLastEmittedFifths = fifths;
-        shouldEmit = true;
       }
     }
 

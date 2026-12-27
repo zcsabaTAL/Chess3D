@@ -746,13 +746,21 @@ body,
   .trainer-complete-btn,
   .trainer-mastery-fill,
   .hud-collapse-btn,
-  .hud-expand-pill {
+  .hud-expand-pill,
+  .board2d-piece-svg,
+  .board2d-action-btn,
+  .lobby-view-option,
+  .goals-progress-fill,
+  .goals-cta-btn,
+  .celebration-toast,
+  .view-3d-progress-fill {
     transition: none;
     animation: none;
   }
 
   .lobby-card,
-  .endgame-card {
+  .endgame-card,
+  .celebration-toast {
     animation: none;
   }
 }
@@ -901,7 +909,35 @@ body,
 }
 
 .topbar-mobile-meta {
+  display: contents;
+}
+
+.mobile-turn-chip,
+.mobile-quick-mute,
+.mobile-menu-toggle,
+.btn-2d-lobby {
   display: none;
+}
+
+.game-btn-view-mode {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  padding: 6px 10px;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: #d5f9f5;
+  border-color: rgba(42, 230, 213, 0.42);
+  background: rgba(16, 42, 46, 0.72);
+}
+
+.game-btn-view-mode:hover:not(:disabled) {
+  color: #ffffff;
+  border-color: var(--cyan-border);
+  background: rgba(42, 230, 213, 0.22);
 }
 
 .arena-brand {
@@ -1030,7 +1066,13 @@ body,
 .puzzle-action-btn:focus-visible,
 .puzzle-complete-btn:focus-visible,
 .hud-collapse-btn:focus-visible,
-.hud-expand-pill:focus-visible {
+.hud-expand-pill:focus-visible,
+.lobby-view-option:focus-visible,
+.goals-cta-btn:focus-visible,
+.goals-toggle-all-btn:focus-visible,
+.view-3d-banner-btn:focus-visible,
+.celebration-toast-close:focus-visible,
+.board2d-action-btn:focus-visible {
   outline: 2px solid var(--amber);
   outline-offset: 2px;
 }
@@ -5240,6 +5282,15 @@ body,
     background: rgba(64, 22, 30, 0.72);
   }
 
+  .game-btn-view-mode {
+    height: 32px;
+    min-width: 34px;
+    padding: 0 8px;
+    border-radius: 8px;
+    font-size: 0.7rem;
+    flex: 0 0 auto;
+  }
+
   .mobile-menu-toggle {
     display: inline-flex;
     align-items: center;
@@ -5838,5 +5889,2338 @@ body,
       max(12px, env(safe-area-inset-right))
       max(12px, env(safe-area-inset-bottom))
       max(12px, env(safe-area-inset-left));
+  }
+}
+
+
+/* ==========================================================================
+   Phase 15: 2D Classic Mode, Goals & Quests, Lazy 3D Banners & Light Theme
+   ========================================================================== */
+
+/* 1. Lobby View Mode Segmented Switch (Dark Sanctum Default) */
+.lobby-view-mode {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(14, 20, 32, 0.86);
+  border: 1px solid rgba(232, 223, 206, 0.16);
+}
+
+.lobby-view-option {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.lobby-view-option:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.lobby-view-option.is-3d.is-active {
+  color: var(--text-primary);
+  background: linear-gradient(
+    135deg,
+    rgba(255, 184, 77, 0.22) 0%,
+    rgba(42, 230, 213, 0.16) 100%
+  );
+  border-color: var(--amber-border);
+  box-shadow: 0 2px 14px rgba(255, 184, 77, 0.14);
+}
+
+.lobby-view-option.is-2d.is-active {
+  color: var(--text-primary);
+  background: rgba(47, 125, 50, 0.28);
+  border-color: rgba(75, 227, 155, 0.6);
+  box-shadow: 0 2px 14px rgba(47, 125, 50, 0.22);
+}
+
+.lobby-view-option-title {
+  font-size: 0.84rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.15;
+}
+
+.lobby-view-option-sub {
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  line-height: 1.15;
+}
+
+.lobby-view-option.is-active .lobby-view-option-sub {
+  color: var(--text-secondary);
+}
+
+.lobby-fallback-2d-btn {
+  align-self: center;
+  margin-top: 4px;
+  padding: 7px 14px;
+  color: #ecfdf5;
+  background: rgba(47, 125, 50, 0.72);
+  border-color: rgba(75, 227, 155, 0.6);
+}
+
+.lobby-fallback-2d-btn[hidden] {
+  display: none;
+}
+
+/* 2. Goals & Quests Lobby Panel (Dark Sanctum Default) */
+.goals-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.goals-top-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.goals-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: rgba(15, 21, 33, 0.8);
+  border: 1px solid rgba(232, 223, 206, 0.14);
+}
+
+.goals-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.goals-rank-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.goals-rank-badge {
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  color: #1f1404;
+  background: linear-gradient(90deg, #ffcf71 0%, var(--amber) 100%);
+  flex: 0 0 auto;
+}
+
+.goals-rank-title {
+  font-family: var(--font-display);
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goals-rank-elo {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--amber);
+  white-space: nowrap;
+}
+
+.goals-rank-progress {
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
+  color: var(--text-secondary);
+  line-height: 1.3;
+}
+
+.goals-daily-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.goals-daily-progress {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #6ee7b7;
+  white-space: nowrap;
+}
+
+.goals-daily-card[data-completed='true'] {
+  background: rgba(12, 46, 36, 0.72);
+  border-color: rgba(75, 227, 155, 0.52);
+}
+
+.goals-daily-subtitle {
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+  line-height: 1.3;
+}
+
+.goals-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.goals-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  transition: width 260ms ease;
+}
+
+.goals-progress-fill.is-rank {
+  background: linear-gradient(90deg, var(--amber) 0%, #ffe094 100%);
+}
+
+.goals-progress-fill.is-quest {
+  background: linear-gradient(90deg, #10b981 0%, #4be39b 100%);
+}
+
+.goals-progress-fill.is-arena {
+  background: linear-gradient(90deg, #f59e0b 0%, var(--amber) 100%);
+}
+
+.goals-progress-fill.is-tactics {
+  background: linear-gradient(90deg, #8b5cf6 0%, #c4b5fd 100%);
+}
+
+.goals-progress-fill.is-openings {
+  background: linear-gradient(90deg, #10b981 0%, #6ee7b7 100%);
+}
+
+.goals-next-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.goals-next-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  background: rgba(15, 21, 33, 0.78);
+  border: 1px solid rgba(232, 223, 206, 0.13);
+}
+
+.goals-next-card.is-complete {
+  border-color: rgba(75, 227, 155, 0.42);
+}
+
+.goals-next-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.goals-cat-pill {
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.57rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+}
+
+.goals-cat-pill.is-arena {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border: 1px solid rgba(255, 184, 77, 0.36);
+}
+
+.goals-cat-pill.is-tactics {
+  color: #ddd6fe;
+  background: rgba(124, 58, 237, 0.22);
+  border: 1px solid rgba(167, 139, 250, 0.4);
+}
+
+.goals-cat-pill.is-openings {
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(52, 211, 153, 0.4);
+}
+
+.goals-next-counter {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.goals-next-title {
+  font-size: 0.77rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.goals-next-desc {
+  font-size: 0.67rem;
+  color: var(--text-secondary);
+  line-height: 1.3;
+  flex: 1 1 auto;
+}
+
+.goals-cta-btn {
+  appearance: none;
+  margin-top: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: rgba(25, 34, 50, 0.9);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 100ms ease;
+}
+
+.goals-cta-btn:hover:not(:disabled) {
+  background: rgba(38, 52, 74, 0.98);
+  border-color: var(--amber-border);
+}
+
+.goals-cta-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.goals-cta-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.goals-toggle-all-btn {
+  appearance: none;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 21, 33, 0.72);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.goals-toggle-all-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: rgba(24, 32, 48, 0.88);
+}
+
+.goals-all-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: rgba(11, 16, 26, 0.86);
+  border: 1px solid var(--border-subtle);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(232, 223, 206, 0.2) transparent;
+}
+
+.goals-all-list[hidden] {
+  display: none;
+}
+
+.goals-track-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.goals-track-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.goals-milestone-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: rgba(18, 25, 38, 0.65);
+}
+
+.goals-milestone-item[data-status='completed'] {
+  border-color: rgba(75, 227, 155, 0.32);
+  background: rgba(14, 46, 36, 0.48);
+}
+
+.goals-milestone-item[data-status='active'] {
+  border-color: rgba(255, 184, 77, 0.44);
+  background: rgba(44, 32, 14, 0.46);
+}
+
+.goals-milestone-item[data-status='locked'] {
+  opacity: 0.68;
+}
+
+.goals-milestone-icon {
+  flex: 0 0 18px;
+  text-align: center;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.goals-milestone-item[data-status='completed'] .goals-milestone-icon {
+  color: var(--good);
+}
+
+.goals-milestone-item[data-status='active'] .goals-milestone-icon {
+  color: var(--amber);
+}
+
+.goals-milestone-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.goals-milestone-title {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.goals-milestone-desc {
+  font-size: 0.66rem;
+  color: var(--text-secondary);
+  line-height: 1.25;
+}
+
+.goals-milestone-prog {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+/* 3. Lazy 3D Loading & Offline Fallback Banners */
+.view-3d-banner {
+  position: fixed;
+  top: max(62px, calc(54px + env(safe-area-inset-top)));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(460px, calc(100vw - 24px));
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 13px;
+  border-radius: 12px;
+  background: rgba(11, 16, 26, 0.94);
+  border: 1px solid rgba(255, 184, 77, 0.45);
+  color: var(--text-primary);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
+}
+
+.view-3d-banner[hidden] {
+  display: none;
+}
+
+.view-3d-error-banner {
+  border-color: rgba(255, 107, 120, 0.6);
+  background: rgba(42, 14, 20, 0.95);
+}
+
+.view-3d-banner-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.view-3d-banner-text {
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.view-3d-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.view-3d-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--amber) 0%, var(--cyan) 100%);
+  transition: width 160ms ease;
+}
+
+.view-3d-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.view-3d-banner-btn {
+  appearance: none;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: rgba(28, 38, 56, 0.92);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.view-3d-banner-btn.is-primary {
+  background: rgba(255, 184, 77, 0.24);
+  border-color: var(--amber-border);
+}
+
+/* 4. In-Game Celebration Toast */
+@keyframes celebrationSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.celebration-toast {
+  position: fixed;
+  top: max(68px, calc(58px + env(safe-area-inset-top)));
+  right: max(16px, env(safe-area-inset-right));
+  width: min(340px, calc(100vw - 24px));
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: rgba(12, 20, 32, 0.95);
+  border: 1px solid rgba(75, 227, 155, 0.58);
+  color: var(--text-primary);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  animation: celebrationSlideIn 220ms ease-out;
+}
+
+.celebration-toast[hidden] {
+  display: none;
+}
+
+.celebration-toast[data-kind='rank_up'] {
+  border-color: var(--amber-border);
+}
+
+.celebration-toast-icon {
+  flex: 0 0 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 1rem;
+  color: #1f1404;
+  background: linear-gradient(135deg, #ffe08a 0%, #ffb84d 100%);
+}
+
+.celebration-toast-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.celebration-toast-badge {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #6ee7b7;
+}
+
+.celebration-toast[data-kind='rank_up'] .celebration-toast-badge {
+  color: var(--amber);
+}
+
+.celebration-toast-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.celebration-toast-subtitle {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  line-height: 1.3;
+}
+
+.celebration-toast-close {
+  appearance: none;
+  flex: 0 0 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.celebration-toast-close:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* 5. 2D Classic Board Component (.board2d-*) */
+.board2d-stage {
+  --board2d-size: min(calc(100dvh - 250px), calc(100vw - 440px), 620px);
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 20px 14px;
+  z-index: 5;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.board2d-stage[hidden] {
+  display: none;
+}
+
+.board2d-play-column {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: var(--board2d-size);
+  max-width: 100%;
+}
+
+.board2d-player-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  min-height: 30px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid #ddd7c9;
+  color: #1f2933;
+  box-shadow: 0 1px 3px rgba(31, 41, 51, 0.06);
+}
+
+.board2d-player-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.board2d-player-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: 0 0 10px;
+}
+
+.board2d-player-dot.is-white {
+  background: #ffffff;
+  border: 2px solid #1c222b;
+}
+
+.board2d-player-dot.is-black {
+  background: #22272e;
+  border: 2px solid #111418;
+}
+
+.board2d-player-name {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #1f2933;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board2d-player-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.board2d-captured-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.board2d-captured-glyphs {
+  font-size: 0.84rem;
+  line-height: 1;
+  color: #4b5563;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 120px;
+}
+
+.board2d-material-adv {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
+  font-weight: 700;
+  color: #1e5621;
+  background: #e6f4ea;
+  border: 1px solid #a7d7b0;
+}
+
+.board2d-material-adv[hidden] {
+  display: none;
+}
+
+.board2d-match-timer {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #1f2933;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #efece4;
+  border: 1px solid #ddd7c9;
+  white-space: nowrap;
+}
+
+.board2d-recent-moves {
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  font-weight: 600;
+  color: #4b5563;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 150px;
+}
+
+.board2d-recent-moves[hidden] {
+  display: none;
+}
+
+.board2d-board-frame {
+  width: var(--board2d-size);
+  height: var(--board2d-size);
+  border-radius: 10px;
+  overflow: hidden;
+  border: 2px solid #c5beae;
+  box-shadow: 0 8px 24px rgba(31, 41, 51, 0.14);
+  background: #769656;
+  flex: 0 0 auto;
+}
+
+.board2d-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-rows: repeat(8, minmax(0, 1fr));
+  width: 100%;
+  height: 100%;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.board2d-grid.is-non-interactive {
+  cursor: default;
+}
+
+.board2d-sq {
+  position: relative;
+  appearance: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  overflow: hidden;
+  background-color: #eeeed2;
+}
+
+.board2d-sq.is-light {
+  background-color: #eeeed2;
+}
+
+.board2d-sq.is-dark {
+  background-color: #769656;
+}
+
+.board2d-sq::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.board2d-sq.is-last-move::before {
+  background: rgba(246, 246, 105, 0.72);
+}
+
+.board2d-sq.is-selected::before {
+  background: rgba(245, 200, 66, 0.85);
+  box-shadow: inset 0 0 0 3px #b87400;
+}
+
+.board2d-sq.is-check::before {
+  background: radial-gradient(
+    circle,
+    rgba(220, 38, 38, 0.84) 0%,
+    rgba(198, 40, 40, 0.5) 56%,
+    rgba(198, 40, 40, 0) 82%
+  );
+}
+
+.board2d-sq.is-hint-from::before {
+  background: rgba(2, 132, 199, 0.34);
+  box-shadow: inset 0 0 0 3px #0284c7;
+}
+
+.board2d-sq.is-hint-to::before {
+  background: rgba(21, 128, 61, 0.34);
+  box-shadow: inset 0 0 0 3px #15803d;
+}
+
+.board2d-sq:focus-visible {
+  outline: 3px solid #1d5fa7;
+  outline-offset: -3px;
+  z-index: 6;
+}
+
+.board2d-indicator {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.board2d-sq.is-legal:not(.is-capture) .board2d-indicator::after {
+  content: '';
+  width: 30%;
+  height: 30%;
+  border-radius: 50%;
+  background: rgba(24, 38, 18, 0.28);
+}
+
+.board2d-sq.is-capture .board2d-indicator::after {
+  content: '';
+  width: 84%;
+  height: 84%;
+  border-radius: 50%;
+  border: 4px solid rgba(24, 38, 18, 0.34);
+  background: transparent;
+}
+
+.board2d-coord-rank {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  font-family: var(--font-sans);
+  font-size: clamp(9px, 1.8vw, 11px);
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.board2d-coord-file {
+  position: absolute;
+  bottom: 2px;
+  right: 3px;
+  font-family: var(--font-sans);
+  font-size: clamp(9px, 1.8vw, 11px);
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.board2d-sq.is-light .board2d-coord-rank,
+.board2d-sq.is-light .board2d-coord-file {
+  color: #4a6631;
+}
+
+.board2d-sq.is-dark .board2d-coord-rank,
+.board2d-sq.is-dark .board2d-coord-file {
+  color: #16230c;
+  text-shadow: none;
+}
+
+.board2d-piece-slot {
+  position: relative;
+  z-index: 4;
+  width: 88%;
+  height: 88%;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.board2d-piece-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  filter: drop-shadow(0 2px 2px rgba(17, 20, 24, 0.2));
+  transition: transform 140ms ease;
+}
+
+.board2d-sq:hover .board2d-piece-svg {
+  transform: translateY(-1px) scale(1.03);
+}
+
+.board2d-sq:active .board2d-piece-svg {
+  transform: scale(0.95);
+}
+
+.board2d-arena-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+}
+
+.board2d-arena-footer[hidden] {
+  display: none;
+}
+
+.board2d-status-card {
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid #ddd7c9;
+  color: #1f2933;
+  font-size: 0.84rem;
+  font-weight: 700;
+  text-align: center;
+  box-shadow: 0 1px 3px rgba(31, 41, 51, 0.06);
+}
+
+.board2d-status-card.is-check {
+  color: #8f1d1d;
+  background: #fdecec;
+  border-color: #e59898;
+}
+
+.board2d-status-card.is-gameover {
+  color: #1e5621;
+  background: #e6f4ea;
+  border-color: #93cf9e;
+}
+
+.board2d-status-card.is-thinking {
+  color: #134175;
+  background: #ebf3fc;
+  border-color: #a9c8ea;
+}
+
+.board2d-action-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.board2d-action-btn {
+  appearance: none;
+  min-height: 46px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-family: var(--font-sans);
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 90ms ease, box-shadow 90ms ease, filter 120ms ease, opacity 120ms ease;
+}
+
+.board2d-action-btn.is-primary {
+  background: #2f7d32;
+  color: #ffffff;
+  border: 1px solid #1e5621;
+  box-shadow: 0 3px 0 #1e5621;
+}
+
+.board2d-action-btn.is-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.board2d-action-btn.is-primary:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #1e5621;
+}
+
+.board2d-action-btn.is-secondary {
+  background: #1d5fa7;
+  color: #ffffff;
+  border: 1px solid #134175;
+  box-shadow: 0 3px 0 #134175;
+}
+
+.board2d-action-btn.is-secondary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.board2d-action-btn.is-secondary:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #134175;
+}
+
+.board2d-action-btn.is-hint {
+  background: #fff4d6;
+  color: #7a4600;
+  border: 1px solid #c89322;
+  box-shadow: 0 3px 0 #c89322;
+}
+
+.board2d-action-btn.is-hint:hover:not(:disabled) {
+  background: #ffebc0;
+}
+
+.board2d-action-btn.is-hint:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #c89322;
+}
+
+.board2d-action-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.promo-piece-svg {
+  width: 42px;
+  height: 42px;
+  display: block;
+}
+
+/* ==========================================================================
+   6. Strictly Scoped Light Theme for 2D Classic (.arena-shell[data-view-mode='2d'])
+   ========================================================================== */
+
+.arena-shell[data-view-mode='2d'] {
+  background-color: #f7f5ef;
+  color: #1f2933;
+  display: flex;
+  flex-direction: column;
+}
+
+.arena-shell[data-view-mode='2d'] .arena-canvas-host,
+.arena-shell[data-view-mode='2d'] .arena-vignette,
+.arena-shell[data-view-mode='2d'] .camera-bar,
+.arena-shell[data-view-mode='2d'] .hover-piece-badge,
+.arena-shell[data-view-mode='2d'] [data-testid='btn-quality'],
+.arena-shell[data-view-mode='2d'] .lobby-quality-row,
+.arena-shell[data-view-mode='2d'] .game-hud-flow {
+  display: none;
+}
+
+/* 2D Desktop & Mobile Topbar */
+.arena-shell[data-view-mode='2d'] .arena-hud-root {
+  order: 1;
+  position: relative;
+  top: auto;
+  left: auto;
+  right: auto;
+  flex: 0 0 auto;
+  padding: 10px 16px 0;
+  z-index: 15;
+}
+
+.arena-shell[data-view-mode='2d'] .arena-hud-root.is-mobile-drawer-open {
+  z-index: 50;
+}
+
+.arena-shell[data-view-mode='2d'] .board2d-stage {
+  order: 2;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-hud,
+.arena-shell[data-view-mode='2d'] .puzzle-hud {
+  order: 3;
+}
+
+.arena-shell[data-view-mode='2d'] .promotion-modal,
+.arena-shell[data-view-mode='2d'] .endgame-overlay,
+.arena-shell[data-view-mode='2d'] .lobby-overlay {
+  position: fixed;
+  inset: 0;
+}
+
+.arena-shell[data-view-mode='2d'] .arena-hud-root.is-hud-hidden {
+  display: none;
+}
+
+.arena-shell[data-view-mode='2d'] .game-topbar {
+  background: #ffffff;
+  border: 1px solid #ddd7c9;
+  color: #1f2933;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 2px 10px rgba(31, 41, 51, 0.07);
+}
+
+.arena-shell[data-view-mode='2d'] .arena-brand-name {
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .game-btn,
+.arena-shell[data-view-mode='2d'] .game-select {
+  background: #efece4;
+  border-color: #d6cfc0;
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .game-btn:hover:not(:disabled),
+.arena-shell[data-view-mode='2d'] .game-select:hover:not(:disabled) {
+  background: #e5e0d4;
+  border-color: #bdb5a4;
+}
+
+.arena-shell[data-view-mode='2d'] .game-select option {
+  background: #ffffff;
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .game-btn-primary {
+  background: #2f7d32;
+  border-color: #1e5621;
+  color: #ffffff;
+}
+
+.arena-shell[data-view-mode='2d'] .game-btn-primary:hover:not(:disabled) {
+  background: #266929;
+  border-color: #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .game-btn-openings {
+  background: #e6f4ea;
+  border-color: #8cc99a;
+  color: #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .game-btn-openings.is-active,
+.arena-shell[data-view-mode='2d'] .game-btn-openings:hover:not(:disabled) {
+  background: #2f7d32;
+  border-color: #1e5621;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.arena-shell[data-view-mode='2d'] .game-btn-puzzles {
+  background: #edf3fb;
+  border-color: #9ec0e6;
+  color: #134175;
+}
+
+.arena-shell[data-view-mode='2d'] .game-btn-puzzles.is-active,
+.arena-shell[data-view-mode='2d'] .game-btn-puzzles:hover:not(:disabled) {
+  background: #1d5fa7;
+  border-color: #134175;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.arena-shell[data-view-mode='2d'] .game-btn-view-mode {
+  background: #1d5fa7;
+  border-color: #134175;
+  color: #ffffff;
+}
+
+.arena-shell[data-view-mode='2d'] .game-btn-view-mode:hover:not(:disabled) {
+  background: #164e8c;
+  border-color: #134175;
+}
+
+.arena-shell[data-view-mode='2d'] .game-btn-danger {
+  background: #fdecec;
+  border-color: #e59898;
+  color: #a61c1c;
+}
+
+.arena-shell[data-view-mode='2d'] .game-btn-danger:hover:not(:disabled) {
+  background: #c62828;
+  border-color: #9e1c1c;
+  color: #ffffff;
+}
+
+.arena-shell[data-view-mode='2d'] .game-btn-music.is-active {
+  background: #fff4d6;
+  border-color: #c89322;
+  color: #7a4600;
+}
+
+.arena-shell[data-view-mode='2d'] .music-icon {
+  color: #8a5600;
+}
+
+.arena-shell[data-view-mode='2d'] .mute-key {
+  background: #ffffff;
+  color: #4b5563;
+  border-color: #d6cfc0;
+}
+
+.arena-shell[data-view-mode='2d'] .game-btn-mute.is-muted,
+.arena-shell[data-view-mode='2d'] .mobile-quick-mute.is-muted {
+  background: #fdecec;
+  border-color: #e59898;
+  color: #a61c1c;
+}
+
+.arena-shell[data-view-mode='2d'] .mobile-turn-chip {
+  background: #efece4;
+  border-color: #ddd7c9;
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .mobile-turn-chip.is-check {
+  background: #c62828;
+  border-color: #9e1c1c;
+  color: #ffffff;
+}
+
+/* 2D Desktop Trainer & Puzzle Layout (No overlap over board) */
+@media (min-width: 769px) {
+  .arena-shell[data-view-mode='2d'][data-active-screen='openings'] .board2d-stage,
+  .arena-shell[data-view-mode='2d'][data-active-screen='puzzles'] .board2d-stage {
+    --board2d-size: min(calc(100dvh - 180px), calc(100vw - 680px), 620px);
+    padding: 10px 344px 14px 318px;
+  }
+
+  .arena-shell[data-view-mode='2d'] .trainer-hud,
+  .arena-shell[data-view-mode='2d'] .puzzle-hud {
+    top: 66px;
+    bottom: 16px;
+    left: 16px;
+    right: 16px;
+    flex-direction: row;
+    align-items: flex-start;
+    justify-content: space-between;
+  }
+}
+
+@media (min-width: 769px) and (max-width: 1120px) {
+  .arena-shell[data-view-mode='2d'] .trainer-picker,
+  .arena-shell[data-view-mode='2d'] .puzzle-picker {
+    width: 224px;
+    flex: 0 0 224px;
+    max-height: 100%;
+  }
+
+  .arena-shell[data-view-mode='2d'] .trainer-coach-card,
+  .arena-shell[data-view-mode='2d'] .puzzle-coach-card {
+    width: 256px;
+    flex: 0 0 256px;
+    max-height: 100%;
+  }
+
+  .arena-shell[data-view-mode='2d'][data-active-screen='openings'] .board2d-stage,
+  .arena-shell[data-view-mode='2d'][data-active-screen='puzzles'] .board2d-stage {
+    --board2d-size: min(calc(100dvh - 180px), calc(100vw - 532px), 520px);
+    padding: 10px 278px 14px 246px;
+  }
+}
+
+/* 2D Light Lobby */
+.arena-shell[data-view-mode='2d'] .lobby-overlay {
+  background: #f7f5ef;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-card {
+  background: #ffffff;
+  border: 1px solid #ddd7c9;
+  color: #1f2933;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 12px 34px rgba(31, 41, 51, 0.1);
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-card::before {
+  background: linear-gradient(90deg, #2f7d32 0%, #769656 50%, #1d5fa7 100%);
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-eyebrow {
+  background: none;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  color: #2f7d32;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-title {
+  color: #1f2933;
+  text-shadow: none;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-tagline,
+.arena-shell[data-view-mode='2d'] .lobby-section-label,
+.arena-shell[data-view-mode='2d'] .lobby-elo-label,
+.arena-shell[data-view-mode='2d'] .lobby-credits-footer {
+  color: #5c6672;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-credits-link {
+  color: #1d5fa7;
+  text-decoration-color: rgba(29, 95, 167, 0.4);
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-cloud-bar,
+.arena-shell[data-view-mode='2d'] .lobby-profiles,
+.arena-shell[data-view-mode='2d'] .lobby-elo-strip,
+.arena-shell[data-view-mode='2d'] .lobby-leaderboard,
+.arena-shell[data-view-mode='2d'] .lobby-loading,
+.arena-shell[data-view-mode='2d'] .lobby-view-mode {
+  background: #efece4;
+  border-color: #ddd7c9;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-view-option {
+  color: #4b5563;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-view-option:hover {
+  background: rgba(31, 41, 51, 0.05);
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-view-option.is-2d.is-active {
+  background: #ffffff;
+  color: #1e5621;
+  border-color: #2f7d32;
+  box-shadow: 0 2px 6px rgba(47, 125, 50, 0.14);
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-view-option.is-2d.is-active .lobby-view-option-sub {
+  color: #2f7d32;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-view-option-sub {
+  color: #5c6672;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-google-btn,
+.arena-shell[data-view-mode='2d'] .lobby-pill,
+.arena-shell[data-view-mode='2d'] .lobby-mini-btn,
+.arena-shell[data-view-mode='2d'] .profile-chip,
+.arena-shell[data-view-mode='2d'] .lobby-faction-card {
+  background: #ffffff;
+  border-color: #d6cfc0;
+  color: #1f2933;
+  box-shadow: none;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-google-btn:hover:not(:disabled),
+.arena-shell[data-view-mode='2d'] .lobby-pill:hover,
+.arena-shell[data-view-mode='2d'] .lobby-mini-btn:hover:not(:disabled),
+.arena-shell[data-view-mode='2d'] .profile-chip:hover,
+.arena-shell[data-view-mode='2d'] .lobby-faction-card:hover {
+  background: #f7f5ef;
+  border-color: #b8b09f;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-cloud-username,
+.arena-shell[data-view-mode='2d'] .lobby-elo-value,
+.arena-shell[data-view-mode='2d'] .lobby-faction-name,
+.arena-shell[data-view-mode='2d'] .lobby-audio-track {
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-faction-desc,
+.arena-shell[data-view-mode='2d'] .lobby-diff-elo,
+.arena-shell[data-view-mode='2d'] .lobby-cloud-note {
+  color: #4b5563;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-cloud-pill.is-guest {
+  background: #ffffff;
+  border-color: #d6cfc0;
+  color: #4b5563;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-cloud-pill.is-synced {
+  background: #e6f4ea;
+  border-color: #8cc99a;
+  color: #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-cloud-pill.is-syncing {
+  background: #ebf3fc;
+  border-color: #9ec0e6;
+  color: #134175;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-cloud-pill.is-error,
+.arena-shell[data-view-mode='2d'] .lobby-cloud-note.is-error {
+  background: #fdecec;
+  border-color: #e59898;
+  color: #a61c1c;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-elo-value.is-accent {
+  color: #2f7d32;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-mini-btn.is-accent,
+.arena-shell[data-view-mode='2d'] .lobby-pill.is-active,
+.arena-shell[data-view-mode='2d'] .profile-chip.is-active,
+.arena-shell[data-view-mode='2d'] .lobby-faction-card.is-white.is-active,
+.arena-shell[data-view-mode='2d'] .lobby-faction-card.is-black.is-active {
+  background: #e6f4ea;
+  border-color: #2f7d32;
+  color: #1e5621;
+  box-shadow: none;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-diff-pill.is-active .lobby-diff-elo {
+  color: #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-faction-card .lobby-faction-glyph {
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-mini-btn.is-danger,
+.arena-shell[data-view-mode='2d'] .lobby-reset-elo-btn,
+.arena-shell[data-view-mode='2d'] .lobby-sfx-btn.is-muted {
+  background: #fdecec;
+  border-color: #e59898;
+  color: #a61c1c;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-music-btn.is-active {
+  background: #fff4d6;
+  border-color: #c89322;
+  color: #7a4600;
+  box-shadow: none;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-sfx-btn.is-active {
+  background: #ebf3fc;
+  border-color: #9ec0e6;
+  color: #134175;
+  box-shadow: none;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-profile-input {
+  background: #ffffff;
+  border-color: #c9c2b2;
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-lb-tabs {
+  background: #ffffff;
+  border-color: #d6cfc0;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-lb-tab {
+  color: #4b5563;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-lb-tab.is-active {
+  background: #2f7d32;
+  border-color: #1e5621;
+  color: #ffffff;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-leaderboard-table th {
+  background: #efece4;
+  color: #4b5563;
+  border-bottom-color: #d6cfc0;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-leaderboard-table td {
+  color: #1f2933;
+  border-bottom-color: #e3ded2;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-leaderboard-table tbody tr.is-active-row {
+  background: #e6f4ea;
+}
+
+.arena-shell[data-view-mode='2d'] .lb-col-num.is-accent {
+  color: #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .lb-elo-peak,
+.arena-shell[data-view-mode='2d'] .lb-empty-cell {
+  color: #5c6672;
+}
+
+.arena-shell[data-view-mode='2d'] .lb-col-stars {
+  color: #8a5600;
+}
+
+.arena-shell[data-view-mode='2d'] .lb-you-badge {
+  background: #2f7d32;
+  color: #ffffff;
+}
+
+/* Tactile 3D-beveled Lobby CTAs in 2D Light Theme */
+.arena-shell[data-view-mode='2d'] .lobby-cta {
+  background: #ffffff;
+  border: 1px solid #c9c2b2;
+  color: #1f2933;
+  box-shadow: 0 3px 0 #c9c2b2;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-cta-primary {
+  background: #2f7d32;
+  border-color: #1e5621;
+  color: #ffffff;
+  box-shadow: 0 3px 0 #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-cta-primary:hover:not(:disabled) {
+  background: #266929;
+  border-color: #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-cta-secondary {
+  background: #fff4d6;
+  border-color: #c89322;
+  color: #7a4600;
+  box-shadow: 0 3px 0 #c89322;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-cta-openings {
+  background: #e6f4ea;
+  border-color: #2f7d32;
+  color: #1e5621;
+  box-shadow: 0 3px 0 #2f7d32;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-cta-openings:hover:not(:disabled) {
+  background: #d7eedc;
+  color: #164419;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-cta-puzzles {
+  background: #1d5fa7;
+  border-color: #134175;
+  color: #ffffff;
+  box-shadow: 0 3px 0 #134175;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-cta-puzzles:hover:not(:disabled) {
+  background: #174f8c;
+  border-color: #134175;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-cta-ghost {
+  background: #efece4;
+  border-color: #c9c2b2;
+  color: #4b5563;
+  box-shadow: none;
+}
+
+.arena-shell[data-view-mode='2d'] .lobby-audio-bar,
+.arena-shell[data-view-mode='2d'] .lobby-credits-footer {
+  border-top-color: #e3ded2;
+}
+
+/* 2D Light Goals & Quests Overrides */
+.arena-shell[data-view-mode='2d'] .goals-card,
+.arena-shell[data-view-mode='2d'] .goals-next-card {
+  background: #efece4;
+  border-color: #ddd7c9;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-rank-badge {
+  background: #2f7d32;
+  color: #ffffff;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-rank-title,
+.arena-shell[data-view-mode='2d'] .goals-daily-title,
+.arena-shell[data-view-mode='2d'] .goals-next-title,
+.arena-shell[data-view-mode='2d'] .goals-milestone-title {
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-rank-elo {
+  color: #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-rank-progress,
+.arena-shell[data-view-mode='2d'] .goals-daily-subtitle,
+.arena-shell[data-view-mode='2d'] .goals-next-desc,
+.arena-shell[data-view-mode='2d'] .goals-next-counter,
+.arena-shell[data-view-mode='2d'] .goals-milestone-desc,
+.arena-shell[data-view-mode='2d'] .goals-milestone-prog,
+.arena-shell[data-view-mode='2d'] .goals-track-head {
+  color: #4b5563;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-daily-progress {
+  color: #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-daily-card[data-completed='true'] {
+  background: #e6f4ea;
+  border-color: #2f7d32;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-progress-track {
+  background: #ddd7c9;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-progress-fill.is-rank,
+.arena-shell[data-view-mode='2d'] .goals-progress-fill.is-quest,
+.arena-shell[data-view-mode='2d'] .goals-progress-fill.is-openings {
+  background: #2f7d32;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-progress-fill.is-arena {
+  background: #c89322;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-progress-fill.is-tactics {
+  background: #1d5fa7;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-cat-pill.is-arena {
+  color: #7a4600;
+  background: #fff4d6;
+  border-color: #c89322;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-cat-pill.is-tactics {
+  color: #134175;
+  background: #ebf3fc;
+  border-color: #9ec0e6;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-cat-pill.is-openings {
+  color: #1e5621;
+  background: #e6f4ea;
+  border-color: #8cc99a;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-cta-btn {
+  background: #2f7d32;
+  border-color: #1e5621;
+  color: #ffffff;
+  box-shadow: 0 2px 0 #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-cta-btn.is-tactics {
+  background: #1d5fa7;
+  border-color: #134175;
+  box-shadow: 0 2px 0 #134175;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-toggle-all-btn {
+  background: #ffffff;
+  border-color: #d6cfc0;
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-all-list {
+  background: #f7f5ef;
+  border-color: #ddd7c9;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-track-head {
+  border-bottom-color: #ddd7c9;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-milestone-item {
+  background: #ffffff;
+  border-color: #e5e0d4;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-milestone-item[data-status='completed'] {
+  background: #e6f4ea;
+  border-color: #93cf9e;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-milestone-item[data-status='completed'] .goals-milestone-icon {
+  color: #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-milestone-item[data-status='active'] {
+  background: #fff4d6;
+  border-color: #c89322;
+}
+
+.arena-shell[data-view-mode='2d'] .goals-milestone-item[data-status='active'] .goals-milestone-icon {
+  color: #7a4600;
+}
+
+/* 2D Light Banners & Celebration Toast */
+.arena-shell[data-view-mode='2d'] .view-3d-banner {
+  background: #ffffff;
+  border-color: #c89322;
+  color: #1f2933;
+  box-shadow: 0 10px 28px rgba(31, 41, 51, 0.16);
+}
+
+.arena-shell[data-view-mode='2d'] .view-3d-error-banner {
+  background: #fdecec;
+  border-color: #c62828;
+  color: #8f1d1d;
+}
+
+.arena-shell[data-view-mode='2d'] .view-3d-progress-track {
+  background: #ddd7c9;
+}
+
+.arena-shell[data-view-mode='2d'] .view-3d-progress-fill {
+  background: #2f7d32;
+}
+
+.arena-shell[data-view-mode='2d'] .view-3d-banner-btn {
+  background: #efece4;
+  border-color: #c9c2b2;
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .view-3d-banner-btn.is-primary {
+  background: #2f7d32;
+  border-color: #1e5621;
+  color: #ffffff;
+}
+
+.arena-shell[data-view-mode='2d'] .celebration-toast {
+  background: #ffffff;
+  border: 2px solid #2f7d32;
+  border-bottom: 3px solid #1e5621;
+  color: #1f2933;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 12px 30px rgba(31, 41, 51, 0.22);
+}
+
+.arena-shell[data-view-mode='2d'] .celebration-toast-badge {
+  color: #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .celebration-toast-title {
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .celebration-toast-subtitle {
+  color: #4b5563;
+}
+
+.arena-shell[data-view-mode='2d'] .celebration-toast-close {
+  border-color: #ddd7c9;
+  color: #4b5563;
+}
+
+/* 2D Light Opening Trainer & Tactics Puzzle Cards */
+.arena-shell[data-view-mode='2d'] .trainer-picker,
+.arena-shell[data-view-mode='2d'] .trainer-coach-card,
+.arena-shell[data-view-mode='2d'] .puzzle-picker,
+.arena-shell[data-view-mode='2d'] .puzzle-coach-card {
+  background: #ffffff;
+  border: 1px solid #ddd7c9;
+  color: #1f2933;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 8px 24px rgba(31, 41, 51, 0.1);
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-picker-header,
+.arena-shell[data-view-mode='2d'] .puzzle-picker-header {
+  background: #efece4;
+  border-bottom-color: #ddd7c9;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-picker-title,
+.arena-shell[data-view-mode='2d'] .puzzle-picker-title,
+.arena-shell[data-view-mode='2d'] .trainer-opening-name,
+.arena-shell[data-view-mode='2d'] .puzzle-title,
+.arena-shell[data-view-mode='2d'] .trainer-item-name,
+.arena-shell[data-view-mode='2d'] .trainer-complete-heading,
+.arena-shell[data-view-mode='2d'] .puzzle-solved-heading,
+.arena-shell[data-view-mode='2d'] .puzzle-rush-over-heading,
+.arena-shell[data-view-mode='2d'] .puzzle-rush-stat-value {
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-opening-tagline,
+.arena-shell[data-view-mode='2d'] .trainer-stats-pill,
+.arena-shell[data-view-mode='2d'] .puzzle-stats-pill,
+.arena-shell[data-view-mode='2d'] .trainer-complete-summary,
+.arena-shell[data-view-mode='2d'] .puzzle-solved-explanation,
+.arena-shell[data-view-mode='2d'] .puzzle-rush-stat-label,
+.arena-shell[data-view-mode='2d'] .hud-coach-eyebrow {
+  color: #4b5563;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-mastery-summary,
+.arena-shell[data-view-mode='2d'] .puzzle-mastery-summary,
+.arena-shell[data-view-mode='2d'] .trainer-complete-meta,
+.arena-shell[data-view-mode='2d'] .puzzle-solved-meta,
+.arena-shell[data-view-mode='2d'] .puzzle-rush-over-meta {
+  color: #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-mastery-track,
+.arena-shell[data-view-mode='2d'] .puzzle-mastery-track {
+  background: #ddd7c9;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-mode-switch,
+.arena-shell[data-view-mode='2d'] .puzzle-mode-switch {
+  background: #efece4;
+  border-color: #ddd7c9;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-mode-btn,
+.arena-shell[data-view-mode='2d'] .puzzle-mode-btn,
+.arena-shell[data-view-mode='2d'] .trainer-filter-btn,
+.arena-shell[data-view-mode='2d'] .puzzle-tier-btn {
+  background: #ffffff;
+  border-color: #d6cfc0;
+  color: #4b5563;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-mode-btn.is-active,
+.arena-shell[data-view-mode='2d'] .trainer-filter-btn.is-active {
+  background: #2f7d32;
+  border-color: #1e5621;
+  color: #ffffff;
+}
+
+.arena-shell[data-view-mode='2d'] .puzzle-mode-btn.is-active,
+.arena-shell[data-view-mode='2d'] .puzzle-tier-btn.is-active {
+  background: #1d5fa7;
+  border-color: #134175;
+  color: #ffffff;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-opening-item,
+.arena-shell[data-view-mode='2d'] .puzzle-list-item,
+.arena-shell[data-view-mode='2d'] .puzzle-theme-select,
+.arena-shell[data-view-mode='2d'] .trainer-timer-pill,
+.arena-shell[data-view-mode='2d'] .trainer-stats-pill,
+.arena-shell[data-view-mode='2d'] .puzzle-timer-pill,
+.arena-shell[data-view-mode='2d'] .puzzle-stats-pill,
+.arena-shell[data-view-mode='2d'] .puzzle-rush-stat,
+.arena-shell[data-view-mode='2d'] .hud-collapse-btn {
+  background: #f7f5ef;
+  border-color: #ddd7c9;
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .puzzle-theme-select option {
+  background: #ffffff;
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-opening-item.is-active {
+  background: #e6f4ea;
+  border-color: #2f7d32;
+}
+
+.arena-shell[data-view-mode='2d'] .puzzle-list-item.is-active {
+  background: #ebf3fc;
+  border-color: #1d5fa7;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-progress-pill {
+  background: #e6f4ea;
+  border-color: #8cc99a;
+  color: #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .puzzle-progress-pill,
+.arena-shell[data-view-mode='2d'] .puzzle-rating-badge,
+.arena-shell[data-view-mode='2d'] .puzzle-theme-tag {
+  background: #ebf3fc;
+  border-color: #9ec0e6;
+  color: #134175;
+}
+
+.arena-shell[data-view-mode='2d'] .puzzle-best-rush-badge,
+.arena-shell[data-view-mode='2d'] .trainer-side-pill.is-white,
+.arena-shell[data-view-mode='2d'] .puzzle-retry-pill {
+  background: #fff4d6;
+  border-color: #c89322;
+  color: #7a4600;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-side-pill.is-black {
+  background: #efece4;
+  border-color: #b8b09f;
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-eco-pill,
+.arena-shell[data-view-mode='2d'] .trainer-item-eco {
+  background: #efece4;
+  border-color: #d6cfc0;
+  color: #4b5563;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-feedback-box,
+.arena-shell[data-view-mode='2d'] .puzzle-feedback-box {
+  background: #f7f5ef;
+  border-color: #ddd7c9;
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-feedback-box[data-tone='good'],
+.arena-shell[data-view-mode='2d'] .puzzle-feedback-box[data-kind='success'] {
+  background: #e6f4ea;
+  border-color: #8cc99a;
+  color: #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-feedback-box[data-tone='warn'] {
+  background: #fff4d6;
+  border-color: #c89322;
+  color: #7a4600;
+}
+
+.arena-shell[data-view-mode='2d'] .puzzle-feedback-box[data-kind='error'] {
+  background: #fdecec;
+  border-color: #e59898;
+  color: #8f1d1d;
+}
+
+.arena-shell[data-view-mode='2d'] .puzzle-feedback-box[data-kind='hint'] {
+  background: #ebf3fc;
+  border-color: #9ec0e6;
+  color: #134175;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-action-btn,
+.arena-shell[data-view-mode='2d'] .puzzle-action-btn,
+.arena-shell[data-view-mode='2d'] .trainer-complete-btn,
+.arena-shell[data-view-mode='2d'] .puzzle-complete-btn {
+  background: #efece4;
+  border-color: #c9c2b2;
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-action-btn.is-hint,
+.arena-shell[data-view-mode='2d'] .puzzle-action-btn.is-hint {
+  background: #fff4d6;
+  border-color: #c89322;
+  color: #7a4600;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-complete-btn.is-primary,
+.arena-shell[data-view-mode='2d'] .puzzle-complete-btn.is-primary {
+  background: #2f7d32;
+  border-color: #1e5621;
+  color: #ffffff;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-complete-btn.is-accent,
+.arena-shell[data-view-mode='2d'] .puzzle-complete-btn.is-accent {
+  background: #1d5fa7;
+  border-color: #134175;
+  color: #ffffff;
+}
+
+.arena-shell[data-view-mode='2d'] .trainer-complete-card,
+.arena-shell[data-view-mode='2d'] .puzzle-solved-card,
+.arena-shell[data-view-mode='2d'] .puzzle-rush-over,
+.arena-shell[data-view-mode='2d'] .puzzle-rush-card {
+  background: #f7f5ef;
+  border-color: #93cf9e;
+}
+
+.arena-shell[data-view-mode='2d'] .puzzle-rush-lives {
+  background: #ffffff;
+  border-color: #e59898;
+}
+
+.arena-shell[data-view-mode='2d'] .puzzle-rush-eyebrow {
+  color: #a61c1c;
+}
+
+.arena-shell[data-view-mode='2d'] .hud-expand-pill {
+  background: #ffffff;
+  border-color: #c9c2b2;
+  color: #1f2933;
+  box-shadow: 0 3px 10px rgba(31, 41, 51, 0.12);
+}
+
+.arena-shell[data-view-mode='2d'] .hud-expand-pill.is-trainer {
+  border-color: #2f7d32;
+  color: #1e5621;
+}
+
+.arena-shell[data-view-mode='2d'] .hud-expand-pill.is-puzzle {
+  border-color: #1d5fa7;
+  color: #134175;
+}
+
+/* 2D Light Promotion Modal & Endgame Modal */
+.arena-shell[data-view-mode='2d'] .promotion-modal,
+.arena-shell[data-view-mode='2d'] .endgame-overlay {
+  background: rgba(31, 41, 51, 0.48);
+}
+
+.arena-shell[data-view-mode='2d'] .promotion-card,
+.arena-shell[data-view-mode='2d'] .endgame-card {
+  background: #ffffff;
+  border: 2px solid #2f7d32;
+  color: #1f2933;
+  box-shadow: 0 18px 46px rgba(31, 41, 51, 0.24);
+}
+
+.arena-shell[data-view-mode='2d'] .promotion-title,
+.arena-shell[data-view-mode='2d'] .endgame-title,
+.arena-shell[data-view-mode='2d'] .endgame-elo-transition,
+.arena-shell[data-view-mode='2d'] .endgame-stat-value,
+.arena-shell[data-view-mode='2d'] .endgame-elo-row-value {
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .promotion-btn {
+  background: #f7f5ef;
+  border-color: #d6cfc0;
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .promotion-btn:hover {
+  background: #e6f4ea;
+  border-color: #2f7d32;
+}
+
+.arena-shell[data-view-mode='2d'] .promotion-label,
+.arena-shell[data-view-mode='2d'] .endgame-subtitle,
+.arena-shell[data-view-mode='2d'] .endgame-stat-label,
+.arena-shell[data-view-mode='2d'] .endgame-elo-row-label {
+  color: #4b5563;
+}
+
+.arena-shell[data-view-mode='2d'] .endgame-eyebrow {
+  color: #2f7d32;
+}
+
+.arena-shell[data-view-mode='2d'] .endgame-elo-breakdown,
+.arena-shell[data-view-mode='2d'] .endgame-stat-pill {
+  background: #efece4;
+  border-color: #ddd7c9;
+}
+
+.arena-shell[data-view-mode='2d'] .endgame-btn {
+  background: #efece4;
+  border-color: #c9c2b2;
+  color: #1f2933;
+}
+
+.arena-shell[data-view-mode='2d'] .endgame-btn-primary {
+  background: #2f7d32;
+  border-color: #1e5621;
+  color: #ffffff;
+}
+
+.arena-shell[data-view-mode='2d'] .endgame-btn-accent {
+  background: #1d5fa7;
+  border-color: #134175;
+  color: #ffffff;
+}
+
+/* ==========================================================================
+   7. Mobile 390 x 844 Responsive Rules (Goals + Strictly Scoped 2D Classic)
+   ========================================================================== */
+
+@media (max-width: 640px) {
+  .goals-top-grid,
+  .goals-next-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .goals-cta-btn,
+  .goals-toggle-all-btn,
+  .view-3d-banner-btn {
+    min-height: 44px;
+  }
+
+  .celebration-toast {
+    top: max(56px, calc(48px + env(safe-area-inset-top)));
+    left: 10px;
+    right: 10px;
+    width: auto;
+  }
+
+  .celebration-toast-close {
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  /* Strictly scoped 2D Classic mobile layout: zero overlap, 0px horizontal overflow */
+  .arena-shell[data-view-mode='2d'] {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+
+  .arena-shell[data-view-mode='2d'] .arena-hud-root {
+    order: 1;
+    position: relative;
+    flex: 0 0 auto;
+    min-height: calc(52px + max(6px, env(safe-area-inset-top)));
+    padding:
+      max(6px, env(safe-area-inset-top))
+      max(8px, env(safe-area-inset-right))
+      0
+      max(8px, env(safe-area-inset-left));
+    z-index: 15;
+  }
+
+  .arena-shell[data-view-mode='2d'] .arena-hud-root.is-mobile-drawer-open {
+    z-index: 50;
+  }
+
+  .arena-shell[data-view-mode='2d'] .game-topbar {
+    padding: 3px 6px;
+    min-height: 52px;
+  }
+
+  .arena-shell[data-view-mode='2d'] .topbar-mobile-header {
+    min-height: 44px;
+    gap: 5px;
+  }
+
+  .arena-shell[data-view-mode='2d'] .game-topbar.is-mobile-drawer-open {
+    position: fixed;
+    top: max(6px, env(safe-area-inset-top));
+    left: max(8px, env(safe-area-inset-left));
+    right: max(8px, env(safe-area-inset-right));
+    z-index: 65;
+    background: #ffffff;
+    border-color: #c9c2b2;
+    box-shadow: 0 16px 38px rgba(31, 41, 51, 0.24);
+  }
+
+  .arena-shell[data-view-mode='2d'] .arena-brand {
+    display: none;
+  }
+
+  .arena-shell[data-view-mode='2d'] .btn-2d-lobby {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border-radius: 8px;
+    font-size: 1.05rem;
+    font-weight: 700;
+    line-height: 1;
+    flex: 0 0 auto;
+  }
+
+  .arena-shell[data-view-mode='2d'] .mobile-quick-mute {
+    min-width: 44px;
+    min-height: 44px;
+    width: 44px;
+    height: 44px;
+  }
+
+  .arena-shell[data-view-mode='2d'] .game-btn-view-mode {
+    min-width: 44px;
+    min-height: 44px;
+    height: 44px;
+    padding: 0 10px;
+  }
+
+  .arena-shell[data-view-mode='2d'] .mobile-menu-toggle {
+    min-width: 44px;
+    min-height: 44px;
+    height: 44px;
+    padding: 0 10px;
+  }
+
+  .arena-shell[data-view-mode='2d'] .topbar-mobile-meta {
+    flex: 1 1 auto;
+    justify-content: flex-end;
+    gap: 5px;
+  }
+
+  .arena-shell[data-view-mode='2d'] .mobile-turn-chip {
+    margin-right: auto;
+    max-width: 112px;
+  }
+
+  .arena-shell[data-view-mode='2d'] .board2d-stage {
+    order: 2;
+    --board2d-size: min(calc(100vw - 16px), calc(100dvh - 300px), 440px);
+    position: relative;
+    flex: 0 0 auto;
+    justify-content: flex-start;
+    padding: 6px 8px 6px;
+    overflow: visible;
+  }
+
+  .arena-shell[data-view-mode='2d'] .board2d-player-bar {
+    padding: 4px 8px;
+    min-height: 28px;
+  }
+
+  .arena-shell[data-view-mode='2d'] .board2d-player-name {
+    font-size: 0.74rem;
+  }
+
+  .arena-shell[data-view-mode='2d'] .board2d-captured-glyphs {
+    max-width: 82px;
+    font-size: 0.78rem;
+  }
+
+  .arena-shell[data-view-mode='2d'] .board2d-recent-moves {
+    max-width: 108px;
+    font-size: 0.65rem;
+  }
+
+  /* Dock Opening & Puzzle Coach Cards cleanly BELOW the 2D board in normal flow */
+  .arena-shell[data-view-mode='2d'] .trainer-hud,
+  .arena-shell[data-view-mode='2d'] .puzzle-hud {
+    order: 3;
+    position: static;
+    top: auto;
+    bottom: auto;
+    left: auto;
+    right: auto;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: stretch;
+    gap: 6px;
+    padding: 2px 8px 0;
+    pointer-events: auto;
+  }
+
+  .arena-shell[data-view-mode='2d'] .trainer-hud[hidden],
+  .arena-shell[data-view-mode='2d'] .puzzle-hud[hidden] {
+    display: none;
+  }
+
+  .arena-shell[data-view-mode='2d'] .trainer-picker,
+  .arena-shell[data-view-mode='2d'] .puzzle-picker {
+    position: fixed;
+    top: calc(62px + env(safe-area-inset-top));
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-height: 68dvh;
+    z-index: 60;
+    background: #ffffff;
+    border-color: #c9c2b2;
+    box-shadow: 0 18px 42px rgba(31, 41, 51, 0.28);
+  }
+
+  .arena-shell[data-view-mode='2d'] .trainer-coach-card,
+  .arena-shell[data-view-mode='2d'] .puzzle-coach-card {
+    margin-top: 0;
+    max-height: none;
+    overflow-y: visible;
+    padding: 10px 12px;
+    gap: 7px;
+  }
+
+  .arena-shell[data-view-mode='2d'] .hud-expand-pill.is-right {
+    margin-top: 0;
   }
 }
