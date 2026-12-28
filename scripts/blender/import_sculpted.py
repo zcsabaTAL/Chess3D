@@ -2303,6 +2303,7 @@ def update_manifest_entries(
             pieces_list.append(entry)
             by_id[pid] = entry
 
+        entry["conceptPath"] = f"/assets/concepts/{pmeta['concept_file']}"
         entry["fileSizeBytes"] = info["file_size_bytes"]
         entry["triangleCount"] = info["triangle_count"]
         entry["jointCount"] = len(info["joint_names"])

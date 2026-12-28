@@ -33,32 +33,32 @@ PIECE_ORDER: tuple[str, ...] = ("pawn", "rook", "knight", "bishop", "queen", "ki
 PIECE_METADATA: dict[str, dict[str, Any]] = {
     "pawn": {
         "label": "Pawn",
-        "concept_file": "01_pawn.png",
+        "concept_file": "01_pawn.webp",
         "target_height": 1.15,
     },
     "rook": {
         "label": "Rook",
-        "concept_file": "02_rook.png",
+        "concept_file": "02_rook.webp",
         "target_height": 1.45,
     },
     "knight": {
         "label": "Knight",
-        "concept_file": "03_knight.png",
+        "concept_file": "03_knight.webp",
         "target_height": 1.55,
     },
     "bishop": {
         "label": "Bishop",
-        "concept_file": "04_bishop.png",
+        "concept_file": "04_bishop.webp",
         "target_height": 1.70,
     },
     "queen": {
         "label": "Queen",
-        "concept_file": "05_queen.png",
+        "concept_file": "05_queen.webp",
         "target_height": 1.95,
     },
     "king": {
         "label": "King",
-        "concept_file": "06_king.png",
+        "concept_file": "06_king.webp",
         "target_height": 2.15,
     },
 }

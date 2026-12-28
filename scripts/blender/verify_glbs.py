@@ -111,6 +111,8 @@ def verify_all() -> int:
                 piece_errs.append(f"skin_count={skin_count} (< 1)")
             if joint_count < 6:
                 piece_errs.append(f"joint_count={joint_count} (< 6)")
+            for webp_err in info.get("webp_texture_errors", []):
+                piece_errs.append(f"EXT_texture_webp: {webp_err}")
 
             status = "PASS" if not piece_errs else "FAIL"
             print(

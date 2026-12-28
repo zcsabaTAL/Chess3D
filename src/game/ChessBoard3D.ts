@@ -588,12 +588,12 @@ export class ChessBoard3D {
     };
 
     return {
-      marbleAlbedo: loadTex('assets/textures/parchment_marble_albedo.png', true),
-      marbleNormal: loadTex('assets/textures/parchment_marble_normal.png', false),
-      obsidianAlbedo: loadTex('assets/textures/obsidian_stone_albedo.png', true),
-      obsidianRoughness: loadTex('assets/textures/obsidian_stone_roughness.png', false),
-      obsidianNormal: loadTex('assets/textures/obsidian_stone_normal.png', false),
-      goldRoughness: loadTex('assets/textures/antique_gold_roughness.png', false, 3),
+      marbleAlbedo: loadTex('assets/textures/parchment_marble_albedo.webp', true),
+      marbleNormal: loadTex('assets/textures/parchment_marble_normal.webp', false),
+      obsidianAlbedo: loadTex('assets/textures/obsidian_stone_albedo.webp', true),
+      obsidianRoughness: loadTex('assets/textures/obsidian_stone_roughness.webp', false),
+      obsidianNormal: loadTex('assets/textures/obsidian_stone_normal.webp', false),
+      goldRoughness: loadTex('assets/textures/antique_gold_roughness.webp', false, 3),
     };
   }
 

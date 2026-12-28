@@ -239,6 +239,12 @@ function rootAssetsPlugin(): Plugin {
             if (excludedSubPaths.has(posixRel)) {
               return false;
             }
+            if (
+              (topDir === 'textures' || topDir === 'concepts') &&
+              path.extname(posixRel).toLowerCase() === '.png'
+            ) {
+              return false;
+            }
             return true;
           },
         });

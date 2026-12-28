@@ -349,6 +349,40 @@ def inspect_glb_bytes(path: str | Path) -> dict[str, Any]:
 
     animation_names = [anim.get("name", f"anim_{i}") for i, anim in enumerate(animations)]
     material_names = [mat.get("name", f"mat_{i}") for i, mat in enumerate(materials)]
+    image_mime_types = [str(img.get("mimeType", "")) for img in images]
+    extensions_used = list(gltf.get("extensionsUsed", []))
+    extensions_required = list(gltf.get("extensionsRequired", []))
+
+    webp_image_indices = {i for i, img in enumerate(images) if img.get("mimeType") == "image/webp"}
+    webp_texture_errors: list[str] = []
+    if webp_image_indices:
+        if "EXT_texture_webp" not in extensions_used:
+            webp_texture_errors.append("missing EXT_texture_webp in extensionsUsed")
+        if "EXT_texture_webp" not in extensions_required:
+            webp_texture_errors.append("missing EXT_texture_webp in extensionsRequired")
+
+    for t_idx, tex in enumerate(gltf.get("textures", [])):
+        if not isinstance(tex, dict):
+            continue
+        top_src = tex.get("source")
+        exts = tex.get("extensions")
+        has_webp_ext = isinstance(exts, dict) and "EXT_texture_webp" in exts
+        if isinstance(top_src, int) and top_src in webp_image_indices:
+            webp_texture_errors.append(
+                f"texture[{t_idx}] sets top-level source={top_src} for WebP image"
+            )
+        if has_webp_ext:
+            webp_ext_obj = exts.get("EXT_texture_webp")
+            if not isinstance(webp_ext_obj, dict) or not isinstance(webp_ext_obj.get("source"), int):
+                webp_texture_errors.append(
+                    f"texture[{t_idx}] EXT_texture_webp missing integer source"
+                )
+            else:
+                ext_src = webp_ext_obj["source"]
+                if ext_src not in webp_image_indices:
+                    webp_texture_errors.append(
+                        f"texture[{t_idx}] EXT_texture_webp.source={ext_src} is not image/webp"
+                    )
 
     return {
         "path": str(glb_path),
@@ -366,6 +400,10 @@ def inspect_glb_bytes(path: str | Path) -> dict[str, Any]:
         "material_count": len(materials),
         "material_names": material_names,
         "image_count": len(images),
+        "image_mime_types": image_mime_types,
+        "extensions_used": extensions_used,
+        "extensions_required": extensions_required,
+        "webp_texture_errors": webp_texture_errors,
         "bbox": {
             "minX": round(min_x, 5),
             "maxX": round(max_x, 5),
