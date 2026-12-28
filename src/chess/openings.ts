@@ -1,4 +1,6 @@
 import type { ChessColor, SquareName } from './types.ts';
+import { getLocale, type Locale } from '../i18n/locale.ts';
+import { t } from '../i18n/messages.ts';
 
 export type OpeningMode = 'guided' | 'drill';
 
@@ -792,7 +794,10 @@ export function countPlayerMoves(opening: OpeningDefinition): number {
   return count;
 }
 
-export function evaluateDrillStars(input: DrillEvaluationInput): DrillEvaluation {
+export function evaluateDrillStars(
+  input: DrillEvaluationInput,
+  locale: Locale = getLocale(),
+): DrillEvaluation {
   const thinkTimeSec =
     typeof input.thinkTimeSec === 'number' && Number.isFinite(input.thinkTimeSec)
       ? Math.max(0, input.thinkTimeSec)
@@ -815,19 +820,19 @@ export function evaluateDrillStars(input: DrillEvaluationInput): DrillEvaluation
 
   if (hintsUsed === 0 && mistakes === 0 && thinkTimeSec <= parSeconds) {
     stars = 3;
-    summary = 'Mastered! Flawless recall within par time.';
+    summary = t('opening.eval.threeStars', undefined, locale);
   } else if (hintsUsed === 0 && mistakes === 0) {
     stars = 2;
-    summary = `Flawless recall! Beat the ${parSeconds}s par time for ★★★.`;
+    summary = t('opening.eval.twoStarsOvertime', { parSeconds }, locale);
   } else if (hintsUsed <= 1 && mistakes <= 1) {
     stars = 2;
-    summary = `Strong recall! Complete with 0 hints and 0 mistakes within ${parSeconds}s for ★★★.`;
+    summary = t('opening.eval.twoStarsStrong', { parSeconds }, locale);
   } else if (hintsUsed <= 2 && mistakes <= 2) {
     stars = 1;
-    summary = 'Line completed! Trim hints and mistakes for more stars.';
+    summary = t('opening.eval.oneStar', undefined, locale);
   } else {
     stars = 0;
-    summary = 'Practice complete. Try again with 2 or fewer hints and mistakes to earn stars.';
+    summary = t('opening.eval.zeroStars', undefined, locale);
   }
 
   return {

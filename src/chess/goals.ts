@@ -4,6 +4,8 @@ import { AI_DIFFICULTY_LIST } from './scoring.ts';
 import type { AIDifficulty } from './types.ts';
 import type { PlayerProfile } from './profileStore.ts';
 import type { StorageLike } from './viewMode.ts';
+import { getLocale, type Locale } from '../i18n/locale.ts';
+import { t, type MessageKey } from '../i18n/messages.ts';
 
 export type { StorageLike } from './viewMode.ts';
 
@@ -88,6 +90,27 @@ export const RANK_LADDER: readonly RankDefinition[] = [
   { id: 'grandmaster', minElo: 1800, label: 'Grandmaster' },
 ];
 
+const RANK_MESSAGE_KEYS: Record<RankId, MessageKey> = {
+  pawn: 'rank.pawn',
+  squire: 'rank.squire',
+  knight: 'rank.knight',
+  bishop: 'rank.bishop',
+  rook: 'rank.rook',
+  queen: 'rank.queen',
+  sanctum_master: 'rank.sanctum_master',
+  grandmaster: 'rank.grandmaster',
+};
+
+function localizeRank(rank: RankDefinition, locale: Locale): RankDefinition {
+  if (locale === 'en') {
+    return rank;
+  }
+  return {
+    ...rank,
+    label: t(RANK_MESSAGE_KEYS[rank.id], undefined, locale),
+  };
+}
+
 export interface RankProgress {
   currentRank: RankDefinition;
   nextRank: RankDefinition | null;
@@ -98,7 +121,10 @@ export interface RankProgress {
   eloToNext: number;
 }
 
-export function evaluateRankLadder(currentElo: number): RankProgress {
+export function evaluateRankLadder(
+  currentElo: number,
+  locale: Locale = getLocale(),
+): RankProgress {
   const safeElo = safeNonNegInt(currentElo);
   let rankIndex = 0;
   for (let i = 0; i < RANK_LADDER.length; i++) {
@@ -109,9 +135,11 @@ export function evaluateRankLadder(currentElo: number): RankProgress {
     }
   }
 
-  const currentRank = RANK_LADDER[rankIndex];
+  const currentRank = localizeRank(RANK_LADDER[rankIndex], locale);
   const nextRank =
-    rankIndex + 1 < RANK_LADDER.length ? RANK_LADDER[rankIndex + 1] : null;
+    rankIndex + 1 < RANK_LADDER.length
+      ? localizeRank(RANK_LADDER[rankIndex + 1], locale)
+      : null;
 
   if (!nextRank) {
     return {
@@ -347,6 +375,73 @@ const DAILY_QUEST_TEMPLATES_BY_ID = new Map<string, QuestTemplateDefinition>(
 const WEEKLY_QUEST_TEMPLATES_BY_ID = new Map<string, QuestTemplateDefinition>(
   WEEKLY_QUEST_TEMPLATES.map((t) => [t.id, t]),
 );
+
+interface LocalizedQuestCopy {
+  title: string;
+  ctaLabel: string;
+  formatDescription: (target: number, tier: QuestTier) => string;
+}
+
+const HU_QUEST_COPY: Record<string, LocalizedQuestCopy> = {
+  daily_tactics_solve: {
+    title: 'Taktikai gyakorlás',
+    ctaLabel: 'Megoldás',
+    formatDescription: (target) => `Oldj meg ${target} taktikai feladványt`,
+  },
+  daily_opening_study: {
+    title: 'Megnyitás-gyakorlás',
+    ctaLabel: 'Gyakorlás',
+    formatDescription: (target, tier) =>
+      tier === 'starter'
+        ? `Teljesíts ${target} megnyitási gyakorlatot`
+        : `Teljesíts ${target} megnyitási tesztet`,
+  },
+  daily_arena_battle: {
+    title: 'Aréna csata',
+    ctaLabel: 'Játék',
+    formatDescription: (target) => `Játssz ${target} Aréna partit`,
+  },
+  daily_three_star: {
+    title: 'Háromcsillagos pontosság',
+    ctaLabel: 'Rajta',
+    formatDescription: (target) =>
+      `Szerezz 3 csillagot ${target} feladványon vagy megnyitáson`,
+  },
+  daily_puzzle_rush: {
+    title: 'Feladványroham sprint',
+    ctaLabel: 'Roham',
+    formatDescription: (target) =>
+      `Érj el legalább ${target} pontot egy Feladványroham futamban`,
+  },
+  daily_clean_focus: {
+    title: 'Tiszta fókusz',
+    ctaLabel: 'Fókusz',
+    formatDescription: (target) => `Oldj meg ${target} feladványt 0 tippel`,
+  },
+  weekly_steady_habit: {
+    title: 'Állandó szokás',
+    ctaLabel: 'Edzés',
+    formatDescription: (target) =>
+      `Teljesíts ${target} napi küldetést ezen a héten`,
+  },
+  weekly_tactics_marathon: {
+    title: 'Taktikai maraton',
+    ctaLabel: 'Megoldás',
+    formatDescription: (target) =>
+      `Oldj meg ${target} taktikai feladványt ezen a héten`,
+  },
+  weekly_repertoire_builder: {
+    title: 'Repertoárépítő',
+    ctaLabel: 'Gyakorlás',
+    formatDescription: (target) =>
+      `Teljesíts ${target} megnyitást ezen a héten`,
+  },
+  weekly_arena_campaign: {
+    title: 'Aréna hadjárat',
+    ctaLabel: 'Játék',
+    formatDescription: (target) => `Játssz ${target} Aréna partit ezen a héten`,
+  },
+};
 
 export function resolveQuestTier(currentElo: number): QuestTier {
   const safeElo = safeNonNegInt(currentElo);
@@ -601,6 +696,7 @@ export function sanitizeMotivationProgress(raw: unknown): MotivationProgress {
 export function describeActiveQuest(
   quest: ActiveQuestState,
   kind: QuestKind,
+  locale: Locale = getLocale(),
 ): ActiveQuestViewModel {
   const templatesById =
     kind === 'daily'
@@ -619,14 +715,21 @@ export function describeActiveQuest(
   const rewardPoints =
     kind === 'daily' ? DAILY_QUEST_REWARD_POINTS : WEEKLY_QUEST_REWARD_POINTS;
 
+  const huCopy =
+    locale === 'hu' && Object.prototype.hasOwnProperty.call(HU_QUEST_COPY, template.id)
+      ? HU_QUEST_COPY[template.id]
+      : null;
+
   return {
     key: quest.key,
     kind,
     templateId: template.id,
-    title: template.title,
-    description: template.formatDescription(target, quest.tier),
+    title: huCopy ? huCopy.title : template.title,
+    description: huCopy
+      ? huCopy.formatDescription(target, quest.tier)
+      : template.formatDescription(target, quest.tier),
     cta: template.cta,
-    ctaLabel: template.ctaLabel,
+    ctaLabel: huCopy ? huCopy.ctaLabel : template.ctaLabel,
     progress,
     displayProgress,
     target,
@@ -820,6 +923,7 @@ export function recordQuestProgress(
   currentElo: number,
   event: QuestProgressEvent,
   now?: Date,
+  locale: Locale = getLocale(),
 ): {
   motivation: MotivationProgress;
   celebrations: GoalCelebrationEvent[];
@@ -890,13 +994,17 @@ export function recordQuestProgress(
             MAX_QUEST_POINTS,
             questPoints + DAILY_QUEST_REWARD_POINTS,
           );
-          const dailyView = describeActiveQuest(activeDaily, 'daily');
+          const dailyView = describeActiveQuest(activeDaily, 'daily', locale);
           celebrations.push({
             kind: 'daily_quest',
             id: `daily_quest_${dailyKey}`,
-            badge: 'Daily Quest',
+            badge: t('celebration.dailyQuest.badge', undefined, locale),
             title: dailyView.title,
-            subtitle: `Quest complete · +${DAILY_QUEST_REWARD_POINTS} Dedication Pts`,
+            subtitle: t(
+              'celebration.dailyQuest.subtitle',
+              { points: DAILY_QUEST_REWARD_POINTS },
+              locale,
+            ),
           });
         }
       } else {
@@ -937,13 +1045,17 @@ export function recordQuestProgress(
             MAX_QUEST_POINTS,
             questPoints + WEEKLY_QUEST_REWARD_POINTS,
           );
-          const weeklyView = describeActiveQuest(activeWeekly, 'weekly');
+          const weeklyView = describeActiveQuest(activeWeekly, 'weekly', locale);
           celebrations.push({
             kind: 'weekly_quest',
             id: `weekly_quest_${weeklyKey}`,
-            badge: 'Weekly Quest',
+            badge: t('celebration.weeklyQuest.badge', undefined, locale),
             title: weeklyView.title,
-            subtitle: `Weekly quest complete · +${WEEKLY_QUEST_REWARD_POINTS} Dedication Pts`,
+            subtitle: t(
+              'celebration.weeklyQuest.subtitle',
+              { points: WEEKLY_QUEST_REWARD_POINTS },
+              locale,
+            ),
           });
         }
       } else {
@@ -1010,6 +1122,20 @@ export const GOAL_TRACK_LABELS: Record<GoalTrack, string> = {
   dedication: 'Dedication',
 };
 
+const GOAL_TRACK_MESSAGE_KEYS: Record<GoalTrack, MessageKey> = {
+  arena: 'goalTrack.arena',
+  tactics: 'goalTrack.tactics',
+  openings: 'goalTrack.openings',
+  dedication: 'goalTrack.dedication',
+};
+
+export function getGoalTrackLabel(
+  track: GoalTrack,
+  locale: Locale = getLocale(),
+): string {
+  return t(GOAL_TRACK_MESSAGE_KEYS[track], undefined, locale);
+}
+
 export type DedicationTierId =
   | 'initiate'
   | 'seeker'
@@ -1032,6 +1158,28 @@ export const DEDICATION_LADDER: readonly DedicationTierDefinition[] = [
   { id: 'vanguard', minPoints: 1500, label: 'Vanguard' },
   { id: 'eternal', minPoints: 2500, label: 'Eternal' },
 ];
+
+const DEDICATION_MESSAGE_KEYS: Record<DedicationTierId, MessageKey> = {
+  initiate: 'dedication.initiate',
+  seeker: 'dedication.seeker',
+  steadfast: 'dedication.steadfast',
+  devoted: 'dedication.devoted',
+  vanguard: 'dedication.vanguard',
+  eternal: 'dedication.eternal',
+};
+
+function localizeDedicationTier(
+  tier: DedicationTierDefinition,
+  locale: Locale,
+): DedicationTierDefinition {
+  if (locale === 'en') {
+    return tier;
+  }
+  return {
+    ...tier,
+    label: t(DEDICATION_MESSAGE_KEYS[tier.id], undefined, locale),
+  };
+}
 
 export interface DedicationProgress {
   totalPoints: number;
@@ -1096,9 +1244,221 @@ interface RawMilestoneSpec {
   badgeTier: BadgeTier;
 }
 
+interface LocalizedMilestoneCopy {
+  title: string;
+  description: string;
+  ctaLabel: string;
+}
+
+const HU_MILESTONE_COPY: Record<string, LocalizedMilestoneCopy> = {
+  // Arena track (13)
+  arena_first_match: {
+    title: 'Első Aréna parti',
+    description: 'Játszd le az első partidat az Arénában',
+    ctaLabel: 'Játék',
+  },
+  arena_first_win: {
+    title: 'Első győzelem',
+    description: 'Nyerd meg az első Aréna partidat',
+    ctaLabel: 'Játék',
+  },
+  arena_three_wins: {
+    title: 'Feltörekvő kihívó',
+    description: 'Nyerj meg 3 Aréna partit',
+    ctaLabel: 'Játék',
+  },
+  arena_elo_250: {
+    title: 'Huszár címer',
+    description: 'Érj el 250-es csúcs sakk Élőt',
+    ctaLabel: 'Játék',
+  },
+  arena_streak_3: {
+    title: '3-as győzelmi sorozat',
+    description: 'Érj el 3 egymást követő győzelmet az Arénában',
+    ctaLabel: 'Játék',
+  },
+  arena_elo_500: {
+    title: 'Futó íve',
+    description: 'Érj el 500-as csúcs sakk Élőt',
+    ctaLabel: 'Játék',
+  },
+  arena_ten_wins: {
+    title: 'Aréna veterán',
+    description: 'Nyerj meg 10 Aréna partit',
+    ctaLabel: 'Játék',
+  },
+  arena_elo_1000: {
+    title: 'Vezér szint',
+    description: 'Érj el 1000-es csúcs sakk Élőt',
+    ctaLabel: 'Játék',
+  },
+  arena_clean_win_1: {
+    title: 'Tiszta győzelem',
+    description: 'Nyerj egy Aréna partit 0 tippel és 0 visszavonással',
+    ctaLabel: 'Játék',
+  },
+  arena_black_win_1: {
+    title: 'Sötét oldal győztese',
+    description: 'Nyerj egy Aréna partit sötéttel',
+    ctaLabel: 'Játék',
+  },
+  arena_ai_tiers_3: {
+    title: 'MI vadász',
+    description: 'Győzz le 3 különböző MI nehézségi szintet',
+    ctaLabel: 'Játék',
+  },
+  arena_clean_win_5: {
+    title: 'Önálló taktikus',
+    description: 'Nyerj 5 Aréna partit 0 tippel és 0 visszavonással',
+    ctaLabel: 'Játék',
+  },
+  arena_ai_tiers_7: {
+    title: 'Sanctum hódítója',
+    description: 'Győzd le mind a 7 MI nehézségi szintet',
+    ctaLabel: 'Játék',
+  },
+
+  // Tactics track (11)
+  tactics_solve_1: {
+    title: 'Első taktikai megoldás',
+    description: 'Oldd meg az első taktikai feladványodat',
+    ctaLabel: 'Rajta',
+  },
+  tactics_solve_5: {
+    title: 'Éles szem',
+    description: 'Oldj meg 5 taktikai feladványt',
+    ctaLabel: 'Rajta',
+  },
+  tactics_rush_5: {
+    title: 'Feladványroham 5',
+    description: 'Érj el 5 pontot egy Feladványroham futamban',
+    ctaLabel: 'Rajta',
+  },
+  tactics_stars_15: {
+    title: 'Csillaggyűjtő',
+    description: 'Szerezz 15 feladvány csillagot',
+    ctaLabel: 'Rajta',
+  },
+  tactics_solve_20: {
+    title: 'Taktikai csatár',
+    description: 'Oldj meg 20 taktikai feladványt',
+    ctaLabel: 'Rajta',
+  },
+  tactics_master_10: {
+    title: 'Háromcsillagos taktikus',
+    description: 'Teljesíts 10 feladványt 3 csillaggal',
+    ctaLabel: 'Rajta',
+  },
+  tactics_rush_15: {
+    title: 'Rohamspecialista',
+    description: 'Érj el 15 pontot egy Feladványroham futamban',
+    ctaLabel: 'Rajta',
+  },
+  tactics_solve_50: {
+    title: 'Taktikai mester',
+    description: 'Oldj meg 50 taktikai feladványt',
+    ctaLabel: 'Rajta',
+  },
+  tactics_fork_5: {
+    title: 'Villaspecialista',
+    description: 'Oldj meg 5 Villa taktikai feladványt',
+    ctaLabel: 'Rajta',
+  },
+  tactics_pin_sac_5: {
+    title: 'Taktikai művész',
+    description: 'Oldj meg 5 Kötés, Nyárs vagy Áldozat feladványt',
+    ctaLabel: 'Rajta',
+  },
+  tactics_beginner_sweep: {
+    title: 'Kezdő szint bajnoka',
+    description: 'Oldd meg mind a 20 Kezdő taktikai feladványt',
+    ctaLabel: 'Rajta',
+  },
+
+  // Openings track (10)
+  openings_star_1: {
+    title: 'Első megnyitási változat',
+    description: 'Szerezd meg az első megnyitási csillagodat',
+    ctaLabel: 'Rajta',
+  },
+  openings_master_1: {
+    title: 'Első 3 csillagos megnyitás',
+    description: 'Sajátíts el 1 megnyitást 3 csillaggal',
+    ctaLabel: 'Rajta',
+  },
+  openings_stars_9: {
+    title: 'Megnyitás-felfedező',
+    description: 'Szerezz 9 megnyitási csillagot',
+    ctaLabel: 'Rajta',
+  },
+  openings_master_5: {
+    title: '5 elsajátított megnyitás',
+    description: 'Sajátíts el 5 megnyitást 3 csillaggal',
+    ctaLabel: 'Rajta',
+  },
+  openings_stars_24: {
+    title: 'Elméletbúvár',
+    description: 'Szerezz 24 megnyitási csillagot',
+    ctaLabel: 'Rajta',
+  },
+  openings_master_12: {
+    title: '12 elsajátított megnyitás',
+    description: 'Sajátíts el 12 megnyitást 3 csillaggal',
+    ctaLabel: 'Rajta',
+  },
+  openings_stars_54: {
+    title: 'Félúton a mesterséghez',
+    description: 'Szerezz 54 megnyitási csillagot',
+    ctaLabel: 'Rajta',
+  },
+  openings_master_24: {
+    title: 'Megnyitástudós',
+    description: 'Sajátíts el 24 megnyitást 3 csillaggal',
+    ctaLabel: 'Rajta',
+  },
+  openings_learned_10: {
+    title: '10 megtanult megnyitás',
+    description: 'Szerezz legalább 1 csillagot 10 különböző megnyitásban',
+    ctaLabel: 'Rajta',
+  },
+  openings_balanced_repertoire: {
+    title: 'Kiegyensúlyozott repertoár',
+    description: 'Sajátíts el 3 világos és 3 sötét megnyitást 3 csillaggal',
+    ctaLabel: 'Rajta',
+  },
+
+  // Dedication track (5)
+  dedication_daily_1: {
+    title: 'Első napi küldetés',
+    description: 'Teljesítsd az első napi küldetésedet',
+    ctaLabel: 'Rajta',
+  },
+  dedication_weekly_1: {
+    title: 'Első heti küldetés',
+    description: 'Teljesítsd az első heti küldetésedet',
+    ctaLabel: 'Rajta',
+  },
+  dedication_daily_7: {
+    title: '7 napos elköteleződés',
+    description: 'Teljesíts összesen 7 napi küldetést',
+    ctaLabel: 'Rajta',
+  },
+  dedication_weekly_4: {
+    title: 'Havi törzsvendég',
+    description: 'Teljesíts összesen 4 heti küldetést',
+    ctaLabel: 'Rajta',
+  },
+  dedication_daily_30: {
+    title: 'A Sanctum hűségese',
+    description: 'Teljesíts összesen 30 napi küldetést',
+    ctaLabel: 'Rajta',
+  },
+};
+
 function buildTrackSummary(
   track: GoalTrack,
   specs: readonly RawMilestoneSpec[],
+  locale: Locale,
 ): TrackGoalsSummary {
   let foundActive = false;
   let completedCount = 0;
@@ -1122,18 +1482,24 @@ function buildTrackSummary(
       status = 'locked';
     }
 
+    const huCopy =
+      locale === 'hu' &&
+      Object.prototype.hasOwnProperty.call(HU_MILESTONE_COPY, spec.id)
+        ? HU_MILESTONE_COPY[spec.id]
+        : null;
+
     const item: MilestoneProgress = {
       id: spec.id,
       track: spec.track,
-      title: spec.title,
-      description: spec.description,
+      title: huCopy ? huCopy.title : spec.title,
+      description: huCopy ? huCopy.description : spec.description,
       current,
       target,
       displayCurrent,
       progressRatio,
       status,
       cta: spec.cta,
-      ctaLabel: spec.ctaLabel,
+      ctaLabel: huCopy ? huCopy.ctaLabel : spec.ctaLabel,
       badgeTier: spec.badgeTier,
       points: BADGE_TIER_POINTS[spec.badgeTier],
     };
@@ -1146,7 +1512,7 @@ function buildTrackSummary(
 
   return {
     track,
-    label: GOAL_TRACK_LABELS[track],
+    label: getGoalTrackLabel(track, locale),
     completedCount,
     totalCount: milestones.length,
     milestones,
@@ -1154,7 +1520,10 @@ function buildTrackSummary(
   };
 }
 
-export function evaluateDedicationLadder(totalPoints: number): {
+export function evaluateDedicationLadder(
+  totalPoints: number,
+  locale: Locale = getLocale(),
+): {
   currentTier: DedicationTierDefinition;
   nextTier: DedicationTierDefinition | null;
   progressInBand: number;
@@ -1172,10 +1541,13 @@ export function evaluateDedicationLadder(totalPoints: number): {
     }
   }
 
-  const currentTier = DEDICATION_LADDER[tierIndex];
+  const currentTier = localizeDedicationTier(
+    DEDICATION_LADDER[tierIndex],
+    locale,
+  );
   const nextTier =
     tierIndex + 1 < DEDICATION_LADDER.length
-      ? DEDICATION_LADDER[tierIndex + 1]
+      ? localizeDedicationTier(DEDICATION_LADDER[tierIndex + 1], locale)
       : null;
 
   if (!nextTier) {
@@ -1205,8 +1577,11 @@ export function evaluateDedicationLadder(totalPoints: number): {
   };
 }
 
-export function evaluateGoals(profile: PlayerProfile): GoalsSummary {
-  const rank = evaluateRankLadder(profile.ledger.currentElo);
+export function evaluateGoals(
+  profile: PlayerProfile,
+  locale: Locale = getLocale(),
+): GoalsSummary {
+  const rank = evaluateRankLadder(profile.ledger.currentElo, locale);
 
   const gamesPlayed = safeNonNegInt(profile.ledger.gamesPlayed);
   const wins = safeNonNegInt(profile.ledger.wins);
@@ -1711,10 +2086,14 @@ export function evaluateGoals(profile: PlayerProfile): GoalsSummary {
     },
   ];
 
-  const arenaTrack = buildTrackSummary('arena', arenaSpecs);
-  const tacticsTrack = buildTrackSummary('tactics', tacticsSpecs);
-  const openingsTrack = buildTrackSummary('openings', openingsSpecs);
-  const dedicationTrack = buildTrackSummary('dedication', dedicationSpecs);
+  const arenaTrack = buildTrackSummary('arena', arenaSpecs, locale);
+  const tacticsTrack = buildTrackSummary('tactics', tacticsSpecs, locale);
+  const openingsTrack = buildTrackSummary('openings', openingsSpecs, locale);
+  const dedicationTrack = buildTrackSummary(
+    'dedication',
+    dedicationSpecs,
+    locale,
+  );
 
   const tracks: Record<GoalTrack, TrackGoalsSummary> = {
     arena: arenaTrack,
@@ -1762,7 +2141,7 @@ export function evaluateGoals(profile: PlayerProfile): GoalsSummary {
   const totalPoints = questPoints + badgePoints;
   const questsCompleted =
     motivation.dailyQuestsCompleted + motivation.weeklyQuestsCompleted;
-  const ladder = evaluateDedicationLadder(totalPoints);
+  const ladder = evaluateDedicationLadder(totalPoints, locale);
 
   const dedication: DedicationProgress = {
     totalPoints,
@@ -1788,8 +2167,9 @@ export function evaluateGoals(profile: PlayerProfile): GoalsSummary {
 
 export function computeDedicationSummary(
   profile: PlayerProfile,
+  locale: Locale = getLocale(),
 ): DedicationProgress {
-  return evaluateGoals(profile).dedication;
+  return evaluateGoals(profile, locale).dedication;
 }
 
 // ============================================================================
@@ -1836,6 +2216,7 @@ export function captureGoalBaseline(summary: GoalsSummary): GoalBaseline {
 export function diffGoalCelebrations(
   before: GoalBaseline,
   after: GoalsSummary,
+  locale: Locale = getLocale(),
 ): GoalCelebrationEvent[] {
   const events: GoalCelebrationEvent[] = [];
 
@@ -1843,9 +2224,13 @@ export function diffGoalCelebrations(
     events.push({
       kind: 'rank_up',
       id: `rank_${after.rank.currentRank.id}`,
-      badge: 'Rank Up',
-      title: after.rank.currentRank.label,
-      subtitle: `Reached ${after.rank.currentRank.minElo} Chess Elo`,
+      badge: t('celebration.rankUp.badge', undefined, locale),
+      title: localizeRank(after.rank.currentRank, locale).label,
+      subtitle: t(
+        'celebration.rankUp.subtitle',
+        { minElo: after.rank.currentRank.minElo },
+        locale,
+      ),
     });
   }
 
@@ -1855,9 +2240,13 @@ export function diffGoalCelebrations(
     events.push({
       kind: 'dedication_tier',
       id: `dedication_${after.dedication.currentTier.id}`,
-      badge: 'Dedication Tier',
-      title: after.dedication.currentTier.label,
-      subtitle: `Reached ${after.dedication.currentTier.minPoints} Dedication Pts`,
+      badge: t('celebration.dedicationTier.badge', undefined, locale),
+      title: localizeDedicationTier(after.dedication.currentTier, locale).label,
+      subtitle: t(
+        'celebration.dedicationTier.subtitle',
+        { minPoints: after.dedication.currentTier.minPoints },
+        locale,
+      ),
     });
   }
 
@@ -1866,12 +2255,27 @@ export function diffGoalCelebrations(
       milestone.status === 'completed' &&
       !before.completedMilestoneIds.has(milestone.id)
     ) {
+      const huCopy =
+        locale === 'hu' &&
+        Object.prototype.hasOwnProperty.call(HU_MILESTONE_COPY, milestone.id)
+          ? HU_MILESTONE_COPY[milestone.id]
+          : null;
+      const title = huCopy ? huCopy.title : milestone.title;
+      const description = huCopy ? huCopy.description : milestone.description;
       events.push({
         kind: 'milestone',
         id: milestone.id,
-        badge: `${GOAL_TRACK_LABELS[milestone.track]} Milestone`,
-        title: milestone.title,
-        subtitle: `${milestone.description} · +${milestone.points} Dedication Pts`,
+        badge: t(
+          'celebration.milestone.badge',
+          { track: getGoalTrackLabel(milestone.track, locale) },
+          locale,
+        ),
+        title,
+        subtitle: t(
+          'celebration.milestone.subtitle',
+          { description, points: milestone.points },
+          locale,
+        ),
       });
     }
   }
@@ -2096,6 +2500,7 @@ export function recordDailyQuestActivity(
   profileId: string,
   activity: DailyQuestActivity,
   now?: Date,
+  locale: Locale = getLocale(),
 ): {
   store: DailyQuestStore;
   quest: ProfileDailyQuest;
@@ -2153,9 +2558,13 @@ export function recordDailyQuestActivity(
     ? {
         kind: 'daily_quest',
         id: `daily_quest_${todayKey}`,
-        badge: "Today's Quest",
-        title: 'Daily Quest Complete',
-        subtitle: `Earned ${DAILY_QUEST_TARGET_POINTS}/${DAILY_QUEST_TARGET_POINTS} quest points today`,
+        badge: t('celebration.legacyDailyQuest.badge', undefined, locale),
+        title: t('celebration.legacyDailyQuest.title', undefined, locale),
+        subtitle: t(
+          'celebration.legacyDailyQuest.subtitle',
+          { target: DAILY_QUEST_TARGET_POINTS },
+          locale,
+        ),
       }
     : null;
 

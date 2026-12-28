@@ -7,6 +7,7 @@ import {
   AI_DIFFICULTY_INFO,
   AI_DIFFICULTY_LIST,
   STARTING_ELO,
+  getDifficultyLabel,
   type MatchEloBreakdown,
 } from '../chess/scoring';
 import {
@@ -17,8 +18,8 @@ import {
 } from '../chess/openings';
 import {
   PUZZLES_CATALOG,
-  PUZZLE_THEME_LABELS,
-  PUZZLE_TIER_LABELS,
+  getPuzzleThemeLabel,
+  getPuzzleTierLabel,
   type PuzzleMode,
   type PuzzleProgressEntry,
   type PuzzleStarCount,
@@ -38,14 +39,20 @@ import type {
 } from '../chess/types';
 import type { ViewMode } from '../chess/viewMode';
 import {
-  GOAL_TRACK_LABELS,
   GOAL_TRACK_ORDER,
+  getGoalTrackLabel,
   type ActiveQuestViewModel,
   type BadgeTier,
   type GoalCtaAction,
   type GoalTrack,
   type GoalsSummary,
 } from '../chess/goals';
+import { getLocale, type Locale } from '../i18n/locale';
+import { t, type MessageKey } from '../i18n/messages';
+import {
+  getLocalizedOpening,
+  getLocalizedPuzzle,
+} from '../i18n/contentLoader';
 import type {
   CloudUIState,
   EnterArenaConfig,
@@ -114,13 +121,34 @@ export interface GameUIHandlers {
   onBoard2DSquareTap: (square: SquareName) => void;
   onDismissActiveCelebration: () => void;
   onExecuteGoalAction: (action: GoalCtaAction) => void;
+  onSetLocale: (locale: Locale) => void;
 }
 
-const CAMERA_PRESET_ITEMS: ReadonlyArray<{ preset: CameraPreset; label: string }> = [
-  { preset: 'white', label: 'White' },
-  { preset: 'black', label: 'Black' },
-  { preset: 'cinematic', label: 'Cinematic' },
-  { preset: 'top', label: 'Top' },
+export interface GameUIViewPrefs {
+  lobbyLbSource: 'global' | 'local';
+  lobbyLbMetric: 'elo' | 'dedication';
+  allGoalsExpanded: boolean;
+  trainerSideFilter: 'all' | ChessColor;
+  puzzleTierFilter: 'all' | PuzzleTier;
+  puzzleThemeFilter: 'all' | PuzzleTheme;
+  trainerLeftCollapsed: boolean;
+  trainerRightCollapsed: boolean;
+  puzzleLeftCollapsed: boolean;
+  puzzleRightCollapsed: boolean;
+  lobbySelectedColor?: ChessColor;
+  lobbySelectedDifficulty?: AIDifficulty;
+  lobbyDraftSyncedProfileId?: string;
+  mobileDrawerOpen?: boolean;
+}
+
+const CAMERA_PRESET_ITEMS: ReadonlyArray<{
+  preset: CameraPreset;
+  labelKey: MessageKey;
+}> = [
+  { preset: 'white', labelKey: 'camera.white' },
+  { preset: 'black', labelKey: 'camera.black' },
+  { preset: 'cinematic', labelKey: 'camera.cinematic' },
+  { preset: 'top', labelKey: 'camera.top' },
 ];
 
 const CONFIRM_DISARM_MS = 4000;
@@ -134,32 +162,15 @@ const DEFAULT_TRACK_CTA_ACTION: Record<GoalTrack, GoalCtaAction> = {
   dedication: 'puzzle_library',
 };
 
-const BADGE_TIER_LABELS: Record<BadgeTier, string> = {
-  bronze: 'Bronze',
-  silver: 'Silver',
-  gold: 'Gold',
+const BADGE_TIER_KEYS: Record<BadgeTier, MessageKey> = {
+  bronze: 'badgeTier.bronze',
+  silver: 'badgeTier.silver',
+  gold: 'badgeTier.gold',
 };
 
-const LOBBY_GOALS_COPY = {
-  panelAriaLabel: 'Performance Rank, Dedication, Quests, and Achievement Badges',
-  rankBadge: 'RANK',
-  dedicationBadge: 'DEDICATION',
-  dailyQuestPill: 'DAILY QUEST',
-  weeklyQuestPill: 'WEEKLY QUEST',
-  questDoneShort: 'Done ✓',
-  questCompletedCta: 'Completed ✓',
-  topRankLabel: 'Top Rank Reached!',
-  topDedicationPrefix: 'Top Tier Reached!',
-  badgesWord: 'Badges',
-  ptsUnit: 'Pts',
-  allBadgesLabel: 'Achievement Badges',
-  lbMetricAriaLabel: 'Ranking metric',
-  lbMetricElo: 'Performance (Elo)',
-  lbMetricDedication: 'Dedication (Pts)',
-  lbGlobalDedicationLoading: 'Loading Global Dedication Top 50...',
-  lbGlobalDedicationEmpty:
-    'No Dedication rankings yet. Complete a quest or sign in with Google to claim #1.',
-} as const;
+function getBadgeTierLabel(tier: BadgeTier, locale: Locale): string {
+  return t(BADGE_TIER_KEYS[tier], undefined, locale);
+}
 
 interface NextGoalCardRefs {
   card: HTMLElement;
@@ -172,25 +183,46 @@ interface NextGoalCardRefs {
   currentAction: GoalCtaAction;
 }
 
-const PIECE_KIND_LABELS: Record<PieceKind, string> = {
-  p: 'Pawn',
-  n: 'Knight',
-  b: 'Bishop',
-  r: 'Rook',
-  q: 'Queen',
-  k: 'King',
+const PIECE_KIND_KEYS: Record<PieceKind, MessageKey> = {
+  p: 'piece.pawn',
+  n: 'piece.knight',
+  b: 'piece.bishop',
+  r: 'piece.rook',
+  q: 'piece.queen',
+  k: 'piece.king',
 };
+
+function getPieceKindLabel(kind: PieceKind, locale: Locale): string {
+  return t(PIECE_KIND_KEYS[kind], undefined, locale);
+}
+
+function getColorLabel(color: ChessColor, locale: Locale): string {
+  return t(color === 'w' ? 'color.white' : 'color.black', undefined, locale);
+}
+
+const DRAW_REASON_KEYS: Readonly<Record<string, MessageKey>> = {
+  stalemate: 'chess.drawReason.stalemate',
+  'threefold repetition': 'chess.drawReason.threefold',
+  'insufficient material': 'chess.drawReason.insufficient',
+  'fifty-move rule': 'chess.drawReason.fiftyMove',
+  draw: 'chess.drawReason.draw',
+};
+
+function localizeDrawReason(reason: string, locale: Locale): string {
+  const key = DRAW_REASON_KEYS[reason.toLowerCase()];
+  return key ? t(key, undefined, locale) : reason;
+}
 
 const PROMOTION_CHOICES: ReadonlyArray<{
   piece: PromotionPiece;
-  label: string;
+  labelKey: MessageKey;
   whiteGlyph: string;
   blackGlyph: string;
 }> = [
-  { piece: 'q', label: 'Queen', whiteGlyph: '♕', blackGlyph: '♛' },
-  { piece: 'r', label: 'Rook', whiteGlyph: '♖', blackGlyph: '♜' },
-  { piece: 'b', label: 'Bishop', whiteGlyph: '♗', blackGlyph: '♝' },
-  { piece: 'n', label: 'Knight', whiteGlyph: '♘', blackGlyph: '♞' },
+  { piece: 'q', labelKey: 'piece.queen', whiteGlyph: '♕', blackGlyph: '♛' },
+  { piece: 'r', labelKey: 'piece.rook', whiteGlyph: '♖', blackGlyph: '♜' },
+  { piece: 'b', labelKey: 'piece.bishop', whiteGlyph: '♗', blackGlyph: '♝' },
+  { piece: 'n', labelKey: 'piece.knight', whiteGlyph: '♘', blackGlyph: '♞' },
 ];
 
 const INTERACTIVE_TAGS = new Set([
@@ -217,14 +249,16 @@ function createCollapseButton(
   testId: string,
   glyph: '‹' | '›',
   controlsId: string,
+  locale: Locale,
 ): HTMLButtonElement {
+  const label = t('panel.collapse', undefined, locale);
   const btn = el('button', 'hud-collapse-btn', glyph);
   btn.type = 'button';
   btn.dataset.testid = testId;
   btn.setAttribute('aria-expanded', 'true');
-  btn.setAttribute('aria-label', 'Collapse panel');
+  btn.setAttribute('aria-label', label);
   btn.setAttribute('aria-controls', controlsId);
-  btn.title = 'Collapse panel';
+  btn.title = label;
   return btn;
 }
 
@@ -233,13 +267,14 @@ function createExpandPill(
   extraClasses: string,
   initialText: string,
   controlsId: string,
+  locale: Locale,
 ): HTMLButtonElement {
   const btn = el('button', `hud-expand-pill ${extraClasses}`, initialText);
   btn.type = 'button';
   btn.dataset.testid = testId;
   btn.setAttribute('aria-expanded', 'false');
   btn.setAttribute('aria-controls', controlsId);
-  btn.title = 'Expand panel';
+  btn.title = t('panel.expand', undefined, locale);
   btn.hidden = true;
   return btn;
 }
@@ -264,19 +299,21 @@ function formatSignedRating(delta: number): string {
   return '±0';
 }
 
-function formatSignedElo(delta: number): string {
-  if (delta > 0) return `+${delta} Elo`;
-  if (delta < 0) return `${delta} Elo`;
-  return '±0 Elo';
+function formatSignedElo(delta: number, locale: Locale): string {
+  const unit = t('unit.elo', undefined, locale);
+  if (delta > 0) return `+${delta} ${unit}`;
+  if (delta < 0) return `${delta} ${unit}`;
+  return `±0 ${unit}`;
 }
 
 function appendStarsDom(
   host: HTMLElement,
   stars: OpeningStarCount | PuzzleStarCount,
+  locale: Locale,
 ): void {
   host.replaceChildren();
   host.setAttribute('role', 'img');
-  host.setAttribute('aria-label', `${stars} of 3 stars`);
+  host.setAttribute('aria-label', t('stars.aria', { stars }, locale));
   for (let i = 1; i <= 3; i++) {
     const isFilled = i <= stars;
     const span = el(
@@ -293,10 +330,14 @@ function appendRushHeartsDom(
   host: HTMLElement,
   lives: number,
   maxLives: number,
+  locale: Locale,
 ): void {
   host.replaceChildren();
   host.setAttribute('role', 'img');
-  host.setAttribute('aria-label', `${lives} of ${maxLives} lives remaining`);
+  host.setAttribute(
+    'aria-label',
+    t('rush.livesAria', { lives, maxLives }, locale),
+  );
   for (let i = 1; i <= maxLives; i++) {
     const alive = i <= lives;
     const span = el(
@@ -309,40 +350,50 @@ function appendRushHeartsDom(
   }
 }
 
-const PUZZLE_TIER_FILTERS: ReadonlyArray<{
-  id: 'all' | PuzzleTier;
-  label: string;
-}> = [
-  { id: 'all', label: 'All' },
-  { id: 'beginner', label: 'Beginner' },
-  { id: 'tactical', label: 'Tactical' },
-  { id: 'club', label: 'Club' },
-  { id: 'master', label: 'Master' },
+const PUZZLE_TIER_FILTER_IDS: ReadonlyArray<'all' | PuzzleTier> = [
+  'all',
+  'beginner',
+  'tactical',
+  'club',
+  'master',
 ];
 
-const PUZZLE_THEME_FILTERS: ReadonlyArray<{
-  id: 'all' | PuzzleTheme;
-  label: string;
-}> = [
-  { id: 'all', label: 'All Themes' },
-  { id: 'mate_in_1', label: PUZZLE_THEME_LABELS.mate_in_1 },
-  { id: 'mate_in_2', label: PUZZLE_THEME_LABELS.mate_in_2 },
-  { id: 'mate_in_3', label: PUZZLE_THEME_LABELS.mate_in_3 },
-  { id: 'fork', label: PUZZLE_THEME_LABELS.fork },
-  { id: 'pin_skewer', label: 'Pin / Skewer' },
-  { id: 'sacrifice', label: PUZZLE_THEME_LABELS.sacrifice },
-  { id: 'discovered_attack', label: PUZZLE_THEME_LABELS.discovered_attack },
-  { id: 'deflection', label: PUZZLE_THEME_LABELS.deflection },
-  { id: 'promotion', label: PUZZLE_THEME_LABELS.promotion },
+const PUZZLE_THEME_FILTER_IDS: ReadonlyArray<'all' | PuzzleTheme> = [
+  'all',
+  'mate_in_1',
+  'mate_in_2',
+  'mate_in_3',
+  'fork',
+  'pin_skewer',
+  'sacrifice',
+  'discovered_attack',
+  'deflection',
+  'promotion',
 ];
 
-function formatAssistSummary(aiHintsUsed: number, undosUsed: number): string {
+function formatAssistSummary(
+  aiHintsUsed: number,
+  undosUsed: number,
+  locale: Locale,
+): string {
   const parts: string[] = [];
   if (aiHintsUsed > 0) {
-    parts.push(`${aiHintsUsed} AI ${aiHintsUsed === 1 ? 'hint' : 'hints'}`);
+    parts.push(
+      t(
+        aiHintsUsed === 1 ? 'assist.aiHintOne' : 'assist.aiHintMany',
+        { count: aiHintsUsed },
+        locale,
+      ),
+    );
   }
   if (undosUsed > 0) {
-    parts.push(`${undosUsed} ${undosUsed === 1 ? 'undo' : 'undos'}`);
+    parts.push(
+      t(
+        undosUsed === 1 ? 'assist.undoOne' : 'assist.undoMany',
+        { count: undosUsed },
+        locale,
+      ),
+    );
   }
   return parts.join(', ');
 }
@@ -393,6 +444,16 @@ function getDisplayInitial(name: string): string {
 export class GameUI {
   private readonly shell: HTMLElement;
   private readonly handlers: GameUIHandlers;
+  private readonly mountedRoots: HTMLElement[] = [];
+  private readonly hadInitialPrefs: boolean;
+  private hasSyncedOnce = false;
+  private currentLocale: Locale;
+
+  // Compact HU | EN Language Switchers (Lobby + Top HUD)
+  private readonly lobbyLocaleHuBtn: HTMLButtonElement;
+  private readonly lobbyLocaleEnBtn: HTMLButtonElement;
+  private readonly hudLocaleHuBtn: HTMLButtonElement;
+  private readonly hudLocaleEnBtn: HTMLButtonElement;
 
   // 2D Classic Board Stage & Play Column
   private readonly board2dStage: HTMLElement;
@@ -762,20 +823,76 @@ export class GameUI {
   private deleteProfileArmed = false;
   private deleteProfileArmTimer: number | null = null;
   private profileFeedbackTimer: number | null = null;
+  private topbarResizeObserver: ResizeObserver | null = null;
+  private topbarOffsetRaf: number | null = null;
 
-  constructor(rootOverlayHost: HTMLElement, handlers: GameUIHandlers) {
+  constructor(
+    rootOverlayHost: HTMLElement,
+    handlers: GameUIHandlers,
+    initialPrefs?: Partial<GameUIViewPrefs>,
+  ) {
     this.shell = rootOverlayHost;
     this.handlers = handlers;
+    this.hadInitialPrefs = initialPrefs !== undefined;
+    const locale = getLocale();
+    this.currentLocale = locale;
+
+    if (initialPrefs) {
+      if (initialPrefs.lobbyLbSource) {
+        this.lobbyLeaderboardTab = initialPrefs.lobbyLbSource;
+      }
+      if (initialPrefs.lobbyLbMetric) {
+        this.lobbyLeaderboardMetric = initialPrefs.lobbyLbMetric;
+      }
+      if (typeof initialPrefs.allGoalsExpanded === 'boolean') {
+        this.allGoalsExpanded = initialPrefs.allGoalsExpanded;
+      }
+      if (initialPrefs.trainerSideFilter) {
+        this.trainerSideFilter = initialPrefs.trainerSideFilter;
+      }
+      if (initialPrefs.puzzleTierFilter) {
+        this.puzzleTierFilter = initialPrefs.puzzleTierFilter;
+      }
+      if (initialPrefs.puzzleThemeFilter) {
+        this.puzzleThemeFilter = initialPrefs.puzzleThemeFilter;
+      }
+      if (typeof initialPrefs.trainerLeftCollapsed === 'boolean') {
+        this.trainerLeftCollapsed = initialPrefs.trainerLeftCollapsed;
+      }
+      if (typeof initialPrefs.trainerRightCollapsed === 'boolean') {
+        this.trainerRightCollapsed = initialPrefs.trainerRightCollapsed;
+      }
+      if (typeof initialPrefs.puzzleLeftCollapsed === 'boolean') {
+        this.puzzleLeftCollapsed = initialPrefs.puzzleLeftCollapsed;
+      }
+      if (typeof initialPrefs.puzzleRightCollapsed === 'boolean') {
+        this.puzzleRightCollapsed = initialPrefs.puzzleRightCollapsed;
+      }
+      if (initialPrefs.lobbySelectedColor) {
+        this.lobbySelectedColor = initialPrefs.lobbySelectedColor;
+        this.lobbyDraftInitialized = true;
+      }
+      if (initialPrefs.lobbySelectedDifficulty) {
+        this.lobbySelectedDifficulty = initialPrefs.lobbySelectedDifficulty;
+        this.lobbyDraftInitialized = true;
+      }
+      if (initialPrefs.lobbyDraftSyncedProfileId) {
+        this.lobbyDraftSyncedProfileId = initialPrefs.lobbyDraftSyncedProfileId;
+      }
+    }
 
     // 1. Subtle CSS Cinematic Vignette (pointer-events: none)
     const vignette = el('div', 'arena-vignette');
     vignette.setAttribute('aria-hidden', 'true');
-    rootOverlayHost.append(vignette);
+    this.mountRoot(vignette);
 
     // 1b. 2D Classic Board Stage (mounted right after canvas/vignette)
     this.board2dStage = el('section', 'board2d-stage');
     this.board2dStage.dataset.testid = 'board-2d-stage';
-    this.board2dStage.setAttribute('aria-label', '2D Classic Chess Board');
+    this.board2dStage.setAttribute(
+      'aria-label',
+      t('board2d.classicAria', undefined, locale),
+    );
     this.board2dStage.hidden = true;
 
     const board2dColumn = el('div', 'board2d-play-column');
@@ -785,7 +902,11 @@ export class GameUI {
     const oppLeft = el('div', 'board2d-player-identity');
     this.board2dOppDot = el('span', 'board2d-player-dot is-black');
     this.board2dOppDot.setAttribute('aria-hidden', 'true');
-    this.board2dOppName = el('span', 'board2d-player-name', 'Black · Tactical 1400');
+    this.board2dOppName = el(
+      'span',
+      'board2d-player-name',
+      `${getColorLabel('b', locale)} · ${getDifficultyLabel('tactical', locale)} ${AI_DIFFICULTY_INFO.tactical.elo}`,
+    );
     oppLeft.append(this.board2dOppDot, this.board2dOppName);
 
     const oppRight = el('div', 'board2d-player-meta');
@@ -828,7 +949,7 @@ export class GameUI {
     this.board2dStatusCard = el(
       'div',
       'board2d-status-card',
-      'Your turn (White)',
+      t('board2d.status.yourTurn', { side: getColorLabel('w', locale) }, locale),
     );
     this.board2dStatusCard.dataset.testid = 'board2d-status-card';
     this.board2dStatusCard.setAttribute('role', 'status');
@@ -837,14 +958,22 @@ export class GameUI {
     const board2dActionBar = el('div', 'board2d-action-bar');
     board2dActionBar.dataset.testid = 'board2d-action-bar';
 
-    this.board2dHintBtn = el('button', 'board2d-action-btn is-hint', 'Hint');
+    this.board2dHintBtn = el(
+      'button',
+      'board2d-action-btn is-hint',
+      t('hud.hint', undefined, locale),
+    );
     this.board2dHintBtn.type = 'button';
     this.board2dHintBtn.dataset.testid = 'board2d-btn-hint';
     this.board2dHintBtn.addEventListener('click', () => {
       this.handlers.onTriggerAIMove();
     });
 
-    this.board2dUndoBtn = el('button', 'board2d-action-btn is-secondary', 'Undo');
+    this.board2dUndoBtn = el(
+      'button',
+      'board2d-action-btn is-secondary',
+      t('hud.undo', undefined, locale),
+    );
     this.board2dUndoBtn.type = 'button';
     this.board2dUndoBtn.dataset.testid = 'board2d-btn-undo';
     this.board2dUndoBtn.addEventListener('click', () => {
@@ -854,7 +983,7 @@ export class GameUI {
     this.board2dNewGameBtn = el(
       'button',
       'board2d-action-btn is-primary',
-      'New Game',
+      t('hud.newGame', undefined, locale),
     );
     this.board2dNewGameBtn.type = 'button';
     this.board2dNewGameBtn.dataset.testid = 'board2d-btn-new-game';
@@ -891,8 +1020,9 @@ export class GameUI {
     this.mobile2dLobbyBtn = el('button', 'game-btn btn-2d-lobby', '←');
     this.mobile2dLobbyBtn.type = 'button';
     this.mobile2dLobbyBtn.dataset.testid = 'btn-2d-lobby';
-    this.mobile2dLobbyBtn.setAttribute('aria-label', 'Back to Lobby');
-    this.mobile2dLobbyBtn.title = 'Back to Lobby';
+    const backToLobbyLabel = t('hud.backToLobby', undefined, locale);
+    this.mobile2dLobbyBtn.setAttribute('aria-label', backToLobbyLabel);
+    this.mobile2dLobbyBtn.title = backToLobbyLabel;
     this.mobile2dLobbyBtn.addEventListener('click', () => {
       this.disarmResign();
       this.setMobileDrawerOpen(false);
@@ -910,15 +1040,22 @@ export class GameUI {
     this.mobileTurnChip.dataset.testid = 'mobile-turn-chip';
     this.mobileTurnDot = el('span', 'turn-dot turn-dot-white');
     this.mobileTurnDot.setAttribute('aria-hidden', 'true');
-    this.mobileTurnLabel = el('span', 'mobile-turn-label', `${STARTING_ELO} Elo`);
+    this.mobileTurnLabel = el(
+      'span',
+      'mobile-turn-label',
+      `${STARTING_ELO} ${t('unit.elo', undefined, locale)}`,
+    );
     this.mobileTurnChip.append(this.mobileTurnDot, this.mobileTurnLabel);
 
     this.mobileQuickMuteBtn = el('button', 'game-btn mobile-quick-mute', '🔊');
     this.mobileQuickMuteBtn.type = 'button';
     this.mobileQuickMuteBtn.dataset.testid = 'mobile-quick-mute';
     this.mobileQuickMuteBtn.setAttribute('aria-pressed', 'false');
-    this.mobileQuickMuteBtn.setAttribute('aria-label', 'Mute audio (M)');
-    this.mobileQuickMuteBtn.title = 'Toggle Audio (M)';
+    this.mobileQuickMuteBtn.setAttribute(
+      'aria-label',
+      t('hud.muteAria', undefined, locale),
+    );
+    this.mobileQuickMuteBtn.title = t('hud.toggleAudioTitle', undefined, locale);
     this.mobileQuickMuteBtn.addEventListener('click', () => {
       this.handlers.onToggleMute();
     });
@@ -926,20 +1063,34 @@ export class GameUI {
     this.viewModeToggleBtn = el('button', 'game-btn game-btn-view-mode', '2D');
     this.viewModeToggleBtn.type = 'button';
     this.viewModeToggleBtn.dataset.testid = 'btn-view-mode';
-    this.viewModeToggleBtn.setAttribute('aria-label', 'Switch to 2D Classic');
+    this.viewModeToggleBtn.setAttribute(
+      'aria-label',
+      t('hud.switchTo2d', undefined, locale),
+    );
     this.viewModeToggleBtn.setAttribute('aria-busy', 'false');
-    this.viewModeToggleBtn.title = 'Switch Board View Mode';
+    this.viewModeToggleBtn.title = t('hud.switchViewTitle', undefined, locale);
     this.viewModeToggleBtn.addEventListener('click', () => {
       if (this.viewModeToggleBtn.disabled) return;
       const nextMode: ViewMode = this.currentViewMode === '3d' ? '2d' : '3d';
       this.handlers.onSetViewMode(nextMode);
     });
 
-    this.mobileMenuToggleBtn = el('button', 'game-btn mobile-menu-toggle', '☰ Menu');
+    const hudLocaleSwitch = this.createLocaleSwitch('hud', locale);
+    this.hudLocaleHuBtn = hudLocaleSwitch.huBtn;
+    this.hudLocaleEnBtn = hudLocaleSwitch.enBtn;
+
+    this.mobileMenuToggleBtn = el(
+      'button',
+      'game-btn mobile-menu-toggle',
+      t('hud.menuOpen', undefined, locale),
+    );
     this.mobileMenuToggleBtn.type = 'button';
     this.mobileMenuToggleBtn.dataset.testid = 'mobile-menu-toggle';
     this.mobileMenuToggleBtn.setAttribute('aria-expanded', 'false');
-    this.mobileMenuToggleBtn.setAttribute('aria-label', 'Open menu');
+    this.mobileMenuToggleBtn.setAttribute(
+      'aria-label',
+      t('hud.menuOpenAria', undefined, locale),
+    );
     this.mobileMenuToggleBtn.addEventListener('click', () => {
       this.setMobileDrawerOpen(!this.mobileDrawerOpen);
     });
@@ -954,7 +1105,11 @@ export class GameUI {
 
     const navCluster = el('div', 'topbar-nav-items');
 
-    this.lobbyBtn = el('button', 'game-btn game-btn-lobby', 'Lobby');
+    this.lobbyBtn = el(
+      'button',
+      'game-btn game-btn-lobby',
+      t('hud.lobby', undefined, locale),
+    );
     this.lobbyBtn.type = 'button';
     this.lobbyBtn.dataset.testid = 'btn-lobby';
     this.lobbyBtn.addEventListener('click', () => {
@@ -963,7 +1118,11 @@ export class GameUI {
       this.handlers.onOpenLobby();
     });
 
-    this.openingsModeBtn = el('button', 'game-btn game-btn-openings', 'Openings');
+    this.openingsModeBtn = el(
+      'button',
+      'game-btn game-btn-openings',
+      t('hud.openings', undefined, locale),
+    );
     this.openingsModeBtn.type = 'button';
     this.openingsModeBtn.dataset.testid = 'mode-openings';
     this.openingsModeBtn.addEventListener('click', () => {
@@ -973,7 +1132,11 @@ export class GameUI {
       this.handlers.onOpenOpeningTrainer();
     });
 
-    this.puzzlesModeBtn = el('button', 'game-btn game-btn-puzzles', 'Puzzles');
+    this.puzzlesModeBtn = el(
+      'button',
+      'game-btn game-btn-puzzles',
+      t('hud.puzzles', undefined, locale),
+    );
     this.puzzlesModeBtn.type = 'button';
     this.puzzlesModeBtn.dataset.testid = 'mode-puzzles';
     this.puzzlesModeBtn.addEventListener('click', () => {
@@ -983,7 +1146,11 @@ export class GameUI {
       this.handlers.onOpenPuzzleTrainer();
     });
 
-    const inspectorModeBtn = el('button', 'game-btn game-btn-inspector', 'Rig Inspector');
+    const inspectorModeBtn = el(
+      'button',
+      'game-btn game-btn-inspector',
+      t('hud.rigInspector', undefined, locale),
+    );
     inspectorModeBtn.type = 'button';
     inspectorModeBtn.dataset.testid = 'mode-inspector';
     inspectorModeBtn.addEventListener('click', () => {
@@ -1002,7 +1169,11 @@ export class GameUI {
 
     const actionsCluster = el('div', 'topbar-cluster topbar-actions');
 
-    this.trainerToArenaBtn = el('button', 'game-btn game-btn-primary', 'Play Arena');
+    this.trainerToArenaBtn = el(
+      'button',
+      'game-btn game-btn-primary',
+      t('hud.playArena', undefined, locale),
+    );
     this.trainerToArenaBtn.type = 'button';
     this.trainerToArenaBtn.dataset.testid = 'btn-trainer-to-arena';
     this.trainerToArenaBtn.hidden = true;
@@ -1021,7 +1192,11 @@ export class GameUI {
     this.playSideBtn.dataset.testid = 'btn-play-side';
     this.playSideDot = el('span', 'side-dot side-dot-white');
     this.playSideDot.setAttribute('aria-hidden', 'true');
-    this.playSideText = el('span', 'side-label', 'Play as White');
+    this.playSideText = el(
+      'span',
+      'side-label',
+      t('hud.playAsWhite', undefined, locale),
+    );
     this.playSideBtn.append(this.playSideDot, this.playSideText);
     this.playSideBtn.addEventListener('click', () => {
       this.setMobileDrawerOpen(false);
@@ -1032,11 +1207,14 @@ export class GameUI {
     // AI Difficulty selector (all 7 tiers with Elo ratings)
     this.difficultySelect = el('select', 'game-select');
     this.difficultySelect.dataset.testid = 'select-ai-difficulty';
-    this.difficultySelect.setAttribute('aria-label', 'AI Difficulty');
+    this.difficultySelect.setAttribute(
+      'aria-label',
+      t('hud.aiDifficulty', undefined, locale),
+    );
     for (const opt of AI_DIFFICULTY_LIST) {
       const optionEl = document.createElement('option');
       optionEl.value = opt.id;
-      optionEl.textContent = `${opt.label} · ${opt.elo}`;
+      optionEl.textContent = `${getDifficultyLabel(opt.id, locale)} · ${opt.elo}`;
       this.difficultySelect.append(optionEl);
     }
     this.difficultySelect.value = 'tactical';
@@ -1045,31 +1223,34 @@ export class GameUI {
       this.handlers.onChangeDifficulty(this.difficultySelect.value as AIDifficulty);
     });
 
-    this.aiMoveBtn = el('button', 'game-btn', 'AI Move');
+    this.aiMoveBtn = el('button', 'game-btn', t('hud.aiMove', undefined, locale));
     this.aiMoveBtn.type = 'button';
     this.aiMoveBtn.dataset.testid = 'btn-ai-move';
-    this.aiMoveBtn.title =
-      'Ask AI to play a move for you (-20% max Elo gain this match)';
+    this.aiMoveBtn.title = t('hud.aiMoveTitleRated', undefined, locale);
     this.aiMoveBtn.addEventListener('click', () => {
       this.setMobileDrawerOpen(false);
       this.handlers.onTriggerAIMove();
     });
 
-    this.undoBtn = el('button', 'game-btn', 'Undo');
+    this.undoBtn = el('button', 'game-btn', t('hud.undo', undefined, locale));
     this.undoBtn.type = 'button';
     this.undoBtn.dataset.testid = 'btn-undo';
-    this.undoBtn.title = 'Undo last move (-10% max Elo gain this match)';
+    this.undoBtn.title = t('hud.undoTitleRated', undefined, locale);
     this.undoBtn.addEventListener('click', () => {
       this.setMobileDrawerOpen(false);
       this.handlers.onUndo();
     });
 
     // Two-step safe Resign button
-    this.resignBtn = el('button', 'game-btn game-btn-danger', 'Resign');
+    this.resignBtn = el(
+      'button',
+      'game-btn game-btn-danger',
+      t('hud.resign', undefined, locale),
+    );
     this.resignBtn.type = 'button';
     this.resignBtn.dataset.testid = 'btn-resign';
     this.resignBtn.setAttribute('aria-pressed', 'false');
-    this.resignBtn.title = 'Click twice to resign the current match';
+    this.resignBtn.title = t('hud.resignTitle', undefined, locale);
     this.resignBtn.disabled = true;
     this.resignBtn.addEventListener('click', () => {
       if (this.resignBtn.disabled) return;
@@ -1082,7 +1263,11 @@ export class GameUI {
       }
     });
 
-    this.newGameBtn = el('button', 'game-btn game-btn-primary', 'New Game');
+    this.newGameBtn = el(
+      'button',
+      'game-btn game-btn-primary',
+      t('hud.newGame', undefined, locale),
+    );
     this.newGameBtn.type = 'button';
     this.newGameBtn.dataset.testid = 'btn-new-game';
     this.newGameBtn.addEventListener('click', () => {
@@ -1096,11 +1281,11 @@ export class GameUI {
     this.muteBtn.type = 'button';
     this.muteBtn.dataset.testid = 'btn-mute';
     this.muteBtn.setAttribute('aria-pressed', 'false');
-    this.muteBtn.setAttribute('aria-label', 'Mute audio (M)');
-    this.muteBtn.title = 'Toggle Audio (M)';
+    this.muteBtn.setAttribute('aria-label', t('hud.muteAria', undefined, locale));
+    this.muteBtn.title = t('hud.toggleAudioTitle', undefined, locale);
     this.muteIcon = el('span', 'mute-icon', '🔊');
     this.muteIcon.setAttribute('aria-hidden', 'true');
-    this.muteLabel = el('span', 'mute-label', 'Sound');
+    this.muteLabel = el('span', 'mute-label', t('hud.sound', undefined, locale));
     const muteKey = el('span', 'mute-key', 'M');
     muteKey.setAttribute('aria-hidden', 'true');
     this.muteBtn.append(this.muteIcon, this.muteLabel, muteKey);
@@ -1111,19 +1296,27 @@ export class GameUI {
     this.musicBtn.type = 'button';
     this.musicBtn.dataset.testid = 'btn-music';
     this.musicBtn.setAttribute('aria-pressed', 'true');
-    this.musicBtn.setAttribute('aria-label', 'Turn music off');
-    this.musicBtn.title = 'Toggle Soundtrack Music';
+    this.musicBtn.setAttribute(
+      'aria-label',
+      t('hud.turnMusicOffAria', undefined, locale),
+    );
+    this.musicBtn.title = t('hud.toggleMusicTitle', undefined, locale);
     const musicIcon = el('span', 'music-icon', '♪');
     musicIcon.setAttribute('aria-hidden', 'true');
-    this.musicLabel = el('span', 'music-label', 'Music On');
+    this.musicLabel = el(
+      'span',
+      'music-label',
+      t('hud.musicOn', undefined, locale),
+    );
     this.musicBtn.append(musicIcon, this.musicLabel);
     this.musicBtn.addEventListener('click', () => this.handlers.onToggleMusic());
 
     this.nextTrackBtn = el('button', 'game-btn game-btn-next-track', '⏭');
     this.nextTrackBtn.type = 'button';
     this.nextTrackBtn.dataset.testid = 'btn-next-track';
-    this.nextTrackBtn.setAttribute('aria-label', 'Next music track');
-    this.nextTrackBtn.title = 'Next music track';
+    const nextTrackLabel = t('hud.nextTrack', undefined, locale);
+    this.nextTrackBtn.setAttribute('aria-label', nextTrackLabel);
+    this.nextTrackBtn.title = nextTrackLabel;
     this.nextTrackBtn.addEventListener('click', () => this.handlers.onNextTrack());
 
     actionsCluster.append(
@@ -1137,6 +1330,7 @@ export class GameUI {
       this.muteBtn,
       this.musicBtn,
       this.nextTrackBtn,
+      hudLocaleSwitch.group,
     );
 
     this.topbar.append(leftCluster, actionsCluster);
@@ -1147,13 +1341,20 @@ export class GameUI {
     // Compact Captured Pieces & Material Tray (left)
     this.capturedTray = el('aside', 'captured-tray is-empty is-hud-hidden');
     this.capturedTray.dataset.testid = 'captured-tray';
-    this.capturedTray.setAttribute('aria-label', 'Captured Pieces and Recent Moves');
+    this.capturedTray.setAttribute(
+      'aria-label',
+      t('hud.capturedAria', undefined, locale),
+    );
 
     this.capturedWhiteRow = el('div', 'captured-row captured-row-white is-empty');
     const whiteHead = el('div', 'captured-row-head');
     const whiteDot = el('span', 'side-dot side-dot-white');
     whiteDot.setAttribute('aria-hidden', 'true');
-    const whiteTag = el('span', 'captured-side-tag', 'Human');
+    const whiteTag = el(
+      'span',
+      'captured-side-tag',
+      t('faction.humanShort', undefined, locale),
+    );
     this.advWhiteBadge = el('span', 'material-badge material-badge-white', '');
     this.advWhiteBadge.dataset.testid = 'material-adv-white';
     this.advWhiteBadge.hidden = true;
@@ -1166,7 +1367,11 @@ export class GameUI {
     const blackHead = el('div', 'captured-row-head');
     const blackDot = el('span', 'side-dot side-dot-black');
     blackDot.setAttribute('aria-hidden', 'true');
-    const blackTag = el('span', 'captured-side-tag', 'Symbiote');
+    const blackTag = el(
+      'span',
+      'captured-side-tag',
+      t('faction.symbioteShort', undefined, locale),
+    );
     this.advBlackBadge = el('span', 'material-badge material-badge-black', '');
     this.advBlackBadge.dataset.testid = 'material-adv-black';
     this.advBlackBadge.hidden = true;
@@ -1177,7 +1382,11 @@ export class GameUI {
 
     this.recentMovesWrap = el('div', 'recent-moves-wrap');
     this.recentMovesWrap.hidden = true;
-    const movesHeading = el('div', 'recent-moves-heading', 'Recent Moves');
+    const movesHeading = el(
+      'div',
+      'recent-moves-heading',
+      t('hud.recentMoves', undefined, locale),
+    );
     this.recentMovesList = el('div', 'recent-moves-list');
     this.recentMovesList.dataset.testid = 'recent-moves';
     this.recentMovesWrap.append(movesHeading, this.recentMovesList);
@@ -1199,13 +1408,29 @@ export class GameUI {
     this.statusDot = el('span', 'turn-dot turn-dot-white');
     this.statusDot.setAttribute('aria-hidden', 'true');
 
-    this.statusText = el('span', 'status-pill-text', 'Human (White) to Move');
+    this.statusText = el(
+      'span',
+      'status-pill-text',
+      t(
+        'hud.status.toMove',
+        { side: t('faction.humanWhite', undefined, locale) },
+        locale,
+      ),
+    );
 
-    this.checkBadge = el('span', 'check-badge', 'CHECK!');
+    this.checkBadge = el(
+      'span',
+      'check-badge',
+      t('hud.checkBadge', undefined, locale),
+    );
     this.checkBadge.dataset.testid = 'game-check-badge';
     this.checkBadge.hidden = true;
 
-    this.playAgainBtn = el('button', 'game-btn game-btn-play-again', 'Play Again');
+    this.playAgainBtn = el(
+      'button',
+      'game-btn game-btn-play-again',
+      t('hud.playAgain', undefined, locale),
+    );
     this.playAgainBtn.type = 'button';
     this.playAgainBtn.dataset.testid = 'btn-play-again';
     this.playAgainBtn.hidden = true;
@@ -1227,7 +1452,7 @@ export class GameUI {
     this.hudEloBadge = el(
       'span',
       'hud-telemetry-pill hud-elo-badge',
-      `Player 1 · ${STARTING_ELO} Elo`,
+      `Player 1 · ${STARTING_ELO} ${t('unit.elo', undefined, locale)}`,
     );
     this.hudEloBadge.dataset.testid = 'hud-elo';
 
@@ -1237,14 +1462,14 @@ export class GameUI {
     this.hudMaxGainBadge = el(
       'span',
       'hud-telemetry-pill hud-max-gain-badge',
-      'Win: +45 Elo (100%)',
+      t('hud.winPreview', { gain: 45, details: '100%' }, locale),
     );
     this.hudMaxGainBadge.dataset.testid = 'hud-max-gain';
 
     this.hudPracticeBadge = el(
       'span',
       'hud-telemetry-pill hud-practice-badge',
-      'PRACTICE · Unrated',
+      t('hud.practiceBadge', undefined, locale),
     );
     this.hudPracticeBadge.dataset.testid = 'hud-practice-badge';
     this.hudPracticeBadge.hidden = true;
@@ -1259,7 +1484,7 @@ export class GameUI {
     centerStack.append(this.statusPill, this.telemetryStrip);
     this.hudFlow.append(this.capturedTray, centerStack);
     this.hudRoot.append(this.topbar, this.hudFlow);
-    rootOverlayHost.append(this.hudRoot, this.board2dStage);
+    this.mountRoot(this.hudRoot, this.board2dStage);
 
     // 5. Bottom-Left Compact Camera & Visual Pills
     this.cameraBar = el('div', 'camera-bar is-hud-hidden');
@@ -1267,7 +1492,7 @@ export class GameUI {
 
     const camGroup = el('div', 'camera-pill-group');
     for (const item of CAMERA_PRESET_ITEMS) {
-      const btn = el('button', 'cam-pill', item.label);
+      const btn = el('button', 'cam-pill', t(item.labelKey, undefined, locale));
       btn.type = 'button';
       btn.dataset.testid = `cam-${item.preset}`;
       btn.setAttribute('aria-pressed', String(item.preset === 'white'));
@@ -1277,7 +1502,11 @@ export class GameUI {
       camGroup.append(btn);
     }
 
-    this.qualityBtn = el('button', 'cam-pill cam-pill-quality', 'Quality: High');
+    this.qualityBtn = el(
+      'button',
+      'cam-pill cam-pill-quality',
+      t('hud.qualityHigh', undefined, locale),
+    );
     this.qualityBtn.type = 'button';
     this.qualityBtn.dataset.testid = 'btn-quality';
     this.qualityBtn.setAttribute('aria-pressed', 'true');
@@ -1286,7 +1515,11 @@ export class GameUI {
       this.handlers.onToggleQuality(next);
     });
 
-    this.fpsBadge = el('span', 'game-fps-badge', '-- FPS');
+    this.fpsBadge = el(
+      'span',
+      'game-fps-badge',
+      t('unit.fpsUnknown', undefined, locale),
+    );
     this.fpsBadge.dataset.testid = 'game-fps';
 
     this.nowPlayingBadge = el('span', 'hud-now-playing', '');
@@ -1300,7 +1533,7 @@ export class GameUI {
       this.fpsBadge,
       this.nowPlayingBadge,
     );
-    rootOverlayHost.append(this.cameraBar);
+    this.mountRoot(this.cameraBar);
 
     // 6. Bottom-Right Hovered Piece Identification Badge
     this.hoverPieceBadge = el('div', 'hover-piece-badge');
@@ -1313,14 +1546,17 @@ export class GameUI {
     this.hoverPieceText = el('span', 'hover-piece-text', '');
 
     this.hoverPieceBadge.append(this.hoverPieceDot, this.hoverPieceText);
-    rootOverlayHost.append(this.hoverPieceBadge);
+    this.mountRoot(this.hoverPieceBadge);
 
     // 7. Pawn Promotion Picker Modal
     this.promotionModal = el('div', 'promotion-modal');
     this.promotionModal.dataset.testid = 'promotion-modal';
     this.promotionModal.setAttribute('role', 'dialog');
     this.promotionModal.setAttribute('aria-modal', 'true');
-    this.promotionModal.setAttribute('aria-label', 'Choose Pawn Promotion Piece');
+    this.promotionModal.setAttribute(
+      'aria-label',
+      t('promotion.aria', undefined, locale),
+    );
     this.promotionModal.hidden = true;
     this.promotionModal.addEventListener('click', (event) => {
       if (event.target === this.promotionModal) {
@@ -1329,7 +1565,11 @@ export class GameUI {
     });
 
     this.promotionCard = el('div', 'promotion-card');
-    const promoHeading = el('h2', 'promotion-title', 'Promote Pawn');
+    const promoHeading = el(
+      'h2',
+      'promotion-title',
+      t('promotion.title', undefined, locale),
+    );
     const promoGrid = el('div', 'promotion-grid');
 
     for (const item of PROMOTION_CHOICES) {
@@ -1338,7 +1578,11 @@ export class GameUI {
       btn.dataset.testid = `promote-${item.piece}`;
       const glyph = el('span', 'promotion-glyph', item.whiteGlyph);
       glyph.setAttribute('aria-hidden', 'true');
-      const label = el('span', 'promotion-label', item.label);
+      const label = el(
+        'span',
+        'promotion-label',
+        t(item.labelKey, undefined, locale),
+      );
       btn.append(glyph, label);
       btn.addEventListener('click', () => this.finishPromotion(item.piece));
       this.promotionButtons.set(item.piece, btn);
@@ -1348,7 +1592,7 @@ export class GameUI {
 
     this.promotionCard.append(promoHeading, promoGrid);
     this.promotionModal.append(this.promotionCard);
-    rootOverlayHost.append(this.promotionModal);
+    this.mountRoot(this.promotionModal);
 
     // 8. Dramatic "Sanctum Judgment" End-Game Overlay
     this.endgameOverlay = el('div', 'endgame-overlay');
@@ -1361,8 +1605,16 @@ export class GameUI {
     this.endgameCard = el('div', 'endgame-card');
     this.endgameCard.dataset.outcome = 'draw';
 
-    const endgameEyebrow = el('div', 'endgame-eyebrow', 'SANCTUM JUDGMENT');
-    this.endgameTitle = el('h2', 'endgame-title', 'CHECKMATE');
+    const endgameEyebrow = el(
+      'div',
+      'endgame-eyebrow',
+      t('endgame.eyebrow', undefined, locale),
+    );
+    this.endgameTitle = el(
+      'h2',
+      'endgame-title',
+      t('endgame.title.checkmate', undefined, locale),
+    );
     this.endgameTitle.id = 'endgame-judgment-title';
     this.endgameTitle.dataset.testid = 'endgame-title';
     this.endgameSubtitle = el('p', 'endgame-subtitle', '');
@@ -1376,7 +1628,7 @@ export class GameUI {
     this.endgamePracticeBadge = el(
       'div',
       'endgame-practice-badge',
-      'PRACTICE · Unrated (Elo unchanged)',
+      t('endgame.practiceBadge', undefined, locale),
     );
     this.endgamePracticeBadge.dataset.testid = 'endgame-practice-badge';
     this.endgamePracticeBadge.hidden = true;
@@ -1387,8 +1639,16 @@ export class GameUI {
       'endgame-elo-transition',
       `${STARTING_ELO} → ${STARTING_ELO}`,
     );
-    this.endgameEloDeltaBadge = el('span', 'endgame-elo-delta is-neutral', '±0 Elo');
-    this.endgameNewPeakBadge = el('span', 'endgame-new-peak', 'NEW PEAK');
+    this.endgameEloDeltaBadge = el(
+      'span',
+      'endgame-elo-delta is-neutral',
+      formatSignedElo(0, locale),
+    );
+    this.endgameNewPeakBadge = el(
+      'span',
+      'endgame-new-peak',
+      t('endgame.newPeak', undefined, locale),
+    );
     this.endgameNewPeakBadge.hidden = true;
     eloBanner.append(
       this.endgameEloTransition,
@@ -1399,24 +1659,56 @@ export class GameUI {
     const eloRows = el('div', 'endgame-elo-rows');
 
     const oppRow = el('div', 'endgame-elo-row');
-    const oppLabel = el('span', 'endgame-elo-row-label', 'Opponent');
-    this.endgameEloOpponentVal = el('span', 'endgame-elo-row-value', 'Tactical (1400 Elo)');
+    const oppLabel = el(
+      'span',
+      'endgame-elo-row-label',
+      t('endgame.row.opponent', undefined, locale),
+    );
+    this.endgameEloOpponentVal = el(
+      'span',
+      'endgame-elo-row-value',
+      `${getDifficultyLabel('tactical', locale)} (${AI_DIFFICULTY_INFO.tactical.elo} ${t('unit.elo', undefined, locale)})`,
+    );
     oppRow.append(oppLabel, this.endgameEloOpponentVal);
 
     const baseRow = el('div', 'endgame-elo-row');
-    const baseLabel = el('span', 'endgame-elo-row-label', 'Base Elo');
-    this.endgameEloBaseVal = el('span', 'endgame-elo-row-value', '±0 Elo');
+    const baseLabel = el(
+      'span',
+      'endgame-elo-row-label',
+      t('endgame.row.baseElo', undefined, locale),
+    );
+    this.endgameEloBaseVal = el(
+      'span',
+      'endgame-elo-row-value',
+      formatSignedElo(0, locale),
+    );
     baseRow.append(baseLabel, this.endgameEloBaseVal);
 
     this.endgameEloSpeedRow = el('div', 'endgame-elo-row is-bonus');
-    const speedLabel = el('span', 'endgame-elo-row-label', 'Speed Bonus');
-    this.endgameEloSpeedVal = el('span', 'endgame-elo-row-value', '+0 Elo');
+    const speedLabel = el(
+      'span',
+      'endgame-elo-row-label',
+      t('endgame.row.speedBonus', undefined, locale),
+    );
+    this.endgameEloSpeedVal = el(
+      'span',
+      'endgame-elo-row-value',
+      `+0 ${t('unit.elo', undefined, locale)}`,
+    );
     this.endgameEloSpeedRow.append(speedLabel, this.endgameEloSpeedVal);
     this.endgameEloSpeedRow.hidden = true;
 
     this.endgameEloPenaltyRow = el('div', 'endgame-elo-row is-penalty');
-    const penaltyLabel = el('span', 'endgame-elo-row-label', 'AI Assist Penalty');
-    this.endgameEloPenaltyVal = el('span', 'endgame-elo-row-value', '-0 Elo');
+    const penaltyLabel = el(
+      'span',
+      'endgame-elo-row-label',
+      t('endgame.row.assistPenalty', undefined, locale),
+    );
+    this.endgameEloPenaltyVal = el(
+      'span',
+      'endgame-elo-row-value',
+      `-0 ${t('unit.elo', undefined, locale)}`,
+    );
     this.endgameEloPenaltyRow.append(penaltyLabel, this.endgameEloPenaltyVal);
     this.endgameEloPenaltyRow.hidden = true;
 
@@ -1425,29 +1717,53 @@ export class GameUI {
 
     const statsRow = el('div', 'endgame-stats');
     const statMoves = el('div', 'endgame-stat-pill');
-    const statMovesLabel = el('span', 'endgame-stat-label', 'Moves');
+    const statMovesLabel = el(
+      'span',
+      'endgame-stat-label',
+      t('endgame.stat.moves', undefined, locale),
+    );
     this.endgameStatMoves = el('span', 'endgame-stat-value', '0');
     statMoves.append(statMovesLabel, this.endgameStatMoves);
 
     const statTime = el('div', 'endgame-stat-pill');
-    const statTimeLabel = el('span', 'endgame-stat-label', 'Time');
+    const statTimeLabel = el(
+      'span',
+      'endgame-stat-label',
+      t('endgame.stat.time', undefined, locale),
+    );
     this.endgameStatTime = el('span', 'endgame-stat-value', '00:00');
     statTime.append(statTimeLabel, this.endgameStatTime);
 
     const statCaptures = el('div', 'endgame-stat-pill');
-    const statCapturesLabel = el('span', 'endgame-stat-label', 'Captures');
+    const statCapturesLabel = el(
+      'span',
+      'endgame-stat-label',
+      t('endgame.stat.captures', undefined, locale),
+    );
     this.endgameStatCaptures = el('span', 'endgame-stat-value', '0');
     statCaptures.append(statCapturesLabel, this.endgameStatCaptures);
 
     const statDiff = el('div', 'endgame-stat-pill');
-    const statDiffLabel = el('span', 'endgame-stat-label', 'AI Tier');
-    this.endgameStatDiff = el('span', 'endgame-stat-value', 'Tactical');
+    const statDiffLabel = el(
+      'span',
+      'endgame-stat-label',
+      t('endgame.stat.aiTier', undefined, locale),
+    );
+    this.endgameStatDiff = el(
+      'span',
+      'endgame-stat-value',
+      getDifficultyLabel('tactical', locale),
+    );
     statDiff.append(statDiffLabel, this.endgameStatDiff);
 
     statsRow.append(statMoves, statTime, statCaptures, statDiff);
 
     const endgameActions = el('div', 'endgame-actions');
-    this.endgameNewBtn = el('button', 'endgame-btn endgame-btn-primary', 'New Match');
+    this.endgameNewBtn = el(
+      'button',
+      'endgame-btn endgame-btn-primary',
+      t('endgame.btn.newMatch', undefined, locale),
+    );
     this.endgameNewBtn.type = 'button';
     this.endgameNewBtn.dataset.testid = 'endgame-new-game';
     this.endgameNewBtn.addEventListener('click', () => this.handlers.onNewGame());
@@ -1455,7 +1771,7 @@ export class GameUI {
     const endgameSwitchBtn = el(
       'button',
       'endgame-btn endgame-btn-accent',
-      'Switch Sides & Rematch',
+      t('endgame.btn.switchRematch', undefined, locale),
     );
     endgameSwitchBtn.type = 'button';
     endgameSwitchBtn.dataset.testid = 'endgame-switch-rematch';
@@ -1463,14 +1779,22 @@ export class GameUI {
       this.handlers.onSwitchSidesRematch(),
     );
 
-    const endgameInspectBtn = el('button', 'endgame-btn', 'Inspect Board');
+    const endgameInspectBtn = el(
+      'button',
+      'endgame-btn',
+      t('endgame.btn.inspect', undefined, locale),
+    );
     endgameInspectBtn.type = 'button';
     endgameInspectBtn.dataset.testid = 'endgame-inspect';
     endgameInspectBtn.addEventListener('click', () =>
       this.handlers.onDismissEndgame(),
     );
 
-    const endgameLobbyBtn = el('button', 'endgame-btn', 'Lobby');
+    const endgameLobbyBtn = el(
+      'button',
+      'endgame-btn',
+      t('hud.lobby', undefined, locale),
+    );
     endgameLobbyBtn.type = 'button';
     endgameLobbyBtn.dataset.testid = 'endgame-lobby';
     endgameLobbyBtn.addEventListener('click', () => this.handlers.onOpenLobby());
@@ -1492,7 +1816,7 @@ export class GameUI {
       endgameActions,
     );
     this.endgameOverlay.append(this.endgameCard);
-    rootOverlayHost.append(this.endgameOverlay);
+    this.mountRoot(this.endgameOverlay);
 
     // 9. Themed Loading & Lobby Overlay
     this.lobbyOverlay = el('div', 'lobby-overlay');
@@ -1507,14 +1831,27 @@ export class GameUI {
     const lobbyHeaderTop = el('div', 'lobby-header-top');
 
     const lobbyBrandBlock = el('div', 'lobby-brand-block');
-    const lobbyEyebrow = el('div', 'lobby-eyebrow', 'SPLIT CATHEDRAL ARENA');
+    const lobbyEyebrow = el(
+      'div',
+      'lobby-eyebrow',
+      t('lobby.eyebrow', undefined, locale),
+    );
     const lobbyTitle = el('h1', 'lobby-title', 'CHESS 3D');
     lobbyTitle.id = 'lobby-title';
     lobbyBrandBlock.append(lobbyEyebrow, lobbyTitle);
 
+    const lobbyHeaderControls = el('div', 'lobby-header-controls');
+
     const lobbyAudioControls = el('div', 'lobby-audio-controls');
     lobbyAudioControls.setAttribute('role', 'group');
-    lobbyAudioControls.setAttribute('aria-label', 'Lobby audio controls');
+    lobbyAudioControls.setAttribute(
+      'aria-label',
+      t('lobby.audioControlsAria', undefined, locale),
+    );
+
+    const lobbyLocaleSwitch = this.createLocaleSwitch('lobby', locale);
+    this.lobbyLocaleHuBtn = lobbyLocaleSwitch.huBtn;
+    this.lobbyLocaleEnBtn = lobbyLocaleSwitch.enBtn;
 
     this.lobbyMusicBtn = el(
       'button',
@@ -1523,11 +1860,18 @@ export class GameUI {
     this.lobbyMusicBtn.type = 'button';
     this.lobbyMusicBtn.dataset.testid = 'lobby-music-toggle';
     this.lobbyMusicBtn.setAttribute('aria-pressed', 'true');
-    this.lobbyMusicBtn.setAttribute('aria-label', 'Turn music off');
-    this.lobbyMusicBtn.title = 'Toggle Soundtrack Music';
+    this.lobbyMusicBtn.setAttribute(
+      'aria-label',
+      t('hud.turnMusicOffAria', undefined, locale),
+    );
+    this.lobbyMusicBtn.title = t('hud.toggleMusicTitle', undefined, locale);
     const lobbyMusicIcon = el('span', 'lobby-audio-icon', '♪');
     lobbyMusicIcon.setAttribute('aria-hidden', 'true');
-    this.lobbyMusicLabel = el('span', 'lobby-audio-label', 'Music On');
+    this.lobbyMusicLabel = el(
+      'span',
+      'lobby-audio-label',
+      t('hud.musicOn', undefined, locale),
+    );
     this.lobbyMusicBtn.append(lobbyMusicIcon, this.lobbyMusicLabel);
     this.lobbyMusicBtn.addEventListener('click', () => this.handlers.onToggleMusic());
 
@@ -1538,21 +1882,29 @@ export class GameUI {
     this.lobbySfxBtn.type = 'button';
     this.lobbySfxBtn.dataset.testid = 'lobby-sfx-toggle';
     this.lobbySfxBtn.setAttribute('aria-pressed', 'false');
-    this.lobbySfxBtn.setAttribute('aria-label', 'Mute all audio (M)');
-    this.lobbySfxBtn.title = 'Mute or Unmute All Audio (M)';
+    this.lobbySfxBtn.setAttribute(
+      'aria-label',
+      t('hud.muteAllAria', undefined, locale),
+    );
+    this.lobbySfxBtn.title = t('hud.toggleAllAudioTitle', undefined, locale);
     this.lobbySfxIcon = el('span', 'lobby-audio-icon', '🔊');
     this.lobbySfxIcon.setAttribute('aria-hidden', 'true');
-    this.lobbySfxLabel = el('span', 'lobby-audio-label', 'Sound On');
+    this.lobbySfxLabel = el(
+      'span',
+      'lobby-audio-label',
+      t('hud.soundOn', undefined, locale),
+    );
     this.lobbySfxBtn.append(this.lobbySfxIcon, this.lobbySfxLabel);
     this.lobbySfxBtn.addEventListener('click', () => this.handlers.onToggleMute());
 
     lobbyAudioControls.append(this.lobbyMusicBtn, this.lobbySfxBtn);
-    lobbyHeaderTop.append(lobbyBrandBlock, lobbyAudioControls);
+    lobbyHeaderControls.append(lobbyLocaleSwitch.group, lobbyAudioControls);
+    lobbyHeaderTop.append(lobbyBrandBlock, lobbyHeaderControls);
 
     const lobbyTagline = el(
       'p',
       'lobby-tagline',
-      'Human Artisanal · White  vs  Human×AI Symbiote · Black',
+      t('lobby.tagline', undefined, locale),
     );
 
     // Google Account / Cloud Sync bar
@@ -1566,7 +1918,11 @@ export class GameUI {
     );
     this.lobbyGoogleSignInBtn.type = 'button';
     this.lobbyGoogleSignInBtn.dataset.testid = 'btn-google-signin';
-    const googleBtnLabel = el('span', 'lobby-google-btn-label', 'Sign in with Google');
+    const googleBtnLabel = el(
+      'span',
+      'lobby-google-btn-label',
+      t('lobby.cloud.signIn', undefined, locale),
+    );
     this.lobbyGoogleSignInBtn.append(createGoogleGIcon(), googleBtnLabel);
     this.lobbyGoogleSignInBtn.addEventListener('click', () => {
       this.handlers.onSignInGoogle();
@@ -1575,7 +1931,7 @@ export class GameUI {
     this.lobbyCloudGuestPill = el(
       'span',
       'lobby-cloud-pill is-guest',
-      'Guest · Local Save',
+      t('lobby.cloud.guestPill', undefined, locale),
     );
     this.lobbyCloudGuestPill.dataset.testid = 'lobby-cloud-guest-pill';
     this.lobbyCloudGuestWrap.append(
@@ -1601,7 +1957,11 @@ export class GameUI {
     });
     avatarWrap.append(this.lobbyCloudAvatarImg, this.lobbyCloudAvatarFallback);
 
-    this.lobbyCloudUserName = el('span', 'lobby-cloud-username', 'Sanctum Player');
+    this.lobbyCloudUserName = el(
+      'span',
+      'lobby-cloud-username',
+      t('lobby.cloud.defaultPlayer', undefined, locale),
+    );
     this.lobbyCloudUserName.dataset.testid = 'lobby-cloud-username';
     cloudIdentityWrap.append(avatarWrap, this.lobbyCloudUserName);
 
@@ -1609,14 +1969,14 @@ export class GameUI {
     this.lobbyCloudSyncPill = el(
       'span',
       'lobby-cloud-pill is-synced',
-      'Cloud Synced',
+      t('lobby.cloud.synced', undefined, locale),
     );
     this.lobbyCloudSyncPill.dataset.testid = 'lobby-cloud-sync-pill';
 
     this.lobbyGoogleSignOutBtn = el(
       'button',
       'lobby-mini-btn lobby-signout-btn',
-      'Sign Out',
+      t('lobby.cloud.signOut', undefined, locale),
     );
     this.lobbyGoogleSignOutBtn.type = 'button';
     this.lobbyGoogleSignOutBtn.dataset.testid = 'btn-google-signout';
@@ -1628,7 +1988,7 @@ export class GameUI {
     this.lobbyDeleteAccountBtn = el(
       'button',
       'lobby-mini-btn is-danger lobby-delete-account-btn',
-      'Delete Account',
+      t('lobby.cloud.deleteAccount', undefined, locale),
     );
     this.lobbyDeleteAccountBtn.type = 'button';
     this.lobbyDeleteAccountBtn.dataset.testid = 'btn-google-delete-account';
@@ -1656,7 +2016,7 @@ export class GameUI {
     const deleteAccountTitle = el(
       'div',
       'lobby-delete-account-text',
-      'Permanently delete your Google Cloud save, Global Top 50 entry, and Firebase Auth account? This cannot be undone.',
+      t('lobby.cloud.deleteConfirmText', undefined, locale),
     );
     const deleteLocalLabel = document.createElement('label');
     deleteLocalLabel.className = 'lobby-delete-account-check';
@@ -1666,11 +2026,15 @@ export class GameUI {
     this.lobbyDeleteAccountClearLocal.dataset.testid = 'chk-delete-local-profile';
     deleteLocalLabel.append(
       this.lobbyDeleteAccountClearLocal,
-      el('span', '', 'Also erase linked local profile from this browser'),
+      el('span', '', t('lobby.cloud.deleteAlsoLocal', undefined, locale)),
     );
 
     const deleteActions = el('div', 'lobby-delete-account-actions');
-    this.lobbyDeleteAccountCancelBtn = el('button', 'lobby-mini-btn', 'Cancel');
+    this.lobbyDeleteAccountCancelBtn = el(
+      'button',
+      'lobby-mini-btn',
+      t('common.cancel', undefined, locale),
+    );
     this.lobbyDeleteAccountCancelBtn.type = 'button';
     this.lobbyDeleteAccountCancelBtn.dataset.testid = 'btn-cancel-delete-account';
     this.lobbyDeleteAccountCancelBtn.addEventListener('click', () => {
@@ -1680,7 +2044,7 @@ export class GameUI {
     this.lobbyDeleteAccountConfirmBtn = el(
       'button',
       'lobby-mini-btn is-danger is-armed',
-      'Confirm Permanent Delete',
+      t('lobby.cloud.deleteConfirmBtn', undefined, locale),
     );
     this.lobbyDeleteAccountConfirmBtn.type = 'button';
     this.lobbyDeleteAccountConfirmBtn.dataset.testid = 'btn-confirm-delete-account';
@@ -1717,7 +2081,10 @@ export class GameUI {
     const lobbyViewModeGroup = el('div', 'lobby-view-mode');
     lobbyViewModeGroup.dataset.testid = 'lobby-view-mode';
     lobbyViewModeGroup.setAttribute('role', 'group');
-    lobbyViewModeGroup.setAttribute('aria-label', 'Board View Mode');
+    lobbyViewModeGroup.setAttribute(
+      'aria-label',
+      t('lobby.viewModeAria', undefined, locale),
+    );
 
     this.lobbyView3dBtn = el('button', 'lobby-view-option is-3d is-active');
     this.lobbyView3dBtn.type = 'button';
@@ -1725,8 +2092,16 @@ export class GameUI {
     this.lobbyView3dBtn.setAttribute('aria-pressed', 'true');
     this.lobbyView3dBtn.setAttribute('aria-busy', 'false');
     this.lobbyView3dBtn.append(
-      el('span', 'lobby-view-option-title', '3D Sanctum'),
-      el('span', 'lobby-view-option-sub', 'Cathedral & VFX'),
+      el(
+        'span',
+        'lobby-view-option-title',
+        t('lobby.view3d.title', undefined, locale),
+      ),
+      el(
+        'span',
+        'lobby-view-option-sub',
+        t('lobby.view3d.sub', undefined, locale),
+      ),
     );
     this.lobbyView3dBtn.addEventListener('click', () => {
       this.handlers.onSetViewMode('3d');
@@ -1737,8 +2112,16 @@ export class GameUI {
     this.lobbyView2dBtn.dataset.testid = 'lobby-view-2d';
     this.lobbyView2dBtn.setAttribute('aria-pressed', 'false');
     this.lobbyView2dBtn.append(
-      el('span', 'lobby-view-option-title', '2D Classic'),
-      el('span', 'lobby-view-option-sub', 'Crisp · Mobile Ready'),
+      el(
+        'span',
+        'lobby-view-option-title',
+        t('lobby.view2d.title', undefined, locale),
+      ),
+      el(
+        'span',
+        'lobby-view-option-sub',
+        t('lobby.view2d.sub', undefined, locale),
+      ),
     );
     this.lobbyView2dBtn.addEventListener('click', () => {
       this.handlers.onSetViewMode('2d');
@@ -1749,7 +2132,11 @@ export class GameUI {
     // Loading progress inside Lobby card
     this.lobbyLoadingSection = el('div', 'lobby-loading');
     this.lobbyLoadingSection.dataset.testid = 'game-loading';
-    this.loadingLabel = el('div', 'game-loading-label', 'Loading 3D Pieces 0 / 12...');
+    this.loadingLabel = el(
+      'div',
+      'game-loading-label',
+      t('lobby.loadingPieces', { loaded: 0, total: 12 }, locale),
+    );
     const progressTrack = el('div', 'game-loading-track');
     this.loadingBarFill = el('div', 'game-loading-fill');
     progressTrack.append(this.loadingBarFill);
@@ -1758,7 +2145,7 @@ export class GameUI {
     this.lobbyFallback2dBtn = el(
       'button',
       'lobby-pill lobby-fallback-2d-btn',
-      'Switch to 2D Classic',
+      t('lobby.switchTo2d', undefined, locale),
     );
     this.lobbyFallback2dBtn.type = 'button';
     this.lobbyFallback2dBtn.dataset.testid = 'btn-lobby-fallback-2d';
@@ -1776,7 +2163,10 @@ export class GameUI {
     // Goals & Quests Section (visible in BOTH 3D and 2D Lobby)
     const goalsPanel = el('section', 'goals-panel');
     goalsPanel.dataset.testid = 'goals-panel';
-    goalsPanel.setAttribute('aria-label', LOBBY_GOALS_COPY.panelAriaLabel);
+    goalsPanel.setAttribute(
+      'aria-label',
+      t('goals.panelAria', undefined, locale),
+    );
 
     // Row 1: Dual Progression Top Grid (Performance Rank + Dedication Tier)
     const goalsTopGrid = el('div', 'goals-top-grid');
@@ -1786,17 +2176,33 @@ export class GameUI {
     rankCard.dataset.testid = 'goals-rank-card';
     const rankHead = el('div', 'goals-card-head');
     const rankTitleWrap = el('div', 'goals-rank-title-wrap');
-    const rankBadge = el('span', 'goals-rank-badge', LOBBY_GOALS_COPY.rankBadge);
-    this.goalsRankTitle = el('span', 'goals-rank-title', 'Pawn');
+    const rankBadge = el(
+      'span',
+      'goals-rank-badge',
+      t('goals.rankBadge', undefined, locale),
+    );
+    this.goalsRankTitle = el(
+      'span',
+      'goals-rank-title',
+      t('rank.pawn', undefined, locale),
+    );
     this.goalsRankTitle.dataset.testid = 'goals-rank-title';
     rankTitleWrap.append(rankBadge, this.goalsRankTitle);
-    this.goalsRankElo = el('span', 'goals-rank-elo', '0 Elo');
+    this.goalsRankElo = el(
+      'span',
+      'goals-rank-elo',
+      `0 ${t('unit.elo', undefined, locale)}`,
+    );
     rankHead.append(rankTitleWrap, this.goalsRankElo);
 
     this.goalsRankProgress = el(
       'div',
       'goals-rank-progress',
-      '0 / 100 Elo · Next: Squire',
+      t(
+        'goals.rankNextProgress',
+        { current: 0, next: 100, label: t('rank.squire', undefined, locale) },
+        locale,
+      ),
     );
     this.goalsRankProgress.dataset.testid = 'goals-rank-progress';
     const rankTrack = el('div', 'goals-progress-track');
@@ -1812,19 +2218,35 @@ export class GameUI {
     const dedicationBadge = el(
       'span',
       'goals-dedication-badge',
-      LOBBY_GOALS_COPY.dedicationBadge,
+      t('goals.dedicationBadge', undefined, locale),
     );
-    this.goalsDedicationTitle = el('span', 'goals-dedication-title', 'Initiate');
+    this.goalsDedicationTitle = el(
+      'span',
+      'goals-dedication-title',
+      t('dedication.initiate', undefined, locale),
+    );
     this.goalsDedicationTitle.dataset.testid = 'goals-dedication-title';
     dedicationTitleWrap.append(dedicationBadge, this.goalsDedicationTitle);
-    this.goalsDedicationPts = el('span', 'goals-dedication-pts', '0 Pts');
+    this.goalsDedicationPts = el(
+      'span',
+      'goals-dedication-pts',
+      `0 ${t('unit.pts', undefined, locale)}`,
+    );
     this.goalsDedicationPts.dataset.testid = 'goals-dedication-pts';
     dedicationHead.append(dedicationTitleWrap, this.goalsDedicationPts);
 
     this.goalsDedicationProgress = el(
       'div',
       'goals-dedication-progress',
-      '0 / 150 Pts · Next: Seeker',
+      t(
+        'goals.dedicationNextProgress',
+        {
+          current: 0,
+          next: 150,
+          label: t('dedication.seeker', undefined, locale),
+        },
+        locale,
+      ),
     );
     this.goalsDedicationProgress.dataset.testid = 'goals-dedication-progress';
     const dedicationTrack = el('div', 'goals-progress-track');
@@ -1851,16 +2273,20 @@ export class GameUI {
     const dailyPill = el(
       'span',
       'goals-quest-pill is-daily',
-      LOBBY_GOALS_COPY.dailyQuestPill,
+      t('goals.dailyQuestPill', undefined, locale),
     );
-    this.dailyQuestReward = el('span', 'goals-quest-reward is-daily', '+50 Pts');
+    this.dailyQuestReward = el(
+      'span',
+      'goals-quest-reward is-daily',
+      `+50 ${t('unit.pts', undefined, locale)}`,
+    );
     this.dailyQuestReward.dataset.testid = 'daily-quest-reward';
     dailyPillWrap.append(dailyPill, this.dailyQuestReward);
     this.dailyQuestProgress = el('span', 'goals-daily-progress', '0 / 2');
     this.dailyQuestProgress.dataset.testid = 'daily-quest-progress';
     dailyQuestHead.append(dailyPillWrap, this.dailyQuestProgress);
 
-    this.dailyQuestTitle = el('div', 'goals-quest-title', 'Tactics Practice');
+    this.dailyQuestTitle = el('div', 'goals-quest-title', '');
     this.dailyQuestTitle.dataset.testid = 'daily-quest-title';
     this.dailyQuestDesc = el('div', 'goals-quest-desc', '');
     this.dailyQuestDesc.dataset.testid = 'daily-quest-desc';
@@ -1870,7 +2296,11 @@ export class GameUI {
     dailyQuestTrack.append(this.dailyQuestFill);
 
     const dailyQuestActions = el('div', 'goals-quest-actions');
-    this.dailyQuestCtaBtn = el('button', 'goals-cta-btn is-quest', 'Solve');
+    this.dailyQuestCtaBtn = el(
+      'button',
+      'goals-cta-btn is-quest',
+      t('goals.goCta', undefined, locale),
+    );
     this.dailyQuestCtaBtn.type = 'button';
     this.dailyQuestCtaBtn.dataset.testid = 'btn-daily-quest-go';
     this.dailyQuestCtaBtn.addEventListener('click', () => {
@@ -1897,12 +2327,12 @@ export class GameUI {
     const weeklyPill = el(
       'span',
       'goals-quest-pill is-weekly',
-      LOBBY_GOALS_COPY.weeklyQuestPill,
+      t('goals.weeklyQuestPill', undefined, locale),
     );
     this.weeklyQuestReward = el(
       'span',
       'goals-quest-reward is-weekly',
-      '+200 Pts',
+      `+200 ${t('unit.pts', undefined, locale)}`,
     );
     this.weeklyQuestReward.dataset.testid = 'weekly-quest-reward';
     weeklyPillWrap.append(weeklyPill, this.weeklyQuestReward);
@@ -1910,7 +2340,7 @@ export class GameUI {
     this.weeklyQuestProgress.dataset.testid = 'weekly-quest-progress';
     weeklyQuestHead.append(weeklyPillWrap, this.weeklyQuestProgress);
 
-    this.weeklyQuestTitle = el('div', 'goals-quest-title', 'Weekly Campaign');
+    this.weeklyQuestTitle = el('div', 'goals-quest-title', '');
     this.weeklyQuestTitle.dataset.testid = 'weekly-quest-title';
     this.weeklyQuestDesc = el('div', 'goals-quest-desc', '');
     this.weeklyQuestDesc.dataset.testid = 'weekly-quest-desc';
@@ -1920,7 +2350,11 @@ export class GameUI {
     weeklyQuestTrack.append(this.weeklyQuestFill);
 
     const weeklyQuestActions = el('div', 'goals-quest-actions');
-    this.weeklyQuestCtaBtn = el('button', 'goals-cta-btn is-weekly', 'Play');
+    this.weeklyQuestCtaBtn = el(
+      'button',
+      'goals-cta-btn is-weekly',
+      t('goals.goCta', undefined, locale),
+    );
     this.weeklyQuestCtaBtn.type = 'button';
     this.weeklyQuestCtaBtn.dataset.testid = 'btn-weekly-quest-go';
     this.weeklyQuestCtaBtn.addEventListener('click', () => {
@@ -1950,9 +2384,13 @@ export class GameUI {
       const catPill = el(
         'span',
         `goals-cat-pill is-${track}`,
-        GOAL_TRACK_LABELS[track].toUpperCase(),
+        getGoalTrackLabel(track, locale).toUpperCase(),
       );
-      const badgeTierEl = el('span', 'goals-badge-tier is-bronze', 'Bronze · +25');
+      const badgeTierEl = el(
+        'span',
+        'goals-badge-tier is-bronze',
+        `${getBadgeTierLabel('bronze', locale)} · +25`,
+      );
       pillsWrap.append(catPill, badgeTierEl);
       const counterEl = el('span', 'goals-next-counter', '0 / 1');
       headRow.append(pillsWrap, counterEl);
@@ -1964,7 +2402,11 @@ export class GameUI {
       const fillEl = el('div', `goals-progress-fill is-${track}`);
       trackBar.append(fillEl);
 
-      const ctaBtn = el('button', `goals-cta-btn is-${track}`, 'Go');
+      const ctaBtn = el(
+        'button',
+        `goals-cta-btn is-${track}`,
+        t('goals.goCta', undefined, locale),
+      );
       ctaBtn.type = 'button';
       ctaBtn.dataset.testid = `btn-goal-go-${track}`;
 
@@ -1993,11 +2435,14 @@ export class GameUI {
     this.toggleAllGoalsBtn = el(
       'button',
       'goals-toggle-all-btn',
-      `${LOBBY_GOALS_COPY.allBadgesLabel} (0 / 39) ▾`,
+      `${t('goals.allBadgesLabel', undefined, locale)} (0 / 39) ${this.allGoalsExpanded ? '▴' : '▾'}`,
     );
     this.toggleAllGoalsBtn.type = 'button';
     this.toggleAllGoalsBtn.dataset.testid = 'btn-toggle-all-goals';
-    this.toggleAllGoalsBtn.setAttribute('aria-expanded', 'false');
+    this.toggleAllGoalsBtn.setAttribute(
+      'aria-expanded',
+      String(this.allGoalsExpanded),
+    );
     this.toggleAllGoalsBtn.setAttribute('aria-controls', 'goals-all-list');
     this.toggleAllGoalsBtn.addEventListener('click', () => {
       this.allGoalsExpanded = !this.allGoalsExpanded;
@@ -2017,7 +2462,7 @@ export class GameUI {
     this.goalsAllList = el('div', 'goals-all-list');
     this.goalsAllList.id = 'goals-all-list';
     this.goalsAllList.dataset.testid = 'goals-all-list';
-    this.goalsAllList.hidden = true;
+    this.goalsAllList.hidden = !this.allGoalsExpanded;
 
     goalsPanel.append(
       goalsTopGrid,
@@ -2032,10 +2477,18 @@ export class GameUI {
     this.lobbyProfilesSection.dataset.testid = 'lobby-profiles';
 
     const profilesHead = el('div', 'lobby-profiles-head');
-    const profilesLabel = el('div', 'lobby-section-label', 'Player Profile');
+    const profilesLabel = el(
+      'div',
+      'lobby-section-label',
+      t('lobby.profiles.label', undefined, locale),
+    );
     const profilesActions = el('div', 'lobby-profiles-actions');
 
-    this.addProfileBtn = el('button', 'lobby-mini-btn is-accent', '+ New Player');
+    this.addProfileBtn = el(
+      'button',
+      'lobby-mini-btn is-accent',
+      t('lobby.profiles.addBtn', undefined, locale),
+    );
     this.addProfileBtn.type = 'button';
     this.addProfileBtn.dataset.testid = 'btn-add-profile';
     this.addProfileBtn.setAttribute('aria-expanded', 'false');
@@ -2051,7 +2504,11 @@ export class GameUI {
       }
     });
 
-    this.renameProfileBtn = el('button', 'lobby-mini-btn', 'Rename');
+    this.renameProfileBtn = el(
+      'button',
+      'lobby-mini-btn',
+      t('lobby.profiles.renameBtn', undefined, locale),
+    );
     this.renameProfileBtn.type = 'button';
     this.renameProfileBtn.dataset.testid = 'btn-rename-profile';
     this.renameProfileBtn.setAttribute('aria-expanded', 'false');
@@ -2068,11 +2525,15 @@ export class GameUI {
       }
     });
 
-    this.deleteProfileBtn = el('button', 'lobby-mini-btn is-danger', 'Delete');
+    this.deleteProfileBtn = el(
+      'button',
+      'lobby-mini-btn is-danger',
+      t('lobby.profiles.deleteBtn', undefined, locale),
+    );
     this.deleteProfileBtn.type = 'button';
     this.deleteProfileBtn.dataset.testid = 'btn-delete-profile';
     this.deleteProfileBtn.setAttribute('aria-pressed', 'false');
-    this.deleteProfileBtn.title = 'Click twice to delete the active profile';
+    this.deleteProfileBtn.title = t('lobby.profiles.deleteTitle', undefined, locale);
     this.deleteProfileBtn.disabled = true;
     this.deleteProfileBtn.addEventListener('click', () => {
       if (this.deleteProfileBtn.disabled) return;
@@ -2083,7 +2544,10 @@ export class GameUI {
         this.closeProfileForms();
         const res = this.handlers.onDeleteProfile(this.currentActiveProfileId);
         if (res.ok) {
-          this.showProfileFeedback('Profile deleted.', 'success');
+          this.showProfileFeedback(
+            t('lobby.profiles.deleted', undefined, this.currentLocale),
+            'success',
+          );
         } else {
           this.showProfileFeedback(res.error, 'error');
         }
@@ -2105,10 +2569,17 @@ export class GameUI {
     this.newProfileInput = el('input', 'lobby-profile-input');
     this.newProfileInput.type = 'text';
     this.newProfileInput.maxLength = MAX_PROFILE_NAME_LEN;
-    this.newProfileInput.placeholder = 'Enter player name...';
+    this.newProfileInput.placeholder = t(
+      'lobby.profiles.newPlaceholder',
+      undefined,
+      locale,
+    );
     this.newProfileInput.autocomplete = 'off';
     this.newProfileInput.dataset.testid = 'input-new-profile';
-    this.newProfileInput.setAttribute('aria-label', 'New player name');
+    this.newProfileInput.setAttribute(
+      'aria-label',
+      t('lobby.profiles.newAria', undefined, locale),
+    );
     this.newProfileInput.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -2118,11 +2589,19 @@ export class GameUI {
       }
     });
 
-    this.confirmAddProfileBtn = el('button', 'lobby-mini-btn is-accent', 'Add');
+    this.confirmAddProfileBtn = el(
+      'button',
+      'lobby-mini-btn is-accent',
+      t('lobby.profiles.addSubmit', undefined, locale),
+    );
     this.confirmAddProfileBtn.type = 'submit';
     this.confirmAddProfileBtn.dataset.testid = 'btn-confirm-add-profile';
 
-    const cancelAddBtn = el('button', 'lobby-mini-btn', 'Cancel');
+    const cancelAddBtn = el(
+      'button',
+      'lobby-mini-btn',
+      t('common.cancel', undefined, locale),
+    );
     cancelAddBtn.type = 'button';
     cancelAddBtn.addEventListener('click', () => {
       this.closeNewProfileForm();
@@ -2139,7 +2618,10 @@ export class GameUI {
       const res = this.handlers.onCreateProfile(this.newProfileInput.value);
       if (res.ok) {
         this.closeNewProfileForm();
-        this.showProfileFeedback('Player profile created!', 'success');
+        this.showProfileFeedback(
+          t('lobby.profiles.created', undefined, this.currentLocale),
+          'success',
+        );
       } else {
         this.showProfileFeedback(res.error, 'error');
         this.newProfileInput.focus();
@@ -2152,10 +2634,17 @@ export class GameUI {
     this.renameProfileInput = el('input', 'lobby-profile-input');
     this.renameProfileInput.type = 'text';
     this.renameProfileInput.maxLength = MAX_PROFILE_NAME_LEN;
-    this.renameProfileInput.placeholder = 'Rename active player...';
+    this.renameProfileInput.placeholder = t(
+      'lobby.profiles.renamePlaceholder',
+      undefined,
+      locale,
+    );
     this.renameProfileInput.autocomplete = 'off';
     this.renameProfileInput.dataset.testid = 'input-rename-profile';
-    this.renameProfileInput.setAttribute('aria-label', 'Rename active player');
+    this.renameProfileInput.setAttribute(
+      'aria-label',
+      t('lobby.profiles.renameAria', undefined, locale),
+    );
     this.renameProfileInput.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -2165,11 +2654,19 @@ export class GameUI {
       }
     });
 
-    this.confirmRenameProfileBtn = el('button', 'lobby-mini-btn is-accent', 'Save');
+    this.confirmRenameProfileBtn = el(
+      'button',
+      'lobby-mini-btn is-accent',
+      t('common.save', undefined, locale),
+    );
     this.confirmRenameProfileBtn.type = 'submit';
     this.confirmRenameProfileBtn.dataset.testid = 'btn-confirm-rename-profile';
 
-    const cancelRenameBtn = el('button', 'lobby-mini-btn', 'Cancel');
+    const cancelRenameBtn = el(
+      'button',
+      'lobby-mini-btn',
+      t('common.cancel', undefined, locale),
+    );
     cancelRenameBtn.type = 'button';
     cancelRenameBtn.addEventListener('click', () => {
       this.closeRenameProfileForm();
@@ -2189,7 +2686,10 @@ export class GameUI {
       );
       if (res.ok) {
         this.closeRenameProfileForm();
-        this.showProfileFeedback('Player name updated!', 'success');
+        this.showProfileFeedback(
+          t('lobby.profiles.renamed', undefined, this.currentLocale),
+          'success',
+        );
       } else {
         this.showProfileFeedback(res.error, 'error');
         this.renameProfileInput.focus();
@@ -2215,22 +2715,30 @@ export class GameUI {
     lobbyEloStrip.dataset.testid = 'lobby-elo-strip';
 
     const eloCurrentItem = el('div', 'lobby-elo-stat');
-    eloCurrentItem.append(el('span', 'lobby-elo-label', 'Current Elo'));
+    eloCurrentItem.append(
+      el('span', 'lobby-elo-label', t('lobby.elo.current', undefined, locale)),
+    );
     this.lobbyEloValue = el('span', 'lobby-elo-value is-accent', String(STARTING_ELO));
     eloCurrentItem.append(this.lobbyEloValue);
 
     const eloPeakItem = el('div', 'lobby-elo-stat');
-    eloPeakItem.append(el('span', 'lobby-elo-label', 'Peak Elo'));
+    eloPeakItem.append(
+      el('span', 'lobby-elo-label', t('lobby.elo.peak', undefined, locale)),
+    );
     this.lobbyPeakValue = el('span', 'lobby-elo-value', String(STARTING_ELO));
     eloPeakItem.append(this.lobbyPeakValue);
 
     const eloRecordItem = el('div', 'lobby-elo-stat');
-    eloRecordItem.append(el('span', 'lobby-elo-label', 'W / D / L'));
+    eloRecordItem.append(
+      el('span', 'lobby-elo-label', t('lobby.elo.record', undefined, locale)),
+    );
     this.lobbyRecordValue = el('span', 'lobby-elo-value', '0 / 0 / 0');
     eloRecordItem.append(this.lobbyRecordValue);
 
     const eloStreakItem = el('div', 'lobby-elo-stat');
-    eloStreakItem.append(el('span', 'lobby-elo-label', 'Streak'));
+    eloStreakItem.append(
+      el('span', 'lobby-elo-label', t('lobby.elo.streak', undefined, locale)),
+    );
     this.lobbyStreakValue = el('span', 'lobby-elo-value', '0');
     eloStreakItem.append(this.lobbyStreakValue);
 
@@ -2248,16 +2756,20 @@ export class GameUI {
     const lbHeader = el('div', 'lobby-leaderboard-header');
     const lbTabs = el('div', 'lobby-lb-tabs');
     lbTabs.setAttribute('role', 'tablist');
-    lbTabs.setAttribute('aria-label', 'Leaderboard views');
+    lbTabs.setAttribute(
+      'aria-label',
+      t('leaderboard.tabsAria', undefined, locale),
+    );
 
+    const initialGlobalTab = this.lobbyLeaderboardTab === 'global';
     this.lobbyLbGlobalTabBtn = el(
       'button',
-      'lobby-lb-tab is-active',
-      'Global Top 50',
+      initialGlobalTab ? 'lobby-lb-tab is-active' : 'lobby-lb-tab',
+      t('leaderboard.tabGlobal', undefined, locale),
     );
     this.lobbyLbGlobalTabBtn.type = 'button';
     this.lobbyLbGlobalTabBtn.setAttribute('role', 'tab');
-    this.lobbyLbGlobalTabBtn.setAttribute('aria-selected', 'true');
+    this.lobbyLbGlobalTabBtn.setAttribute('aria-selected', String(initialGlobalTab));
     this.lobbyLbGlobalTabBtn.dataset.testid = 'lb-tab-global';
     this.lobbyLbGlobalTabBtn.addEventListener('click', () => {
       if (this.lobbyLeaderboardTab === 'global') return;
@@ -2272,10 +2784,14 @@ export class GameUI {
       }
     });
 
-    this.lobbyLbLocalTabBtn = el('button', 'lobby-lb-tab', 'Local Profiles');
+    this.lobbyLbLocalTabBtn = el(
+      'button',
+      !initialGlobalTab ? 'lobby-lb-tab is-active' : 'lobby-lb-tab',
+      t('leaderboard.tabLocal', undefined, locale),
+    );
     this.lobbyLbLocalTabBtn.type = 'button';
     this.lobbyLbLocalTabBtn.setAttribute('role', 'tab');
-    this.lobbyLbLocalTabBtn.setAttribute('aria-selected', 'false');
+    this.lobbyLbLocalTabBtn.setAttribute('aria-selected', String(!initialGlobalTab));
     this.lobbyLbLocalTabBtn.dataset.testid = 'lb-tab-local';
     this.lobbyLbLocalTabBtn.addEventListener('click', () => {
       if (this.lobbyLeaderboardTab === 'local') return;
@@ -2294,15 +2810,24 @@ export class GameUI {
 
     const lbMetrics = el('div', 'lobby-lb-metrics');
     lbMetrics.setAttribute('role', 'group');
-    lbMetrics.setAttribute('aria-label', LOBBY_GOALS_COPY.lbMetricAriaLabel);
+    lbMetrics.setAttribute(
+      'aria-label',
+      t('leaderboard.metricAria', undefined, locale),
+    );
 
+    const initialDedicationMetric = this.lobbyLeaderboardMetric === 'dedication';
     this.lobbyLbMetricEloBtn = el(
       'button',
-      'lobby-lb-metric-btn is-active',
-      LOBBY_GOALS_COPY.lbMetricElo,
+      !initialDedicationMetric
+        ? 'lobby-lb-metric-btn is-active'
+        : 'lobby-lb-metric-btn',
+      t('leaderboard.metricElo', undefined, locale),
     );
     this.lobbyLbMetricEloBtn.type = 'button';
-    this.lobbyLbMetricEloBtn.setAttribute('aria-pressed', 'true');
+    this.lobbyLbMetricEloBtn.setAttribute(
+      'aria-pressed',
+      String(!initialDedicationMetric),
+    );
     this.lobbyLbMetricEloBtn.dataset.testid = 'tab-lb-metric-elo';
     this.lobbyLbMetricEloBtn.addEventListener('click', () => {
       if (this.lobbyLeaderboardMetric === 'elo') return;
@@ -2319,11 +2844,16 @@ export class GameUI {
 
     this.lobbyLbMetricDedicationBtn = el(
       'button',
-      'lobby-lb-metric-btn',
-      LOBBY_GOALS_COPY.lbMetricDedication,
+      initialDedicationMetric
+        ? 'lobby-lb-metric-btn is-active'
+        : 'lobby-lb-metric-btn',
+      t('leaderboard.metricDedication', undefined, locale),
     );
     this.lobbyLbMetricDedicationBtn.type = 'button';
-    this.lobbyLbMetricDedicationBtn.setAttribute('aria-pressed', 'false');
+    this.lobbyLbMetricDedicationBtn.setAttribute(
+      'aria-pressed',
+      String(initialDedicationMetric),
+    );
     this.lobbyLbMetricDedicationBtn.dataset.testid = 'tab-lb-metric-dedication';
     this.lobbyLbMetricDedicationBtn.addEventListener('click', () => {
       if (this.lobbyLeaderboardMetric === 'dedication') return;
@@ -2343,11 +2873,11 @@ export class GameUI {
     this.lobbyLbRefreshBtn = el(
       'button',
       'lobby-mini-btn lobby-lb-refresh-btn',
-      '↻ Refresh',
+      t('leaderboard.refresh', undefined, locale),
     );
     this.lobbyLbRefreshBtn.type = 'button';
     this.lobbyLbRefreshBtn.dataset.testid = 'lb-refresh-global';
-    this.lobbyLbRefreshBtn.title = 'Refresh Global Top 50 Leaderboard';
+    this.lobbyLbRefreshBtn.title = t('leaderboard.refreshTitle', undefined, locale);
     this.lobbyLbRefreshBtn.addEventListener('click', () => {
       this.handlers.onRefreshGlobalLeaderboard();
     });
@@ -2366,7 +2896,11 @@ export class GameUI {
 
     // Faction selector
     const factionSection = el('div', 'lobby-section');
-    const factionLabel = el('div', 'lobby-section-label', 'Choose Faction');
+    const factionLabel = el(
+      'div',
+      'lobby-section-label',
+      t('lobby.faction.label', undefined, locale),
+    );
     const factionGrid = el('div', 'lobby-faction-grid');
 
     this.lobbySideWhiteBtn = el('button', 'lobby-faction-card is-white is-active');
@@ -2376,8 +2910,16 @@ export class GameUI {
     const whiteGlyph = el('span', 'lobby-faction-glyph', '♔');
     whiteGlyph.setAttribute('aria-hidden', 'true');
     const whiteTextWrap = el('span', 'lobby-faction-copy');
-    const whiteName = el('span', 'lobby-faction-name', 'Human · White');
-    const whiteDesc = el('span', 'lobby-faction-desc', 'Warm Amber · Marble & Gold');
+    const whiteName = el(
+      'span',
+      'lobby-faction-name',
+      t('faction.whiteTitle', undefined, locale),
+    );
+    const whiteDesc = el(
+      'span',
+      'lobby-faction-desc',
+      t('faction.whiteDesc', undefined, locale),
+    );
     whiteTextWrap.append(whiteName, whiteDesc);
     this.lobbySideWhiteBtn.append(whiteGlyph, whiteTextWrap);
     this.lobbySideWhiteBtn.addEventListener('click', () => {
@@ -2392,8 +2934,16 @@ export class GameUI {
     const blackGlyph = el('span', 'lobby-faction-glyph', '♚');
     blackGlyph.setAttribute('aria-hidden', 'true');
     const blackTextWrap = el('span', 'lobby-faction-copy');
-    const blackName = el('span', 'lobby-faction-name', 'Symbiote · Black');
-    const blackDesc = el('span', 'lobby-faction-desc', 'Electric Cyan · Obsidian & Glow');
+    const blackName = el(
+      'span',
+      'lobby-faction-name',
+      t('faction.blackTitle', undefined, locale),
+    );
+    const blackDesc = el(
+      'span',
+      'lobby-faction-desc',
+      t('faction.blackDesc', undefined, locale),
+    );
     blackTextWrap.append(blackName, blackDesc);
     this.lobbySideBlackBtn.append(blackGlyph, blackTextWrap);
     this.lobbySideBlackBtn.addEventListener('click', () => {
@@ -2406,7 +2956,11 @@ export class GameUI {
 
     // 7-Tier AI Difficulty Selector
     const diffSection = el('div', 'lobby-section');
-    const diffLabel = el('div', 'lobby-section-label', 'AI Difficulty');
+    const diffLabel = el(
+      'div',
+      'lobby-section-label',
+      t('lobby.diff.label', undefined, locale),
+    );
     const diffPills = el('div', 'lobby-diff-grid');
     for (const item of AI_DIFFICULTY_LIST) {
       const btn = el('button', 'lobby-pill lobby-diff-pill');
@@ -2414,8 +2968,16 @@ export class GameUI {
       btn.dataset.testid = `lobby-diff-${item.id}`;
       btn.setAttribute('aria-pressed', String(item.id === 'tactical'));
       if (item.id === 'tactical') btn.classList.add('is-active');
-      const tierName = el('span', 'lobby-diff-name', item.label);
-      const tierElo = el('span', 'lobby-diff-elo', item.shortTag);
+      const tierName = el(
+        'span',
+        'lobby-diff-name',
+        getDifficultyLabel(item.id, locale),
+      );
+      const tierElo = el(
+        'span',
+        'lobby-diff-elo',
+        `${item.elo} ${t('unit.elo', undefined, locale)}`,
+      );
       btn.append(tierName, tierElo);
       btn.addEventListener('click', () => {
         this.lobbySelectedDifficulty = item.id;
@@ -2428,8 +2990,16 @@ export class GameUI {
 
     // Visual Quality Row
     const qualitySection = el('div', 'lobby-quality-row');
-    const qualityLabel = el('div', 'lobby-section-label', 'Visual Quality');
-    this.lobbyQualityBtn = el('button', 'lobby-pill lobby-quality-btn is-active', 'High');
+    const qualityLabel = el(
+      'div',
+      'lobby-section-label',
+      t('lobby.quality.label', undefined, locale),
+    );
+    this.lobbyQualityBtn = el(
+      'button',
+      'lobby-pill lobby-quality-btn is-active',
+      t('lobby.quality.high', undefined, locale),
+    );
     this.lobbyQualityBtn.type = 'button';
     this.lobbyQualityBtn.dataset.testid = 'lobby-quality';
     this.lobbyQualityBtn.setAttribute('aria-pressed', 'true');
@@ -2441,7 +3011,11 @@ export class GameUI {
 
     // Lobby CTAs
     const lobbyActions = el('div', 'lobby-actions');
-    this.lobbyEnterBtn = el('button', 'lobby-cta lobby-cta-primary', 'Enter Arena');
+    this.lobbyEnterBtn = el(
+      'button',
+      'lobby-cta lobby-cta-primary',
+      t('lobby.cta.enterArena', undefined, locale),
+    );
     this.lobbyEnterBtn.type = 'button';
     this.lobbyEnterBtn.dataset.testid = 'lobby-enter';
     this.lobbyEnterBtn.disabled = true;
@@ -2454,7 +3028,11 @@ export class GameUI {
       });
     });
 
-    this.lobbyNewMatchBtn = el('button', 'lobby-cta lobby-cta-secondary', 'New Match');
+    this.lobbyNewMatchBtn = el(
+      'button',
+      'lobby-cta lobby-cta-secondary',
+      t('lobby.cta.newMatch', undefined, locale),
+    );
     this.lobbyNewMatchBtn.type = 'button';
     this.lobbyNewMatchBtn.dataset.testid = 'lobby-new-match';
     this.lobbyNewMatchBtn.hidden = true;
@@ -2470,7 +3048,11 @@ export class GameUI {
     this.lobbyOpeningsBtn = el(
       'button',
       'lobby-cta lobby-cta-openings',
-      `Opening Trainer (0/${OPENINGS_CATALOG.length * 3} ★)`,
+      t(
+        'lobby.cta.openings',
+        { stars: 0, max: OPENINGS_CATALOG.length * 3 },
+        locale,
+      ),
     );
     this.lobbyOpeningsBtn.type = 'button';
     this.lobbyOpeningsBtn.dataset.testid = 'lobby-openings';
@@ -2482,7 +3064,11 @@ export class GameUI {
     this.lobbyPuzzlesBtn = el(
       'button',
       'lobby-cta lobby-cta-puzzles',
-      `Tactics Puzzles (0/${PUZZLES_CATALOG.length * 3} ★)`,
+      t(
+        'lobby.cta.puzzles',
+        { summary: `0/${PUZZLES_CATALOG.length * 3} ★` },
+        locale,
+      ),
     );
     this.lobbyPuzzlesBtn.type = 'button';
     this.lobbyPuzzlesBtn.dataset.testid = 'lobby-puzzles';
@@ -2491,7 +3077,11 @@ export class GameUI {
       this.handlers.onOpenPuzzleTrainer();
     });
 
-    this.lobbyInspectorBtn = el('button', 'lobby-cta lobby-cta-ghost', 'Rig Inspector');
+    this.lobbyInspectorBtn = el(
+      'button',
+      'lobby-cta lobby-cta-ghost',
+      t('hud.rigInspector', undefined, locale),
+    );
     this.lobbyInspectorBtn.type = 'button';
     this.lobbyInspectorBtn.dataset.testid = 'lobby-inspector';
     this.lobbyInspectorBtn.addEventListener('click', () => {
@@ -2513,18 +3103,26 @@ export class GameUI {
 
     const lobbyFooterControls = el('div', 'lobby-footer-controls');
 
-    this.lobbyExportBtn = el('button', 'lobby-pill lobby-backup-btn', 'Export JSON');
+    this.lobbyExportBtn = el(
+      'button',
+      'lobby-pill lobby-backup-btn',
+      t('lobby.backup.export', undefined, locale),
+    );
     this.lobbyExportBtn.type = 'button';
     this.lobbyExportBtn.dataset.testid = 'lobby-export';
-    this.lobbyExportBtn.title = 'Download all player profiles and saved matches as JSON';
+    this.lobbyExportBtn.title = t('lobby.backup.exportTitle', undefined, locale);
     this.lobbyExportBtn.addEventListener('click', () => {
       this.triggerBackupExport();
     });
 
-    this.lobbyImportBtn = el('button', 'lobby-pill lobby-backup-btn', 'Import JSON');
+    this.lobbyImportBtn = el(
+      'button',
+      'lobby-pill lobby-backup-btn',
+      t('lobby.backup.import', undefined, locale),
+    );
     this.lobbyImportBtn.type = 'button';
     this.lobbyImportBtn.dataset.testid = 'lobby-import';
-    this.lobbyImportBtn.title = 'Restore player profiles from a JSON backup file';
+    this.lobbyImportBtn.title = t('lobby.backup.importTitle', undefined, locale);
     this.lobbyImportBtn.addEventListener('click', () => {
       this.lobbyImportInput.click();
     });
@@ -2550,7 +3148,7 @@ export class GameUI {
     const lobbyCreditsFooter = el('footer', 'lobby-credits-footer');
     lobbyCreditsFooter.dataset.testid = 'lobby-credits-footer';
     const creditsPrefix = document.createTextNode(
-      'Created by Zoltán CSABA · Code: PolyForm Noncommercial 1.0.0 · 3D & Audio: CC BY-NC 4.0 · ',
+      t('lobby.creditsPrefix', undefined, locale),
     );
     const githubLink = document.createElement('a');
     githubLink.className = 'lobby-credits-link';
@@ -2576,7 +3174,7 @@ export class GameUI {
       lobbyCreditsFooter,
     );
     this.lobbyOverlay.append(lobbyCard);
-    rootOverlayHost.append(this.lobbyOverlay);
+    this.mountRoot(this.lobbyOverlay);
 
     // 10. Opening Trainer Overlay HUD (Left Picker + Right Coach Card)
     this.trainerHud = el('div', 'trainer-hud');
@@ -2587,15 +3185,23 @@ export class GameUI {
     this.trainerPicker = el('aside', 'trainer-picker');
     this.trainerPicker.id = 'trainer-picker-panel';
     this.trainerPicker.dataset.testid = 'trainer-picker';
-    this.trainerPicker.setAttribute('aria-label', 'Opening Repertoire Picker');
+    this.trainerPicker.setAttribute(
+      'aria-label',
+      t('trainer.pickerAria', undefined, locale),
+    );
 
     const pickerHeader = el('div', 'trainer-picker-header');
     const pickerHeadRow = el('div', 'hud-panel-head-row');
-    const pickerTitle = el('div', 'trainer-picker-title', 'OPENING TRAINER');
+    const pickerTitle = el(
+      'div',
+      'trainer-picker-title',
+      t('trainer.pickerTitle', undefined, locale),
+    );
     this.trainerLeftCollapseBtn = createCollapseButton(
       'trainer-left-collapse',
       '‹',
       this.trainerPicker.id,
+      locale,
     );
     this.trainerLeftCollapseBtn.addEventListener('click', () => {
       this.trainerLeftCollapsed = true;
@@ -2607,7 +3213,16 @@ export class GameUI {
     this.trainerMasterySummary = el(
       'div',
       'trainer-mastery-summary',
-      `0 / ${OPENINGS_CATALOG.length * 3} ★ · 0 / ${OPENINGS_CATALOG.length} Mastered`,
+      t(
+        'trainer.masterySummary',
+        {
+          stars: 0,
+          max: OPENINGS_CATALOG.length * 3,
+          mastered: 0,
+          total: OPENINGS_CATALOG.length,
+        },
+        locale,
+      ),
     );
     this.trainerMasterySummary.dataset.testid = 'trainer-mastery-summary';
 
@@ -2617,28 +3232,58 @@ export class GameUI {
 
     const filterRow = el('div', 'trainer-filter-row');
     filterRow.setAttribute('role', 'group');
-    filterRow.setAttribute('aria-label', 'Filter openings by side');
+    filterRow.setAttribute(
+      'aria-label',
+      t('trainer.filterAria', undefined, locale),
+    );
 
-    this.trainerFilterAllBtn = el('button', 'trainer-filter-btn is-active', 'All');
+    this.trainerFilterAllBtn = el(
+      'button',
+      this.trainerSideFilter === 'all'
+        ? 'trainer-filter-btn is-active'
+        : 'trainer-filter-btn',
+      t('filter.all', undefined, locale),
+    );
     this.trainerFilterAllBtn.type = 'button';
     this.trainerFilterAllBtn.dataset.testid = 'trainer-filter-all';
-    this.trainerFilterAllBtn.setAttribute('aria-pressed', 'true');
+    this.trainerFilterAllBtn.setAttribute(
+      'aria-pressed',
+      String(this.trainerSideFilter === 'all'),
+    );
     this.trainerFilterAllBtn.addEventListener('click', () => {
       this.setTrainerSideFilter('all');
     });
 
-    this.trainerFilterWhiteBtn = el('button', 'trainer-filter-btn', 'White');
+    this.trainerFilterWhiteBtn = el(
+      'button',
+      this.trainerSideFilter === 'w'
+        ? 'trainer-filter-btn is-active'
+        : 'trainer-filter-btn',
+      t('color.white', undefined, locale),
+    );
     this.trainerFilterWhiteBtn.type = 'button';
     this.trainerFilterWhiteBtn.dataset.testid = 'trainer-filter-w';
-    this.trainerFilterWhiteBtn.setAttribute('aria-pressed', 'false');
+    this.trainerFilterWhiteBtn.setAttribute(
+      'aria-pressed',
+      String(this.trainerSideFilter === 'w'),
+    );
     this.trainerFilterWhiteBtn.addEventListener('click', () => {
       this.setTrainerSideFilter('w');
     });
 
-    this.trainerFilterBlackBtn = el('button', 'trainer-filter-btn', 'Black');
+    this.trainerFilterBlackBtn = el(
+      'button',
+      this.trainerSideFilter === 'b'
+        ? 'trainer-filter-btn is-active'
+        : 'trainer-filter-btn',
+      t('color.black', undefined, locale),
+    );
     this.trainerFilterBlackBtn.type = 'button';
     this.trainerFilterBlackBtn.dataset.testid = 'trainer-filter-b';
-    this.trainerFilterBlackBtn.setAttribute('aria-pressed', 'false');
+    this.trainerFilterBlackBtn.setAttribute(
+      'aria-pressed',
+      String(this.trainerSideFilter === 'b'),
+    );
     this.trainerFilterBlackBtn.addEventListener('click', () => {
       this.setTrainerSideFilter('b');
     });
@@ -2661,8 +3306,13 @@ export class GameUI {
     this.trainerLeftExpandBtn = createExpandPill(
       'trainer-left-expand',
       'is-trainer is-left',
-      `Openings (0/${OPENINGS_CATALOG.length * 3} ★) ▸`,
+      t(
+        'trainer.expandDesktop',
+        { stars: 0, max: OPENINGS_CATALOG.length * 3 },
+        locale,
+      ),
       this.trainerPicker.id,
+      locale,
     );
     this.trainerLeftExpandBtn.addEventListener('click', () => {
       this.trainerLeftCollapsed = false;
@@ -2674,14 +3324,22 @@ export class GameUI {
     this.trainerCoachCard = el('aside', 'trainer-coach-card');
     this.trainerCoachCard.id = 'trainer-coach-panel';
     this.trainerCoachCard.dataset.testid = 'trainer-coach-card';
-    this.trainerCoachCard.setAttribute('aria-label', 'Opening Coach');
+    this.trainerCoachCard.setAttribute(
+      'aria-label',
+      t('trainer.coachAria', undefined, locale),
+    );
 
     const trainerCoachHeadRow = el('div', 'hud-panel-head-row is-coach');
-    const trainerCoachEyebrow = el('span', 'hud-coach-eyebrow', 'COACH');
+    const trainerCoachEyebrow = el(
+      'span',
+      'hud-coach-eyebrow',
+      t('trainer.coachEyebrow', undefined, locale),
+    );
     this.trainerRightCollapseBtn = createCollapseButton(
       'trainer-right-collapse',
       '›',
       this.trainerCoachCard.id,
+      locale,
     );
     this.trainerRightCollapseBtn.addEventListener('click', () => {
       this.trainerRightCollapsed = true;
@@ -2694,7 +3352,7 @@ export class GameUI {
     this.trainerModeGuidedBtn = el(
       'button',
       'trainer-mode-btn is-active',
-      'Guided',
+      t('trainer.mode.guided', undefined, locale),
     );
     this.trainerModeGuidedBtn.type = 'button';
     this.trainerModeGuidedBtn.dataset.testid = 'trainer-mode-guided';
@@ -2703,7 +3361,11 @@ export class GameUI {
       this.handlers.onSetTrainerMode('guided');
     });
 
-    this.trainerModeDrillBtn = el('button', 'trainer-mode-btn', 'Drill');
+    this.trainerModeDrillBtn = el(
+      'button',
+      'trainer-mode-btn',
+      t('trainer.mode.drill', undefined, locale),
+    );
     this.trainerModeDrillBtn.type = 'button';
     this.trainerModeDrillBtn.dataset.testid = 'trainer-mode-drill';
     this.trainerModeDrillBtn.setAttribute('aria-pressed', 'false');
@@ -2712,21 +3374,26 @@ export class GameUI {
     });
     modeSwitchRow.append(this.trainerModeGuidedBtn, this.trainerModeDrillBtn);
 
+    const initialOpening = getLocalizedOpening(OPENINGS_CATALOG[0], locale);
     const coachIdentity = el('div', 'trainer-coach-identity');
     const coachBadges = el('div', 'trainer-coach-badges');
-    this.trainerEcoBadge = el('span', 'trainer-eco-pill', 'C50');
-    this.trainerSideBadge = el('span', 'trainer-side-pill is-white', 'White');
+    this.trainerEcoBadge = el('span', 'trainer-eco-pill', OPENINGS_CATALOG[0].eco);
+    this.trainerSideBadge = el(
+      'span',
+      'trainer-side-pill is-white',
+      t('color.white', undefined, locale),
+    );
     coachBadges.append(this.trainerEcoBadge, this.trainerSideBadge);
 
     this.trainerOpeningName = el(
       'h2',
       'trainer-opening-name',
-      OPENINGS_CATALOG[0].name,
+      initialOpening.name,
     );
     this.trainerOpeningTagline = el(
       'p',
       'trainer-opening-tagline',
-      OPENINGS_CATALOG[0].tagline,
+      initialOpening.tagline,
     );
     coachIdentity.append(
       coachBadges,
@@ -2735,7 +3402,11 @@ export class GameUI {
     );
 
     const metricsSection = el('div', 'trainer-metrics-row');
-    this.trainerProgressEl = el('div', 'trainer-progress-pill', 'Move 0 / 5');
+    this.trainerProgressEl = el(
+      'div',
+      'trainer-progress-pill',
+      t('trainer.progress', { done: 0, total: 5 }, locale),
+    );
     this.trainerProgressEl.dataset.testid = 'trainer-progress';
 
     this.trainerDrillMetrics = el('div', 'trainer-drill-metrics');
@@ -2743,13 +3414,13 @@ export class GameUI {
     this.trainerTimerEl = el(
       'div',
       'trainer-timer-pill',
-      'Think: 0.0s / 30s par',
+      t('trainer.drillTimer', { think: '0.0', par: 30 }, locale),
     );
     this.trainerTimerEl.dataset.testid = 'trainer-timer';
     this.trainerStatsEl = el(
       'div',
       'trainer-stats-pill',
-      'Hints: 0 · Mistakes: 0',
+      t('trainer.drillStats', { hints: 0, mistakes: 0 }, locale),
     );
     this.trainerStatsEl.dataset.testid = 'trainer-stats';
     this.trainerDrillMetrics.append(this.trainerTimerEl, this.trainerStatsEl);
@@ -2762,7 +3433,11 @@ export class GameUI {
     this.trainerFeedbackBox.setAttribute('aria-live', 'polite');
 
     const coachActions = el('div', 'trainer-coach-actions');
-    this.trainerHintBtn = el('button', 'trainer-action-btn is-hint', 'Hint');
+    this.trainerHintBtn = el(
+      'button',
+      'trainer-action-btn is-hint',
+      t('trainer.btn.hint', undefined, locale),
+    );
     this.trainerHintBtn.type = 'button';
     this.trainerHintBtn.dataset.testid = 'trainer-btn-hint';
     this.trainerHintBtn.hidden = true;
@@ -2773,7 +3448,7 @@ export class GameUI {
     this.trainerRestartBtn = el(
       'button',
       'trainer-action-btn',
-      'Restart Line',
+      t('trainer.btn.restartLine', undefined, locale),
     );
     this.trainerRestartBtn.type = 'button';
     this.trainerRestartBtn.dataset.testid = 'trainer-btn-restart';
@@ -2793,7 +3468,7 @@ export class GameUI {
     this.trainerCompleteHeading = el(
       'div',
       'trainer-complete-heading',
-      'Guided Line Complete',
+      t('trainer.complete.guidedDone', undefined, locale),
     );
     this.trainerCompleteSummary = el('p', 'trainer-complete-summary', '');
     this.trainerCompleteMeta = el('div', 'trainer-complete-meta', '');
@@ -2802,7 +3477,7 @@ export class GameUI {
     this.trainerPracticeAiBtn = el(
       'button',
       'trainer-complete-btn is-primary',
-      'Play Middlegame vs AI',
+      t('trainer.btn.playMiddlegame', undefined, locale),
     );
     this.trainerPracticeAiBtn.type = 'button';
     this.trainerPracticeAiBtn.dataset.testid = 'trainer-btn-practice-ai';
@@ -2813,7 +3488,7 @@ export class GameUI {
     this.trainerRetryDrillBtn = el(
       'button',
       'trainer-complete-btn is-accent',
-      'Try Drill',
+      t('trainer.btn.tryDrill', undefined, locale),
     );
     this.trainerRetryDrillBtn.type = 'button';
     this.trainerRetryDrillBtn.dataset.testid = 'trainer-btn-retry-drill';
@@ -2824,7 +3499,7 @@ export class GameUI {
     this.trainerNextBtn = el(
       'button',
       'trainer-complete-btn',
-      'Next Opening',
+      t('trainer.btn.nextOpening', undefined, locale),
     );
     this.trainerNextBtn.type = 'button';
     this.trainerNextBtn.dataset.testid = 'trainer-btn-next-opening';
@@ -2859,8 +3534,9 @@ export class GameUI {
     this.trainerRightExpandBtn = createExpandPill(
       'trainer-right-expand',
       'is-trainer is-right',
-      '◂ Coach',
+      t('trainer.coachExpandDesktop', undefined, locale),
       this.trainerCoachCard.id,
+      locale,
     );
     this.trainerRightExpandBtn.addEventListener('click', () => {
       this.trainerRightCollapsed = false;
@@ -2874,7 +3550,7 @@ export class GameUI {
       this.trainerCoachCard,
       this.trainerRightExpandBtn,
     );
-    rootOverlayHost.append(this.trainerHud);
+    this.mountRoot(this.trainerHud);
 
     // 11. Tactics Puzzles & Puzzle Rush Overlay HUD (Left Picker/Rush + Right Coach)
     this.puzzleHud = el('div', 'puzzle-hud');
@@ -2886,7 +3562,7 @@ export class GameUI {
     this.puzzlePicker.dataset.testid = 'puzzle-picker';
     this.puzzlePicker.setAttribute(
       'aria-label',
-      'Tactics Puzzle Library and Rush Status',
+      t('puzzle.pickerAria', undefined, locale),
     );
 
     // 11a. Library Picker View inside Left Panel
@@ -2894,11 +3570,16 @@ export class GameUI {
 
     const puzzlePickerHeader = el('div', 'puzzle-picker-header');
     const puzzlePickerHeadRow = el('div', 'hud-panel-head-row');
-    const puzzlePickerTitle = el('div', 'puzzle-picker-title', 'TACTICS PUZZLES');
+    const puzzlePickerTitle = el(
+      'div',
+      'puzzle-picker-title',
+      t('puzzle.pickerTitle', undefined, locale),
+    );
     this.puzzleLeftCollapseBtn = createCollapseButton(
       'puzzle-left-collapse',
       '‹',
       this.puzzlePicker.id,
+      locale,
     );
     this.puzzleLeftCollapseBtn.addEventListener('click', () => {
       this.puzzleLeftCollapsed = true;
@@ -2908,16 +3589,33 @@ export class GameUI {
     puzzlePickerHeadRow.append(puzzlePickerTitle, this.puzzleLeftCollapseBtn);
 
     const puzzlePickerStats = el('div', 'puzzle-picker-stats-row');
-    this.puzzleRatingBadge = el('span', 'puzzle-rating-badge', 'Rating: 0');
+    this.puzzleRatingBadge = el(
+      'span',
+      'puzzle-rating-badge',
+      t('puzzle.ratingBadge', { rating: 0 }, locale),
+    );
     this.puzzleRatingBadge.dataset.testid = 'puzzle-rating-badge';
-    this.puzzleBestRushBadge = el('span', 'puzzle-best-rush-badge', 'Best Rush: 0');
+    this.puzzleBestRushBadge = el(
+      'span',
+      'puzzle-best-rush-badge',
+      t('puzzle.bestRushBadge', { best: 0 }, locale),
+    );
     this.puzzleBestRushBadge.dataset.testid = 'puzzle-best-rush-badge';
     puzzlePickerStats.append(this.puzzleRatingBadge, this.puzzleBestRushBadge);
 
     this.puzzleMasterySummary = el(
       'div',
       'puzzle-mastery-summary',
-      `0 / ${PUZZLES_CATALOG.length * 3} ★ · 0 / ${PUZZLES_CATALOG.length} Solved`,
+      t(
+        'puzzle.masterySummary',
+        {
+          stars: 0,
+          max: PUZZLES_CATALOG.length * 3,
+          solved: 0,
+          total: PUZZLES_CATALOG.length,
+        },
+        locale,
+      ),
     );
     this.puzzleMasterySummary.dataset.testid = 'puzzle-mastery-summary';
 
@@ -2927,34 +3625,48 @@ export class GameUI {
 
     const puzzleTierRow = el('div', 'puzzle-tier-row');
     puzzleTierRow.setAttribute('role', 'group');
-    puzzleTierRow.setAttribute('aria-label', 'Filter puzzles by tier');
+    puzzleTierRow.setAttribute(
+      'aria-label',
+      t('puzzle.tierFilterAria', undefined, locale),
+    );
 
-    for (const item of PUZZLE_TIER_FILTERS) {
+    for (const tierId of PUZZLE_TIER_FILTER_IDS) {
+      const active = tierId === this.puzzleTierFilter;
+      const tierLabel =
+        tierId === 'all'
+          ? t('filter.all', undefined, locale)
+          : getPuzzleTierLabel(tierId, locale);
       const btn = el(
         'button',
-        item.id === 'all' ? 'puzzle-tier-btn is-active' : 'puzzle-tier-btn',
-        item.label,
+        active ? 'puzzle-tier-btn is-active' : 'puzzle-tier-btn',
+        tierLabel,
       );
       btn.type = 'button';
-      btn.dataset.testid = `puzzle-tier-${item.id}`;
-      btn.setAttribute('aria-pressed', String(item.id === 'all'));
+      btn.dataset.testid = `puzzle-tier-${tierId}`;
+      btn.setAttribute('aria-pressed', String(active));
       btn.addEventListener('click', () => {
-        this.setPuzzleTierFilter(item.id);
+        this.setPuzzleTierFilter(tierId);
       });
-      this.puzzleTierButtons.set(item.id, btn);
+      this.puzzleTierButtons.set(tierId, btn);
       puzzleTierRow.append(btn);
     }
 
     this.puzzleThemeSelect = el('select', 'puzzle-theme-select');
     this.puzzleThemeSelect.dataset.testid = 'puzzle-theme-select';
-    this.puzzleThemeSelect.setAttribute('aria-label', 'Filter puzzles by theme');
-    for (const themeItem of PUZZLE_THEME_FILTERS) {
+    this.puzzleThemeSelect.setAttribute(
+      'aria-label',
+      t('puzzle.themeFilterAria', undefined, locale),
+    );
+    for (const themeId of PUZZLE_THEME_FILTER_IDS) {
       const optionEl = document.createElement('option');
-      optionEl.value = themeItem.id;
-      optionEl.textContent = themeItem.label;
+      optionEl.value = themeId;
+      optionEl.textContent =
+        themeId === 'all'
+          ? t('puzzle.filter.allThemes', undefined, locale)
+          : getPuzzleThemeLabel(themeId, locale);
       this.puzzleThemeSelect.append(optionEl);
     }
-    this.puzzleThemeSelect.value = 'all';
+    this.puzzleThemeSelect.value = this.puzzleThemeFilter;
     this.puzzleThemeSelect.addEventListener('change', () => {
       this.setPuzzleThemeFilter(
         this.puzzleThemeSelect.value as 'all' | PuzzleTheme,
@@ -2979,11 +3691,16 @@ export class GameUI {
     this.puzzleRushCard.hidden = true;
 
     const rushHeadRow = el('div', 'hud-panel-head-row');
-    const rushEyebrow = el('div', 'puzzle-rush-eyebrow', 'PUZZLE RUSH');
+    const rushEyebrow = el(
+      'div',
+      'puzzle-rush-eyebrow',
+      t('puzzle.rush.eyebrow', undefined, locale),
+    );
     this.puzzleRushCollapseBtn = createCollapseButton(
       'puzzle-rush-collapse',
       '‹',
       this.puzzlePicker.id,
+      locale,
     );
     this.puzzleRushCollapseBtn.addEventListener('click', () => {
       this.puzzleLeftCollapsed = true;
@@ -2993,30 +3710,54 @@ export class GameUI {
     rushHeadRow.append(rushEyebrow, this.puzzleRushCollapseBtn);
     this.rushLivesHost = el('div', 'puzzle-rush-lives');
     this.rushLivesHost.dataset.testid = 'rush-lives';
-    appendRushHeartsDom(this.rushLivesHost, 3, 3);
+    appendRushHeartsDom(this.rushLivesHost, 3, 3, locale);
 
     const rushStatsGrid = el('div', 'puzzle-rush-grid');
 
     const rushScoreCell = el('div', 'puzzle-rush-stat');
-    rushScoreCell.append(el('span', 'puzzle-rush-stat-label', 'Rush Score'));
+    rushScoreCell.append(
+      el(
+        'span',
+        'puzzle-rush-stat-label',
+        t('puzzle.rush.scoreLabel', undefined, locale),
+      ),
+    );
     this.rushScoreValue = el('span', 'puzzle-rush-stat-value is-accent', '0');
     this.rushScoreValue.dataset.testid = 'rush-score';
     rushScoreCell.append(this.rushScoreValue);
 
     const rushStreakCell = el('div', 'puzzle-rush-stat');
-    rushStreakCell.append(el('span', 'puzzle-rush-stat-label', 'Streak'));
+    rushStreakCell.append(
+      el(
+        'span',
+        'puzzle-rush-stat-label',
+        t('puzzle.rush.streakLabel', undefined, locale),
+      ),
+    );
     this.rushStreakValue = el('span', 'puzzle-rush-stat-value', '0');
     this.rushStreakValue.dataset.testid = 'rush-streak';
     rushStreakCell.append(this.rushStreakValue);
 
     const rushRatingCell = el('div', 'puzzle-rush-stat');
-    rushRatingCell.append(el('span', 'puzzle-rush-stat-label', 'Puzzle Rating'));
+    rushRatingCell.append(
+      el(
+        'span',
+        'puzzle-rush-stat-label',
+        t('puzzle.rush.ratingLabel', undefined, locale),
+      ),
+    );
     this.rushRatingValue = el('span', 'puzzle-rush-stat-value', '0');
     this.rushRatingValue.dataset.testid = 'rush-rating';
     rushRatingCell.append(this.rushRatingValue);
 
     const rushBestCell = el('div', 'puzzle-rush-stat');
-    rushBestCell.append(el('span', 'puzzle-rush-stat-label', 'Best Rush'));
+    rushBestCell.append(
+      el(
+        'span',
+        'puzzle-rush-stat-label',
+        t('puzzle.rush.bestLabel', undefined, locale),
+      ),
+    );
     this.rushBestValue = el('span', 'puzzle-rush-stat-value', '0');
     this.rushBestValue.dataset.testid = 'rush-best';
     rushBestCell.append(this.rushBestValue);
@@ -3031,7 +3772,7 @@ export class GameUI {
     const exitRushBtn = el(
       'button',
       'puzzle-action-btn puzzle-exit-rush-btn',
-      'Exit Rush to Library',
+      t('puzzle.rush.exitToLibrary', undefined, locale),
     );
     exitRushBtn.type = 'button';
     exitRushBtn.dataset.testid = 'puzzle-btn-exit-rush';
@@ -3051,8 +3792,13 @@ export class GameUI {
     this.puzzleLeftExpandBtn = createExpandPill(
       'puzzle-left-expand',
       'is-puzzle is-left',
-      `Puzzles (0/${PUZZLES_CATALOG.length}) ▸`,
+      t(
+        'puzzle.expandLibraryDesktop',
+        { solved: 0, total: PUZZLES_CATALOG.length },
+        locale,
+      ),
       this.puzzlePicker.id,
+      locale,
     );
     this.puzzleLeftExpandBtn.addEventListener('click', () => {
       this.puzzleLeftCollapsed = false;
@@ -3068,14 +3814,22 @@ export class GameUI {
     this.puzzleCoachCard = el('aside', 'puzzle-coach-card');
     this.puzzleCoachCard.id = 'puzzle-coach-panel';
     this.puzzleCoachCard.dataset.testid = 'puzzle-coach-card';
-    this.puzzleCoachCard.setAttribute('aria-label', 'Tactics Puzzle Coach');
+    this.puzzleCoachCard.setAttribute(
+      'aria-label',
+      t('puzzle.coachAria', undefined, locale),
+    );
 
     const puzzleCoachHeadRow = el('div', 'hud-panel-head-row is-coach');
-    const puzzleCoachEyebrow = el('span', 'hud-coach-eyebrow', 'COACH');
+    const puzzleCoachEyebrow = el(
+      'span',
+      'hud-coach-eyebrow',
+      t('trainer.coachEyebrow', undefined, locale),
+    );
     this.puzzleRightCollapseBtn = createCollapseButton(
       'puzzle-right-collapse',
       '›',
       this.puzzleCoachCard.id,
+      locale,
     );
     this.puzzleRightCollapseBtn.addEventListener('click', () => {
       this.puzzleRightCollapsed = true;
@@ -3086,12 +3840,15 @@ export class GameUI {
 
     const puzzleModeSwitch = el('div', 'puzzle-mode-switch');
     puzzleModeSwitch.setAttribute('role', 'group');
-    puzzleModeSwitch.setAttribute('aria-label', 'Puzzle mode');
+    puzzleModeSwitch.setAttribute(
+      'aria-label',
+      t('puzzle.modeAria', undefined, locale),
+    );
 
     this.puzzleModeLibraryBtn = el(
       'button',
       'puzzle-mode-btn is-active',
-      'Library',
+      t('puzzle.mode.library', undefined, locale),
     );
     this.puzzleModeLibraryBtn.type = 'button';
     this.puzzleModeLibraryBtn.dataset.testid = 'puzzle-mode-library';
@@ -3100,7 +3857,11 @@ export class GameUI {
       this.handlers.onSetPuzzleMode('library');
     });
 
-    this.puzzleModeRushBtn = el('button', 'puzzle-mode-btn', 'Puzzle Rush');
+    this.puzzleModeRushBtn = el(
+      'button',
+      'puzzle-mode-btn',
+      t('puzzle.mode.rush', undefined, locale),
+    );
     this.puzzleModeRushBtn.type = 'button';
     this.puzzleModeRushBtn.dataset.testid = 'puzzle-mode-rush';
     this.puzzleModeRushBtn.setAttribute('aria-pressed', 'false');
@@ -3109,21 +3870,30 @@ export class GameUI {
     });
     puzzleModeSwitch.append(this.puzzleModeLibraryBtn, this.puzzleModeRushBtn);
 
+    const initialPuzzle = getLocalizedPuzzle(PUZZLES_CATALOG[0], locale);
     const puzzleIdentity = el('div', 'puzzle-coach-identity');
     const puzzleBadges = el('div', 'puzzle-coach-badges');
     this.puzzleTierRatingBadge = el(
       'span',
       'puzzle-tier-pill',
-      'BEGINNER · 420',
+      `${getPuzzleTierLabel(PUZZLES_CATALOG[0].tier, locale).toUpperCase()} · ${PUZZLES_CATALOG[0].rating}`,
     );
-    this.puzzleSideBadge = el('span', 'trainer-side-pill is-white', 'White');
+    this.puzzleSideBadge = el(
+      'span',
+      'trainer-side-pill is-white',
+      t('color.white', undefined, locale),
+    );
     this.puzzleRushIndexBadge = el(
       'span',
       'puzzle-rush-index-pill',
       `#1 / ${PUZZLES_CATALOG.length}`,
     );
     this.puzzleRushIndexBadge.hidden = true;
-    this.puzzleRetryBadge = el('span', 'puzzle-retry-pill', 'RETRY FOR ★★★');
+    this.puzzleRetryBadge = el(
+      'span',
+      'puzzle-retry-pill',
+      t('puzzle.retryBadge', undefined, locale),
+    );
     this.puzzleRetryBadge.dataset.testid = 'puzzle-retry-badge';
     this.puzzleRetryBadge.hidden = true;
     puzzleBadges.append(
@@ -3133,11 +3903,7 @@ export class GameUI {
       this.puzzleRetryBadge,
     );
 
-    this.puzzleTitleEl = el(
-      'h2',
-      'puzzle-title',
-      PUZZLES_CATALOG[0].title,
-    );
+    this.puzzleTitleEl = el('h2', 'puzzle-title', initialPuzzle.title);
     this.puzzleThemeTags = el('div', 'puzzle-theme-tags');
     puzzleIdentity.append(
       puzzleBadges,
@@ -3146,16 +3912,24 @@ export class GameUI {
     );
 
     const puzzleMetrics = el('div', 'puzzle-metrics-row');
-    this.puzzleProgressEl = el('div', 'puzzle-progress-pill', 'Move 0 of 1');
+    this.puzzleProgressEl = el(
+      'div',
+      'puzzle-progress-pill',
+      t('puzzle.progress', { done: 0, total: 1 }, locale),
+    );
     this.puzzleProgressEl.dataset.testid = 'puzzle-progress';
 
-    this.puzzleTimerEl = el('div', 'puzzle-timer-pill', '0:00 / 0:15 par');
+    this.puzzleTimerEl = el(
+      'div',
+      'puzzle-timer-pill',
+      t('puzzle.timerPar', { clock: '0:00', par: '0:15' }, locale),
+    );
     this.puzzleTimerEl.dataset.testid = 'puzzle-timer';
 
     this.puzzleStatsEl = el(
       'div',
       'puzzle-stats-pill',
-      'Hints: 0 · Mistakes: 0',
+      t('trainer.drillStats', { hints: 0, mistakes: 0 }, locale),
     );
     this.puzzleStatsEl.dataset.testid = 'puzzle-stats';
     puzzleMetrics.append(
@@ -3171,14 +3945,22 @@ export class GameUI {
     this.puzzleFeedbackBox.setAttribute('aria-live', 'polite');
 
     const puzzleActions = el('div', 'puzzle-coach-actions');
-    this.puzzleHintBtn = el('button', 'puzzle-action-btn is-hint', 'Hint');
+    this.puzzleHintBtn = el(
+      'button',
+      'puzzle-action-btn is-hint',
+      t('trainer.btn.hint', undefined, locale),
+    );
     this.puzzleHintBtn.type = 'button';
     this.puzzleHintBtn.dataset.testid = 'puzzle-btn-hint';
     this.puzzleHintBtn.addEventListener('click', () => {
       this.handlers.onRequestPuzzleHint();
     });
 
-    this.puzzleRestartBtn = el('button', 'puzzle-action-btn', 'Restart');
+    this.puzzleRestartBtn = el(
+      'button',
+      'puzzle-action-btn',
+      t('puzzle.btn.restart', undefined, locale),
+    );
     this.puzzleRestartBtn.type = 'button';
     this.puzzleRestartBtn.dataset.testid = 'puzzle-btn-restart';
     this.puzzleRestartBtn.addEventListener('click', () => {
@@ -3188,7 +3970,7 @@ export class GameUI {
     this.puzzleRestartRushBtn = el(
       'button',
       'puzzle-action-btn is-rush-restart',
-      'Restart Rush',
+      t('puzzle.btn.restartRush', undefined, locale),
     );
     this.puzzleRestartRushBtn.type = 'button';
     this.puzzleRestartRushBtn.dataset.testid = 'puzzle-btn-restart-rush';
@@ -3215,19 +3997,19 @@ export class GameUI {
     this.puzzleSolvedHeading = el(
       'div',
       'puzzle-solved-heading',
-      'Puzzle Solved!',
+      t('puzzle.solved.heading', undefined, locale),
     );
     this.puzzleRatingDeltaBadge = el(
       'span',
       'puzzle-rating-delta-badge',
-      '+20 Rating',
+      t('puzzle.solved.ratingDelta', { delta: '+20' }, locale),
     );
     this.puzzleRatingDeltaBadge.dataset.testid = 'puzzle-rating-delta';
     this.puzzleRatingDeltaBadge.hidden = true;
     this.puzzleMainEloDeltaBadge = el(
       'span',
       'puzzle-main-elo-delta-badge',
-      '+6 Chess Elo',
+      t('puzzle.solved.mainEloDelta', { delta: 6 }, locale),
     );
     this.puzzleMainEloDeltaBadge.dataset.testid = 'puzzle-main-elo-delta';
     this.puzzleMainEloDeltaBadge.hidden = true;
@@ -3244,7 +4026,7 @@ export class GameUI {
     this.puzzleNextBtn = el(
       'button',
       'puzzle-complete-btn is-primary',
-      'Next Puzzle',
+      t('puzzle.btn.next', undefined, locale),
     );
     this.puzzleNextBtn.type = 'button';
     this.puzzleNextBtn.dataset.testid = 'puzzle-btn-next';
@@ -3255,7 +4037,7 @@ export class GameUI {
     this.puzzleReplayBtn = el(
       'button',
       'puzzle-complete-btn is-accent',
-      'Replay',
+      t('puzzle.btn.replay', undefined, locale),
     );
     this.puzzleReplayBtn.type = 'button';
     this.puzzleReplayBtn.dataset.testid = 'puzzle-btn-replay';
@@ -3266,7 +4048,7 @@ export class GameUI {
     this.puzzlePracticeAiBtn = el(
       'button',
       'puzzle-complete-btn',
-      'Practice vs AI',
+      t('puzzle.btn.practiceAi', undefined, locale),
     );
     this.puzzlePracticeAiBtn.type = 'button';
     this.puzzlePracticeAiBtn.dataset.testid = 'puzzle-btn-practice-ai';
@@ -3296,23 +4078,27 @@ export class GameUI {
     this.puzzleRushOverHeading = el(
       'div',
       'puzzle-rush-over-heading',
-      'PUZZLE RUSH OVER',
+      t('puzzle.rushOver.heading', undefined, locale),
     );
     const rushScoreRow = el('div', 'puzzle-rush-over-score-row');
     this.puzzleRushOverScore = el('div', 'puzzle-rush-over-score', '0');
     this.puzzleRushNewBestBadge = el(
       'span',
       'puzzle-rush-new-best',
-      'NEW BEST!',
+      t('puzzle.rushOver.newBest', undefined, locale),
     );
     this.puzzleRushNewBestBadge.hidden = true;
     rushScoreRow.append(this.puzzleRushOverScore, this.puzzleRushNewBestBadge);
 
-    this.puzzleRushOverBest = el('div', 'puzzle-rush-over-meta', 'Best Rush: 0');
+    this.puzzleRushOverBest = el(
+      'div',
+      'puzzle-rush-over-meta',
+      t('puzzle.bestRushBadge', { best: 0 }, locale),
+    );
     this.puzzleRushOverRating = el(
       'div',
       'puzzle-rush-over-meta',
-      'Puzzle Rating: 0 (±0)',
+      t('puzzle.rushOver.ratingLine', { rating: 0, delta: '±0' }, locale),
     );
     this.puzzleRushOverMainElo = el(
       'div',
@@ -3326,7 +4112,7 @@ export class GameUI {
     this.puzzleRushAgainBtn = el(
       'button',
       'puzzle-complete-btn is-primary',
-      'Play Rush Again',
+      t('puzzle.btn.rushAgain', undefined, locale),
     );
     this.puzzleRushAgainBtn.type = 'button';
     this.puzzleRushAgainBtn.dataset.testid = 'puzzle-btn-rush-again';
@@ -3337,7 +4123,7 @@ export class GameUI {
     this.puzzleRushToLibraryBtn = el(
       'button',
       'puzzle-complete-btn',
-      'Back to Library',
+      t('puzzle.btn.backToLibrary', undefined, locale),
     );
     this.puzzleRushToLibraryBtn.type = 'button';
     this.puzzleRushToLibraryBtn.dataset.testid = 'puzzle-btn-rush-to-library';
@@ -3373,8 +4159,9 @@ export class GameUI {
     this.puzzleRightExpandBtn = createExpandPill(
       'puzzle-right-expand',
       'is-puzzle is-right',
-      '◂ Coach',
+      t('trainer.coachExpandDesktop', undefined, locale),
       this.puzzleCoachCard.id,
+      locale,
     );
     this.puzzleRightExpandBtn.addEventListener('click', () => {
       this.puzzleRightCollapsed = false;
@@ -3388,7 +4175,7 @@ export class GameUI {
       this.puzzleCoachCard,
       this.puzzleRightExpandBtn,
     );
-    rootOverlayHost.append(this.puzzleHud);
+    this.mountRoot(this.puzzleHud);
 
     // 12. Lazy 3D Loading & Offline Fallback Banners
     this.view3dLoadingBanner = el(
@@ -3404,7 +4191,7 @@ export class GameUI {
     this.view3dLoadingLabel = el(
       'div',
       'view-3d-banner-text',
-      'Loading 3D Sanctum (0 / 12)...',
+      t('view3d.loading', { loaded: 0, total: 12 }, locale),
     );
     const loadBannerTrack = el('div', 'view-3d-progress-track');
     this.view3dLoadingBarFill = el('div', 'view-3d-progress-fill');
@@ -3415,7 +4202,7 @@ export class GameUI {
     const cancel3dBtn = el(
       'button',
       'view-3d-banner-btn is-secondary',
-      'Stay in 2D',
+      t('view3d.stayIn2d', undefined, locale),
     );
     cancel3dBtn.type = 'button';
     cancel3dBtn.dataset.testid = 'btn-cancel-3d-load';
@@ -3424,7 +4211,7 @@ export class GameUI {
     });
 
     this.view3dLoadingBanner.append(loadBannerBody, cancel3dBtn);
-    rootOverlayHost.append(this.view3dLoadingBanner);
+    this.mountRoot(this.view3dLoadingBanner);
 
     this.view3dErrorBanner = el('div', 'view-3d-banner view-3d-error-banner');
     this.view3dErrorBanner.dataset.testid = 'view-3d-error-banner';
@@ -3434,7 +4221,11 @@ export class GameUI {
     this.view3dErrorText = el('div', 'view-3d-banner-text', '');
     const errorActions = el('div', 'view-3d-banner-actions');
 
-    const retry3dBtn = el('button', 'view-3d-banner-btn is-primary', 'Retry 3D');
+    const retry3dBtn = el(
+      'button',
+      'view-3d-banner-btn is-primary',
+      t('view3d.retry3d', undefined, locale),
+    );
     retry3dBtn.type = 'button';
     retry3dBtn.dataset.testid = 'btn-retry-3d-load';
     retry3dBtn.addEventListener('click', () => {
@@ -3444,7 +4235,7 @@ export class GameUI {
     const dismiss3dErrBtn = el(
       'button',
       'view-3d-banner-btn is-secondary',
-      'Dismiss',
+      t('view3d.dismiss', undefined, locale),
     );
     dismiss3dErrBtn.type = 'button';
     dismiss3dErrBtn.dataset.testid = 'btn-dismiss-3d-error';
@@ -3454,7 +4245,7 @@ export class GameUI {
 
     errorActions.append(retry3dBtn, dismiss3dErrBtn);
     this.view3dErrorBanner.append(this.view3dErrorText, errorActions);
-    rootOverlayHost.append(this.view3dErrorBanner);
+    this.mountRoot(this.view3dErrorBanner);
 
     // 13. In-Game Celebration Toast
     this.celebrationToast = el('div', 'celebration-toast');
@@ -3467,7 +4258,11 @@ export class GameUI {
     celIcon.setAttribute('aria-hidden', 'true');
 
     const celBody = el('div', 'celebration-toast-body');
-    this.celebrationBadgeEl = el('div', 'celebration-toast-badge', 'Milestone');
+    this.celebrationBadgeEl = el(
+      'div',
+      'celebration-toast-badge',
+      t('toast.defaultBadge', undefined, locale),
+    );
     this.celebrationTitleEl = el('div', 'celebration-toast-title', '');
     this.celebrationTitleEl.dataset.testid = 'celebration-toast-title';
     this.celebrationSubtitleEl = el('div', 'celebration-toast-subtitle', '');
@@ -3479,17 +4274,137 @@ export class GameUI {
 
     const celCloseBtn = el('button', 'celebration-toast-close', '×');
     celCloseBtn.type = 'button';
-    celCloseBtn.setAttribute('aria-label', 'Dismiss notification');
+    celCloseBtn.setAttribute(
+      'aria-label',
+      t('toast.dismissAria', undefined, locale),
+    );
     celCloseBtn.addEventListener('click', () => {
       this.clearCelebrationTimer();
       this.handlers.onDismissActiveCelebration();
     });
 
     this.celebrationToast.append(celIcon, celBody, celCloseBtn);
-    rootOverlayHost.append(this.celebrationToast);
+    this.mountRoot(this.celebrationToast);
+
+    if (initialPrefs?.mobileDrawerOpen) {
+      this.setMobileDrawerOpen(true);
+    }
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.topbarResizeObserver = new ResizeObserver(() => {
+        this.syncTopbarOffset();
+      });
+      this.topbarResizeObserver.observe(this.topbar);
+    }
 
     window.addEventListener('keydown', this.handleKeyDown);
     document.addEventListener('pointerdown', this.handleDocumentPointerDown);
+  }
+
+  private syncTopbarOffset(): void {
+    if (this.destroyed || this.mobileDrawerOpen) return;
+    const rect = this.topbar.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const shellRect = this.shell.getBoundingClientRect();
+    const bottomPx = Math.ceil(rect.bottom - shellRect.top);
+    if (bottomPx > 0) {
+      this.shell.style.setProperty('--hud-topbar-bottom', `${bottomPx}px`);
+    }
+  }
+
+  private scheduleTopbarOffsetSync(): void {
+    if (this.destroyed || this.topbarOffsetRaf !== null) return;
+    if (typeof requestAnimationFrame === 'undefined') {
+      this.syncTopbarOffset();
+      return;
+    }
+    this.topbarOffsetRaf = requestAnimationFrame(() => {
+      this.topbarOffsetRaf = null;
+      this.syncTopbarOffset();
+    });
+  }
+
+  private mountRoot(...nodes: HTMLElement[]): void {
+    for (const node of nodes) {
+      this.mountedRoots.push(node);
+      this.shell.append(node);
+    }
+  }
+
+  private createLocaleSwitch(
+    placement: 'lobby' | 'hud',
+    locale: Locale,
+  ): {
+    group: HTMLElement;
+    huBtn: HTMLButtonElement;
+    enBtn: HTMLButtonElement;
+  } {
+    const group = el('div', `locale-toggle is-${placement}`);
+    group.dataset.testid = `locale-switch-${placement}`;
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', t('locale.switchAria', undefined, locale));
+
+    const huBtn = el(
+      'button',
+      locale === 'hu' ? 'locale-toggle-btn is-active' : 'locale-toggle-btn',
+      t('lang.hu', undefined, locale),
+    );
+    huBtn.type = 'button';
+    huBtn.dataset.testid = `locale-btn-${placement}-hu`;
+    huBtn.setAttribute('aria-pressed', String(locale === 'hu'));
+    huBtn.setAttribute(
+      'aria-label',
+      t(
+        'lang.switchAria',
+        { language: t('lang.huFull', undefined, locale) },
+        locale,
+      ),
+    );
+    huBtn.addEventListener('click', () => {
+      this.handlers.onSetLocale('hu');
+    });
+
+    const enBtn = el(
+      'button',
+      locale === 'en' ? 'locale-toggle-btn is-active' : 'locale-toggle-btn',
+      t('lang.en', undefined, locale),
+    );
+    enBtn.type = 'button';
+    enBtn.dataset.testid = `locale-btn-${placement}-en`;
+    enBtn.setAttribute('aria-pressed', String(locale === 'en'));
+    enBtn.setAttribute(
+      'aria-label',
+      t(
+        'lang.switchAria',
+        { language: t('lang.enFull', undefined, locale) },
+        locale,
+      ),
+    );
+    enBtn.addEventListener('click', () => {
+      this.handlers.onSetLocale('en');
+    });
+
+    group.append(huBtn, enBtn);
+    return { group, huBtn, enBtn };
+  }
+
+  public captureViewPrefs(): GameUIViewPrefs {
+    return {
+      lobbyLbSource: this.lobbyLeaderboardTab,
+      lobbyLbMetric: this.lobbyLeaderboardMetric,
+      allGoalsExpanded: this.allGoalsExpanded,
+      trainerSideFilter: this.trainerSideFilter,
+      puzzleTierFilter: this.puzzleTierFilter,
+      puzzleThemeFilter: this.puzzleThemeFilter,
+      trainerLeftCollapsed: this.trainerLeftCollapsed,
+      trainerRightCollapsed: this.trainerRightCollapsed,
+      puzzleLeftCollapsed: this.puzzleLeftCollapsed,
+      puzzleRightCollapsed: this.puzzleRightCollapsed,
+      lobbySelectedColor: this.lobbySelectedColor,
+      lobbySelectedDifficulty: this.lobbySelectedDifficulty,
+      lobbyDraftSyncedProfileId: this.lobbyDraftSyncedProfileId,
+      mobileDrawerOpen: this.mobileDrawerOpen,
+    };
   }
 
   public promptPromotion(
@@ -3523,11 +4438,32 @@ export class GameUI {
   }
 
   public syncState(state: GameUIState): void {
-    const prevInLobby = this.currentInLobby;
-    const prevInOpeningTrainer = this.currentInOpeningTrainer;
-    const prevInPuzzleTrainer = this.currentInPuzzleTrainer;
+    const locale = state.locale;
+    this.currentLocale = locale;
+
+    const isHu = locale === 'hu';
+    this.lobbyLocaleHuBtn.classList.toggle('is-active', isHu);
+    this.lobbyLocaleHuBtn.setAttribute('aria-pressed', String(isHu));
+    this.lobbyLocaleEnBtn.classList.toggle('is-active', !isHu);
+    this.lobbyLocaleEnBtn.setAttribute('aria-pressed', String(!isHu));
+    this.hudLocaleHuBtn.classList.toggle('is-active', isHu);
+    this.hudLocaleHuBtn.setAttribute('aria-pressed', String(isHu));
+    this.hudLocaleEnBtn.classList.toggle('is-active', !isHu);
+    this.hudLocaleEnBtn.setAttribute('aria-pressed', String(!isHu));
+
+    const skipFirstRemountTransitions = this.hadInitialPrefs && !this.hasSyncedOnce;
+    const prevInLobby = skipFirstRemountTransitions
+      ? state.inLobby
+      : this.currentInLobby;
+    const prevInOpeningTrainer = skipFirstRemountTransitions
+      ? state.inOpeningTrainer
+      : this.currentInOpeningTrainer;
+    const prevInPuzzleTrainer = skipFirstRemountTransitions
+      ? state.inPuzzleTrainer
+      : this.currentInPuzzleTrainer;
     const prevPlayerColor = this.currentPlayerColor;
     const prevDifficulty = this.currentDifficulty;
+    this.hasSyncedOnce = true;
 
     this.currentViewMode = state.viewMode;
     this.shell.dataset.viewMode = state.viewMode;
@@ -3567,6 +4503,10 @@ export class GameUI {
       this.setMobileDrawerOpen(false);
     }
 
+    if (!state.inLobby) {
+      this.scheduleTopbarOffsetSync();
+    }
+
     if (this.isMobileViewport()) {
       if (enteredOpeningTrainer) {
         this.setOpeningListCollapsed(true);
@@ -3586,7 +4526,7 @@ export class GameUI {
       this.lobbyDraftSyncedProfileId = state.activeProfile.id;
       this.lobbySelectedColor = state.playerColor;
       this.lobbySelectedDifficulty = state.difficulty;
-    } else {
+    } else if (!skipFirstRemountTransitions) {
       if (state.playerColor !== prevPlayerColor) {
         this.lobbySelectedColor = state.playerColor;
       }
@@ -3611,16 +4551,12 @@ export class GameUI {
 
     // 1. Topbar controls (Opening Trainer / Puzzles vs Live Match)
     this.viewModeToggleBtn.textContent = state.viewMode === '3d' ? '2D' : '3D';
-    this.viewModeToggleBtn.setAttribute(
-      'aria-label',
+    const switchViewLabel =
       state.viewMode === '3d'
-        ? 'Switch to 2D Classic'
-        : 'Switch to 3D Sanctum',
-    );
-    this.viewModeToggleBtn.title =
-      state.viewMode === '3d'
-        ? 'Switch to 2D Classic'
-        : 'Switch to 3D Sanctum';
+        ? t('hud.switchTo2d', undefined, locale)
+        : t('hud.switchTo3d', undefined, locale);
+    this.viewModeToggleBtn.setAttribute('aria-label', switchViewLabel);
+    this.viewModeToggleBtn.title = switchViewLabel;
     this.viewModeToggleBtn.disabled = state.isLoading3D;
     this.viewModeToggleBtn.setAttribute('aria-busy', String(state.isLoading3D));
 
@@ -3641,7 +4577,9 @@ export class GameUI {
     this.newGameBtn.hidden = inAnyTrainer;
 
     const isWhite = state.playerColor === 'w';
-    this.playSideText.textContent = isWhite ? 'Play as White' : 'Play as Black';
+    this.playSideText.textContent = isWhite
+      ? t('hud.playAsWhite', undefined, locale)
+      : t('hud.playAsBlack', undefined, locale);
     this.playSideDot.className = isWhite
       ? 'side-dot side-dot-white'
       : 'side-dot side-dot-black';
@@ -3653,12 +4591,12 @@ export class GameUI {
 
     this.aiMoveBtn.disabled = state.isBusy || state.status.isGameOver;
     this.aiMoveBtn.title = state.isPracticeMatch
-      ? 'Play an AI-assisted move (Practice · Unrated)'
-      : 'Ask AI to play a move for you (-20% max Elo gain this match)';
+      ? t('hud.aiMoveTitlePractice', undefined, locale)
+      : t('hud.aiMoveTitleRated', undefined, locale);
     this.undoBtn.disabled = !state.canUndo;
     this.undoBtn.title = state.isPracticeMatch
-      ? 'Undo last move (Practice · Unrated)'
-      : 'Undo last move (-10% max Elo gain this match)';
+      ? t('hud.undoTitlePractice', undefined, locale)
+      : t('hud.undoTitleRated', undefined, locale);
 
     const resignDisabled =
       state.status.isGameOver ||
@@ -3673,59 +4611,60 @@ export class GameUI {
     this.newGameBtn.disabled = blockedBy3DLoad;
 
     // Mute / SFX toggles (Topbar + Lobby header)
+    const muteAria = state.isMuted
+      ? t('hud.unmuteAria', undefined, locale)
+      : t('hud.muteAria', undefined, locale);
+    const muteAllAria = state.isMuted
+      ? t('hud.unmuteAllAria', undefined, locale)
+      : t('hud.muteAllAria', undefined, locale);
     this.muteBtn.classList.toggle('is-muted', state.isMuted);
     this.muteBtn.setAttribute('aria-pressed', String(state.isMuted));
-    this.muteBtn.setAttribute(
-      'aria-label',
-      state.isMuted ? 'Unmute audio (M)' : 'Mute audio (M)',
-    );
+    this.muteBtn.setAttribute('aria-label', muteAria);
     this.muteIcon.textContent = state.isMuted ? '🔇' : '🔊';
-    this.muteLabel.textContent = state.isMuted ? 'Muted' : 'Sound';
+    this.muteLabel.textContent = state.isMuted
+      ? t('hud.muted', undefined, locale)
+      : t('hud.sound', undefined, locale);
 
     this.mobileQuickMuteBtn.classList.toggle('is-muted', state.isMuted);
     this.mobileQuickMuteBtn.setAttribute('aria-pressed', String(state.isMuted));
-    this.mobileQuickMuteBtn.setAttribute(
-      'aria-label',
-      state.isMuted ? 'Unmute audio (M)' : 'Mute audio (M)',
-    );
+    this.mobileQuickMuteBtn.setAttribute('aria-label', muteAria);
     this.mobileQuickMuteBtn.textContent = state.isMuted ? '🔇' : '🔊';
 
     this.lobbySfxBtn.classList.toggle('is-active', !state.isMuted);
     this.lobbySfxBtn.classList.toggle('is-muted', state.isMuted);
     this.lobbySfxBtn.setAttribute('aria-pressed', String(state.isMuted));
-    this.lobbySfxBtn.setAttribute(
-      'aria-label',
-      state.isMuted ? 'Unmute all audio (M)' : 'Mute all audio (M)',
-    );
+    this.lobbySfxBtn.setAttribute('aria-label', muteAllAria);
     this.lobbySfxIcon.textContent = state.isMuted ? '🔇' : '🔊';
-    this.lobbySfxLabel.textContent = state.isMuted ? 'Muted' : 'Sound On';
+    this.lobbySfxLabel.textContent = state.isMuted
+      ? t('hud.muted', undefined, locale)
+      : t('hud.soundOn', undefined, locale);
 
     // Music toggles (Topbar + Lobby header) & Next Track button
     const musicAudible = state.musicEnabled && !state.isMuted;
+    const musicAria = state.musicEnabled
+      ? t('hud.turnMusicOffAria', undefined, locale)
+      : t('hud.turnMusicOnAria', undefined, locale);
+    const musicText = state.musicEnabled
+      ? t('hud.musicOn', undefined, locale)
+      : t('hud.musicOff', undefined, locale);
     this.musicBtn.classList.toggle('is-active', musicAudible);
     this.musicBtn.classList.toggle('is-music-off', !state.musicEnabled);
     this.musicBtn.setAttribute('aria-pressed', String(state.musicEnabled));
-    this.musicBtn.setAttribute(
-      'aria-label',
-      state.musicEnabled ? 'Turn music off' : 'Turn music on',
-    );
-    this.musicLabel.textContent = state.musicEnabled ? 'Music On' : 'Music Off';
+    this.musicBtn.setAttribute('aria-label', musicAria);
+    this.musicLabel.textContent = musicText;
 
     this.lobbyMusicBtn.classList.toggle('is-active', musicAudible);
     this.lobbyMusicBtn.classList.toggle('is-off', !state.musicEnabled);
     this.lobbyMusicBtn.setAttribute('aria-pressed', String(state.musicEnabled));
-    this.lobbyMusicBtn.setAttribute(
-      'aria-label',
-      state.musicEnabled ? 'Turn music off' : 'Turn music on',
-    );
-    this.lobbyMusicLabel.textContent = state.musicEnabled ? 'Music On' : 'Music Off';
+    this.lobbyMusicBtn.setAttribute('aria-label', musicAria);
+    this.lobbyMusicLabel.textContent = musicText;
 
     this.nextTrackBtn.hidden = !state.musicEnabled;
     this.nextTrackBtn.disabled =
       !musicAudible || state.inLobby || state.musicMode === 'menu';
     this.nextTrackBtn.title = state.currentTrackTitle
-      ? `Next track (now: ${state.currentTrackTitle})`
-      : 'Next music track';
+      ? t('hud.nextTrackNow', { track: state.currentTrackTitle }, locale)
+      : t('hud.nextTrack', undefined, locale);
 
     // 2. Floating turn / status pill
     const { status } = state;
@@ -3738,26 +4677,39 @@ export class GameUI {
       this.playAgainBtn.hidden = false;
 
       if (status.isResigned) {
-        const winnerLabel = status.winner === 'w' ? 'White' : 'Black';
+        const winnerLabel = getColorLabel(status.winner === 'w' ? 'w' : 'b', locale);
         this.statusDot.className =
           status.winner === 'w'
             ? 'turn-dot turn-dot-white'
             : 'turn-dot turn-dot-black';
-        this.statusText.textContent = `RESIGNED · ${winnerLabel} Wins!`;
+        this.statusText.textContent = t(
+          'hud.status.resigned',
+          { winner: winnerLabel },
+          locale,
+        );
       } else if (status.isCheckmate) {
-        const winnerLabel = status.winner === 'w' ? 'White' : 'Black';
+        const winnerLabel = getColorLabel(status.winner === 'w' ? 'w' : 'b', locale);
         this.statusDot.className =
           status.winner === 'w'
             ? 'turn-dot turn-dot-white'
             : 'turn-dot turn-dot-black';
-        this.statusText.textContent = `CHECKMATE · ${winnerLabel} Wins!`;
+        this.statusText.textContent = t(
+          'hud.status.checkmate',
+          { winner: winnerLabel },
+          locale,
+        );
       } else if (status.isStalemate) {
         this.statusDot.className = 'turn-dot turn-dot-draw';
-        this.statusText.textContent = 'STALEMATE · Draw';
+        this.statusText.textContent = t('hud.status.stalemate', undefined, locale);
       } else {
-        const reason = status.drawReason ? ` (${status.drawReason})` : '';
         this.statusDot.className = 'turn-dot turn-dot-draw';
-        this.statusText.textContent = `DRAW${reason}`;
+        this.statusText.textContent = status.drawReason
+          ? t(
+              'hud.status.drawWithReason',
+              { reason: localizeDrawReason(status.drawReason, locale) },
+              locale,
+            )
+          : t('hud.status.draw', undefined, locale);
       }
     } else {
       this.playAgainBtn.hidden = true;
@@ -3771,18 +4723,33 @@ export class GameUI {
         ? 'turn-dot turn-dot-white'
         : 'turn-dot turn-dot-black';
 
-      const sideName = isWhiteSide ? 'Human (White)' : 'Symbiote (Black)';
+      const sideName = isWhiteSide
+        ? t('faction.humanWhite', undefined, locale)
+        : t('faction.symbioteBlack', undefined, locale);
       if (state.isAIThinking) {
-        this.statusText.textContent = `${sideName} Thinking...`;
+        this.statusText.textContent = t(
+          'hud.status.thinking',
+          { side: sideName },
+          locale,
+        );
       } else if (state.isAnimating) {
-        this.statusText.textContent = `${sideName} Moving...`;
+        this.statusText.textContent = t(
+          'hud.status.moving',
+          { side: sideName },
+          locale,
+        );
       } else {
-        this.statusText.textContent = `${sideName} to Move`;
+        this.statusText.textContent = t(
+          'hud.status.toMove',
+          { side: sideName },
+          locale,
+        );
       }
     }
 
     // 2b. Live Elo, Match Timer & Max-Gain Assist Badge
-    this.hudEloBadge.textContent = `${state.activeProfile.name} · ${state.eloLedger.currentElo} Elo`;
+    const eloUnit = t('unit.elo', undefined, locale);
+    this.hudEloBadge.textContent = `${state.activeProfile.name} · ${state.eloLedger.currentElo} ${eloUnit}`;
     this.hudTimerBadge.textContent = formatMatchTime(state.matchElapsedSeconds);
 
     // 2c. Compact mobile header turn / Elo chip
@@ -3791,7 +4758,7 @@ export class GameUI {
       this.mobileTurnDot.className = openingSideWhite
         ? 'turn-dot turn-dot-white'
         : 'turn-dot turn-dot-black';
-      this.mobileTurnLabel.textContent = 'Openings';
+      this.mobileTurnLabel.textContent = t('hud.openings', undefined, locale);
       this.mobileTurnChip.classList.remove('is-check');
     } else if (state.inPuzzleTrainer && state.puzzleState) {
       const puzzleSideWhite = state.puzzleState.puzzle.side === 'w';
@@ -3800,25 +4767,29 @@ export class GameUI {
         : 'turn-dot turn-dot-black';
       this.mobileTurnLabel.textContent =
         state.puzzleState.mode === 'rush'
-          ? `Rush · ${state.puzzleState.rushScore}`
-          : 'Puzzles';
+          ? t('hud.mobileRush', { score: state.puzzleState.rushScore }, locale)
+          : t('hud.puzzles', undefined, locale);
       this.mobileTurnChip.classList.remove('is-check');
     } else {
       this.mobileTurnDot.className = this.statusDot.className;
       const inLiveCheck = status.inCheck && !status.isGameOver;
       this.mobileTurnLabel.textContent = inLiveCheck
-        ? `CHECK · ${state.eloLedger.currentElo}`
-        : `${state.eloLedger.currentElo} Elo`;
+        ? t('hud.mobileCheckElo', { elo: state.eloLedger.currentElo }, locale)
+        : `${state.eloLedger.currentElo} ${eloUnit}`;
       this.mobileTurnChip.classList.toggle('is-check', inLiveCheck);
     }
 
     const { cappedMaxWinElo, gainCapPct } = state.maxWinPreview;
     const capParts: string[] = [];
     if (state.matchSideSwitched) {
-      capParts.push('0% · side switched');
+      capParts.push(t('hud.sideSwitchedZero', undefined, locale));
     } else {
       capParts.push(`${gainCapPct}%`);
-      const assistText = formatAssistSummary(state.aiHintsUsed, state.undosUsed);
+      const assistText = formatAssistSummary(
+        state.aiHintsUsed,
+        state.undosUsed,
+        locale,
+      );
       if (assistText) {
         capParts.push(assistText);
       }
@@ -3827,9 +4798,19 @@ export class GameUI {
       state.status.moveCount > 0 &&
       state.ratedDifficulty !== state.difficulty
     ) {
-      capParts.push(`rated ${AI_DIFFICULTY_INFO[state.ratedDifficulty].label}`);
+      capParts.push(
+        t(
+          'hud.ratedTier',
+          { tier: getDifficultyLabel(state.ratedDifficulty, locale) },
+          locale,
+        ),
+      );
     }
-    this.hudMaxGainBadge.textContent = `Win: +${cappedMaxWinElo} Elo (${capParts.join(' · ')})`;
+    this.hudMaxGainBadge.textContent = t(
+      'hud.winPreview',
+      { gain: cappedMaxWinElo, details: capParts.join(' · ') },
+      locale,
+    );
     this.hudMaxGainBadge.classList.toggle('is-warn', gainCapPct > 0 && gainCapPct < 100);
     this.hudMaxGainBadge.classList.toggle('is-zero', gainCapPct === 0);
     this.hudMaxGainBadge.hidden = state.isPracticeMatch;
@@ -3847,25 +4828,32 @@ export class GameUI {
 
     const isHighQuality = state.quality === 'high';
     this.qualityBtn.textContent = isHighQuality
-      ? 'Quality: High'
-      : 'Quality: Balanced';
+      ? t('hud.qualityHigh', undefined, locale)
+      : t('hud.qualityBalanced', undefined, locale);
     this.qualityBtn.classList.toggle('is-active', isHighQuality);
     this.qualityBtn.setAttribute('aria-pressed', String(isHighQuality));
 
-    this.fpsBadge.textContent = state.fps > 0 ? `${state.fps} FPS` : '-- FPS';
+    this.fpsBadge.textContent =
+      state.fps > 0
+        ? t('unit.fps', { fps: state.fps }, locale)
+        : t('unit.fpsUnknown', undefined, locale);
 
     const showNowPlaying =
       state.musicEnabled && !state.isMuted && Boolean(state.currentTrackTitle);
     this.nowPlayingBadge.hidden = !showNowPlaying;
     if (showNowPlaying) {
       this.nowPlayingBadge.textContent = `♪ ${state.currentTrackTitle}`;
-      this.nowPlayingBadge.title = `Now playing: ${state.currentTrackTitle}`;
+      this.nowPlayingBadge.title = t(
+        'hud.nowPlayingTitle',
+        { track: state.currentTrackTitle },
+        locale,
+      );
     }
 
     // 5. Hovered piece badge
     if (state.hoveredPiece && !state.inLobby && !state.showEndgameOverlay) {
-      const sideLabel = state.hoveredPiece.color === 'w' ? 'White' : 'Black';
-      const pieceLabel = PIECE_KIND_LABELS[state.hoveredPiece.type];
+      const sideLabel = getColorLabel(state.hoveredPiece.color, locale);
+      const pieceLabel = getPieceKindLabel(state.hoveredPiece.type, locale);
       this.hoverPieceBadge.dataset.color = state.hoveredPiece.color;
       this.hoverPieceDot.className =
         state.hoveredPiece.color === 'w'
@@ -3906,6 +4894,12 @@ export class GameUI {
 
   public destroy(): void {
     this.destroyed = true;
+    this.topbarResizeObserver?.disconnect();
+    this.topbarResizeObserver = null;
+    if (this.topbarOffsetRaf !== null) {
+      cancelAnimationFrame(this.topbarOffsetRaf);
+      this.topbarOffsetRaf = null;
+    }
     window.removeEventListener('keydown', this.handleKeyDown);
     document.removeEventListener('pointerdown', this.handleDocumentPointerDown);
     this.disarmResign();
@@ -3914,6 +4908,10 @@ export class GameUI {
     this.clearCelebrationTimer();
     this.finishPromotion(null);
     this.board2d.destroy();
+    for (const node of this.mountedRoots) {
+      node.remove();
+    }
+    this.mountedRoots.length = 0;
   }
 
   private isMobileViewport(): boolean {
@@ -3928,9 +4926,13 @@ export class GameUI {
     this.mobileMenuToggleBtn.setAttribute('aria-expanded', String(open));
     this.mobileMenuToggleBtn.setAttribute(
       'aria-label',
-      open ? 'Close menu' : 'Open menu',
+      open
+        ? t('hud.menuCloseAria', undefined, this.currentLocale)
+        : t('hud.menuOpenAria', undefined, this.currentLocale),
     );
-    this.mobileMenuToggleBtn.textContent = open ? '✕ Close' : '☰ Menu';
+    this.mobileMenuToggleBtn.textContent = open
+      ? t('hud.menuClose', undefined, this.currentLocale)
+      : t('hud.menuOpen', undefined, this.currentLocale);
     if (!open) {
       this.disarmResign();
     }
@@ -3956,7 +4958,7 @@ export class GameUI {
 
   private armResign(): void {
     this.resignArmed = true;
-    this.resignBtn.textContent = 'Confirm Resign?';
+    this.resignBtn.textContent = t('hud.confirmResign', undefined, this.currentLocale);
     this.resignBtn.classList.add('btn-danger-armed');
     this.resignBtn.setAttribute('aria-pressed', 'true');
     if (this.resignArmTimer !== null) {
@@ -3975,7 +4977,7 @@ export class GameUI {
     }
     if (this.resignArmed) {
       this.resignArmed = false;
-      this.resignBtn.textContent = 'Resign';
+      this.resignBtn.textContent = t('hud.resign', undefined, this.currentLocale);
       this.resignBtn.classList.remove('btn-danger-armed');
       this.resignBtn.setAttribute('aria-pressed', 'false');
     }
@@ -3983,7 +4985,11 @@ export class GameUI {
 
   private armDeleteProfile(): void {
     this.deleteProfileArmed = true;
-    this.deleteProfileBtn.textContent = 'Confirm Delete?';
+    this.deleteProfileBtn.textContent = t(
+      'lobby.profiles.confirmDelete',
+      undefined,
+      this.currentLocale,
+    );
     this.deleteProfileBtn.classList.add('btn-danger-armed');
     this.deleteProfileBtn.setAttribute('aria-pressed', 'true');
     if (this.deleteProfileArmTimer !== null) {
@@ -4002,7 +5008,11 @@ export class GameUI {
     }
     if (this.deleteProfileArmed) {
       this.deleteProfileArmed = false;
-      this.deleteProfileBtn.textContent = 'Delete';
+      this.deleteProfileBtn.textContent = t(
+        'lobby.profiles.deleteBtn',
+        undefined,
+        this.currentLocale,
+      );
       this.deleteProfileBtn.classList.remove('btn-danger-armed');
       this.deleteProfileBtn.setAttribute('aria-pressed', 'false');
     }
@@ -4058,9 +5068,15 @@ export class GameUI {
       link.download = `chess3d-profiles-${dateStamp}.json`;
       document.body.append(link);
       link.click();
-      this.showProfileFeedback('Backup exported!', 'success');
+      this.showProfileFeedback(
+        t('lobby.backup.exported', undefined, this.currentLocale),
+        'success',
+      );
     } catch {
-      this.showProfileFeedback('Could not export backup.', 'error');
+      this.showProfileFeedback(
+        t('lobby.backup.exportFailed', undefined, this.currentLocale),
+        'error',
+      );
     } finally {
       link?.remove();
       if (url) {
@@ -4076,7 +5092,10 @@ export class GameUI {
     if (!file || this.destroyed) return;
 
     if (file.size > MAX_BACKUP_FILE_BYTES) {
-      this.showProfileFeedback('Backup file exceeds 2 MB limit.', 'error');
+      this.showProfileFeedback(
+        t('lobby.backup.tooLarge', undefined, this.currentLocale),
+        'error',
+      );
       return;
     }
 
@@ -4090,18 +5109,27 @@ export class GameUI {
         this.renderLobbyDraftSelection();
         this.disarmDeleteProfile();
         this.closeProfileForms();
-        this.showProfileFeedback(`Imported ${res.count} profile(s)!`, 'success');
+        this.showProfileFeedback(
+          t('lobby.backup.imported', { count: res.count }, this.currentLocale),
+          'success',
+        );
       } else {
         this.showProfileFeedback(res.error, 'error');
       }
     } catch {
       if (this.destroyed) return;
-      this.showProfileFeedback('Failed to read backup file.', 'error');
+      this.showProfileFeedback(
+        t('lobby.backup.readFailed', undefined, this.currentLocale),
+        'error',
+      );
     }
   }
 
   private syncProfileChips(state: GameUIState): void {
+    const locale = this.currentLocale;
     const key =
+      locale +
+      '\x1f' +
       state.activeProfile.id +
       '\x1f' +
       state.profiles
@@ -4114,6 +5142,7 @@ export class GameUI {
     if (key === this.lastProfilesKey) return;
     this.lastProfilesKey = key;
 
+    const savedMatchLabel = t('lobby.profiles.savedMatchTitle', undefined, locale);
     this.lobbyProfileChips.replaceChildren();
     for (const profile of state.profiles) {
       const isActive = profile.id === state.activeProfile.id;
@@ -4132,8 +5161,8 @@ export class GameUI {
 
       if (profile.hasSavedMatch) {
         const savedDot = el('span', 'profile-chip-saved-dot');
-        savedDot.title = 'Paused match saved';
-        savedDot.setAttribute('aria-label', 'Paused match saved');
+        savedDot.title = savedMatchLabel;
+        savedDot.setAttribute('aria-label', savedMatchLabel);
         chip.append(savedDot);
       }
 
@@ -4154,6 +5183,7 @@ export class GameUI {
   }
 
   private syncCloudBar(cloud: CloudUIState): void {
+    const locale = this.currentLocale;
     const isSignedIn = cloud.user !== null;
     this.lobbyCloudGuestWrap.hidden = isSignedIn;
     this.lobbyCloudUserWrap.hidden = !isSignedIn;
@@ -4164,11 +5194,13 @@ export class GameUI {
       this.lobbyGoogleSignInBtn.disabled = signingIn;
       const labelEl = this.lobbyGoogleSignInBtn.querySelector('.lobby-google-btn-label');
       if (labelEl) {
-        labelEl.textContent = signingIn ? 'Signing in...' : 'Sign in with Google';
+        labelEl.textContent = signingIn
+          ? t('lobby.cloud.signingIn', undefined, locale)
+          : t('lobby.cloud.signIn', undefined, locale);
       }
       this.lobbyCloudGuestPill.textContent = signingIn
-        ? 'Connecting...'
-        : 'Guest · Local Save';
+        ? t('lobby.cloud.connecting', undefined, locale)
+        : t('lobby.cloud.guestPill', undefined, locale);
       if (cloud.statusMessage && !signingIn) {
         this.lobbyCloudStatusNote.textContent = cloud.statusMessage;
         this.lobbyCloudStatusNote.className =
@@ -4192,8 +5224,8 @@ export class GameUI {
     this.lobbyDeleteAccountConfirmBtn.disabled = isDeleting;
     this.lobbyDeleteAccountClearLocal.disabled = isDeleting;
     this.lobbyDeleteAccountConfirmBtn.textContent = isDeleting
-      ? 'Deleting...'
-      : 'Confirm Permanent Delete';
+      ? t('lobby.cloud.deleting', undefined, locale)
+      : t('lobby.cloud.deleteConfirmBtn', undefined, locale);
 
     this.lobbyCloudUserName.textContent = user.displayName;
     this.lobbyCloudUserName.title = user.displayName;
@@ -4215,33 +5247,33 @@ export class GameUI {
     this.lobbyCloudSyncPill.classList.remove('is-synced', 'is-syncing', 'is-error');
     if (isDeleting) {
       this.lobbyCloudSyncPill.classList.add('is-error');
-      this.lobbyCloudSyncPill.textContent = 'Deleting...';
-      this.lobbyCloudSyncPill.title = 'Deleting account and cloud data';
+      this.lobbyCloudSyncPill.textContent = t('lobby.cloud.deleting', undefined, locale);
+      this.lobbyCloudSyncPill.title = t('lobby.cloud.deletingTitle', undefined, locale);
       this.lobbyCloudStatusNote.textContent =
-        cloud.statusMessage ?? 'Deleting cloud profile and leaderboard entry...';
+        cloud.statusMessage ?? t('cloud.status.deletingAccount', undefined, locale);
       this.lobbyCloudStatusNote.className = 'lobby-cloud-note';
       this.lobbyCloudStatusNote.hidden = false;
     } else if (cloud.syncStatus === 'syncing') {
       this.lobbyCloudSyncPill.classList.add('is-syncing');
-      this.lobbyCloudSyncPill.textContent = 'Syncing...';
-      this.lobbyCloudSyncPill.title = 'Syncing profile to Sanctum Cloud';
+      this.lobbyCloudSyncPill.textContent = t('lobby.cloud.syncing', undefined, locale);
+      this.lobbyCloudSyncPill.title = t('lobby.cloud.syncingTitle', undefined, locale);
       this.lobbyCloudStatusNote.hidden = true;
     } else if (cloud.syncStatus === 'error') {
       this.lobbyCloudSyncPill.classList.add('is-error');
-      this.lobbyCloudSyncPill.textContent = 'Sync Issue';
+      this.lobbyCloudSyncPill.textContent = t('lobby.cloud.syncIssue', undefined, locale);
       this.lobbyCloudSyncPill.title =
-        cloud.statusMessage ?? 'Unable to sync right now';
+        cloud.statusMessage ?? t('lobby.cloud.syncIssueTitle', undefined, locale);
       this.lobbyCloudStatusNote.textContent =
-        cloud.statusMessage ?? 'Unable to sync right now. Saved locally.';
+        cloud.statusMessage ?? t('lobby.cloud.syncIssueLocal', undefined, locale);
       this.lobbyCloudStatusNote.className = 'lobby-cloud-note is-error';
       this.lobbyCloudStatusNote.hidden = false;
     } else {
       this.lobbyCloudSyncPill.classList.add('is-synced');
       this.lobbyCloudSyncPill.textContent = cloud.statusMessage
-        ? 'Cloud Paused'
-        : 'Cloud Synced';
+        ? t('lobby.cloud.paused', undefined, locale)
+        : t('lobby.cloud.synced', undefined, locale);
       this.lobbyCloudSyncPill.title =
-        cloud.statusMessage ?? 'Progress and leaderboard synced to cloud';
+        cloud.statusMessage ?? t('lobby.cloud.syncedTitle', undefined, locale);
       if (cloud.statusMessage) {
         this.lobbyCloudStatusNote.textContent = cloud.statusMessage;
         this.lobbyCloudStatusNote.className = 'lobby-cloud-note';
@@ -4268,19 +5300,24 @@ export class GameUI {
     isLoading: boolean,
     errorText: string | null,
   ): void {
+    const locale = this.currentLocale;
     this.renderLeaderboardHeader([
-      '#',
-      'Player',
-      'Elo (Peak)',
-      'W/D/L',
-      'Rush',
-      'Stars',
+      t('leaderboard.col.rank', undefined, locale),
+      t('leaderboard.col.player', undefined, locale),
+      t('leaderboard.col.eloPeak', undefined, locale),
+      t('leaderboard.col.wdl', undefined, locale),
+      t('leaderboard.col.rush', undefined, locale),
+      t('leaderboard.col.stars', undefined, locale),
     ]);
     this.lobbyLeaderboardBody.replaceChildren();
 
     if (isLoading && rows.length === 0) {
       const tr = document.createElement('tr');
-      const td = el('td', 'lb-empty-cell', 'Loading Global Top 50...');
+      const td = el(
+        'td',
+        'lb-empty-cell',
+        t('leaderboard.globalEloLoading', undefined, locale),
+      );
       td.colSpan = 6;
       tr.append(td);
       this.lobbyLeaderboardBody.append(tr);
@@ -4301,7 +5338,7 @@ export class GameUI {
       const td = el(
         'td',
         'lb-empty-cell',
-        'No ranked Sanctum players yet. Sign in with Google to claim #1.',
+        t('leaderboard.globalEloEmpty', undefined, locale),
       );
       td.colSpan = 6;
       tr.append(td);
@@ -4309,6 +5346,7 @@ export class GameUI {
       return;
     }
 
+    const youLabel = t('leaderboard.youBadge', undefined, locale);
     rows.forEach((row, index) => {
       const isSelf = currentUid !== null && row.uid === currentUid;
       const tr = document.createElement('tr');
@@ -4324,7 +5362,7 @@ export class GameUI {
       nameText.title = row.displayName;
       nameWrap.append(nameText);
       if (isSelf) {
-        const youBadge = el('span', 'lb-you-badge', 'YOU');
+        const youBadge = el('span', 'lb-you-badge', youLabel);
         nameWrap.append(youBadge);
       }
       tdName.append(nameWrap);
@@ -4343,7 +5381,11 @@ export class GameUI {
 
       const totalStars = row.openingStars + row.puzzleStars;
       const tdStars = el('td', 'lb-col-num lb-col-stars', `${totalStars} ★`);
-      tdStars.title = `Openings: ${row.openingStars} ★ · Puzzles: ${row.puzzleStars} ★`;
+      tdStars.title = t(
+        'leaderboard.starsTitle',
+        { openings: row.openingStars, puzzles: row.puzzleStars },
+        locale,
+      );
 
       tr.append(tdRank, tdName, tdElo, tdWdl, tdRush, tdStars);
       this.lobbyLeaderboardBody.append(tr);
@@ -4356,13 +5398,14 @@ export class GameUI {
     isLoading: boolean,
     errorText: string | null,
   ): void {
+    const locale = this.currentLocale;
     this.renderLeaderboardHeader([
-      '#',
-      'Player',
-      'Dedication',
-      'Badges',
-      'Quests',
-      'Elo',
+      t('leaderboard.col.rank', undefined, locale),
+      t('leaderboard.col.player', undefined, locale),
+      t('leaderboard.col.dedication', undefined, locale),
+      t('leaderboard.col.badges', undefined, locale),
+      t('leaderboard.col.quests', undefined, locale),
+      t('leaderboard.col.elo', undefined, locale),
     ]);
     this.lobbyLeaderboardBody.replaceChildren();
 
@@ -4371,7 +5414,7 @@ export class GameUI {
       const td = el(
         'td',
         'lb-empty-cell',
-        LOBBY_GOALS_COPY.lbGlobalDedicationLoading,
+        t('leaderboard.globalDedicationLoading', undefined, locale),
       );
       td.colSpan = 6;
       tr.append(td);
@@ -4393,7 +5436,7 @@ export class GameUI {
       const td = el(
         'td',
         'lb-empty-cell',
-        LOBBY_GOALS_COPY.lbGlobalDedicationEmpty,
+        t('leaderboard.globalDedicationEmpty', undefined, locale),
       );
       td.colSpan = 6;
       tr.append(td);
@@ -4401,6 +5444,8 @@ export class GameUI {
       return;
     }
 
+    const youLabel = t('leaderboard.youBadge', undefined, locale);
+    const ptsUnit = t('unit.pts', undefined, locale);
     rows.forEach((row, index) => {
       const isSelf = currentUid !== null && row.uid === currentUid;
       const tr = document.createElement('tr');
@@ -4416,7 +5461,7 @@ export class GameUI {
       nameText.title = row.displayName;
       nameWrap.append(nameText);
       if (isSelf) {
-        const youBadge = el('span', 'lb-you-badge', 'YOU');
+        const youBadge = el('span', 'lb-you-badge', youLabel);
         nameWrap.append(youBadge);
       }
       tdName.append(nameWrap);
@@ -4424,7 +5469,7 @@ export class GameUI {
       const tdDed = el(
         'td',
         'lb-col-num is-accent',
-        `${row.dedicationPoints} ${LOBBY_GOALS_COPY.ptsUnit}`,
+        `${row.dedicationPoints} ${ptsUnit}`,
       );
       const tdBadges = el('td', 'lb-col-num', String(row.badgesCount));
       const tdQuests = el('td', 'lb-col-num', String(row.questsCompleted));
@@ -4436,13 +5481,15 @@ export class GameUI {
   }
 
   private renderLocalLeaderboardRows(rows: readonly LeaderboardRow[]): void {
+    const locale = this.currentLocale;
+    const savedMatchLabel = t('lobby.profiles.savedMatchTitle', undefined, locale);
     this.renderLeaderboardHeader([
-      '#',
-      'Player',
-      'Elo',
-      'Peak',
-      'W/D/L',
-      'Streak',
+      t('leaderboard.col.rank', undefined, locale),
+      t('leaderboard.col.player', undefined, locale),
+      t('leaderboard.col.elo', undefined, locale),
+      t('leaderboard.col.peak', undefined, locale),
+      t('leaderboard.col.wdl', undefined, locale),
+      t('leaderboard.col.streak', undefined, locale),
     ]);
     this.lobbyLeaderboardBody.replaceChildren();
     for (const row of rows) {
@@ -4459,8 +5506,8 @@ export class GameUI {
       nameWrap.append(nameText);
       if (row.hasSavedMatch) {
         const dot = el('span', 'profile-chip-saved-dot');
-        dot.title = 'Paused match saved';
-        dot.setAttribute('aria-label', 'Paused match saved');
+        dot.title = savedMatchLabel;
+        dot.setAttribute('aria-label', savedMatchLabel);
         nameWrap.append(dot);
       }
       tdName.append(nameWrap);
@@ -4480,13 +5527,16 @@ export class GameUI {
   }
 
   private renderLocalDedicationRows(rows: readonly LeaderboardRow[]): void {
+    const locale = this.currentLocale;
+    const savedMatchLabel = t('lobby.profiles.savedMatchTitle', undefined, locale);
+    const ptsUnit = t('unit.pts', undefined, locale);
     this.renderLeaderboardHeader([
-      '#',
-      'Player',
-      'Dedication',
-      'Badges',
-      'Quests',
-      'Elo',
+      t('leaderboard.col.rank', undefined, locale),
+      t('leaderboard.col.player', undefined, locale),
+      t('leaderboard.col.dedication', undefined, locale),
+      t('leaderboard.col.badges', undefined, locale),
+      t('leaderboard.col.quests', undefined, locale),
+      t('leaderboard.col.elo', undefined, locale),
     ]);
     this.lobbyLeaderboardBody.replaceChildren();
     for (const row of rows) {
@@ -4503,8 +5553,8 @@ export class GameUI {
       nameWrap.append(nameText);
       if (row.hasSavedMatch) {
         const dot = el('span', 'profile-chip-saved-dot');
-        dot.title = 'Paused match saved';
-        dot.setAttribute('aria-label', 'Paused match saved');
+        dot.title = savedMatchLabel;
+        dot.setAttribute('aria-label', savedMatchLabel);
         nameWrap.append(dot);
       }
       tdName.append(nameWrap);
@@ -4512,7 +5562,7 @@ export class GameUI {
       const tdDed = el(
         'td',
         'lb-col-num is-accent',
-        `${row.dedicationPoints} ${LOBBY_GOALS_COPY.ptsUnit}`,
+        `${row.dedicationPoints} ${ptsUnit}`,
       );
       const tdBadges = el('td', 'lb-col-num', String(row.badgesCount));
       const tdQuests = el('td', 'lb-col-num', String(row.questsCompleted));
@@ -4528,6 +5578,7 @@ export class GameUI {
     localDedicationRows: readonly LeaderboardRow[],
     cloud: CloudUIState,
   ): void {
+    const locale = this.currentLocale;
     this.lastLocalLeaderboardRows = localEloRows;
     this.lastLocalDedicationRows = localDedicationRows;
     this.lastCloudState = cloud;
@@ -4555,13 +5606,14 @@ export class GameUI {
     this.lobbyLbRefreshBtn.hidden = !isGlobal;
     this.lobbyLbRefreshBtn.disabled = isGlobalLoading;
     this.lobbyLbRefreshBtn.textContent = isGlobalLoading
-      ? '↻ Syncing...'
-      : '↻ Refresh';
+      ? t('leaderboard.syncing', undefined, locale)
+      : t('leaderboard.refresh', undefined, locale);
 
     if (isGlobal && !isDedication) {
       const currentUid = cloud.user?.uid ?? '';
       const key =
-        'global|elo|' +
+        locale +
+        '|global|elo|' +
         currentUid +
         '|' +
         (cloud.globalLeaderboardLoading ? '1' : '0') +
@@ -4598,7 +5650,8 @@ export class GameUI {
     if (isGlobal && isDedication) {
       const currentUid = cloud.user?.uid ?? '';
       const key =
-        'global|dedication|' +
+        locale +
+        '|global|dedication|' +
         currentUid +
         '|' +
         (cloud.globalDedicationLeaderboardLoading ? '1' : '0') +
@@ -4630,7 +5683,8 @@ export class GameUI {
 
     if (!isDedication) {
       const key =
-        'local|elo|' +
+        locale +
+        '|local|elo|' +
         localEloRows
           .map((r) =>
             [
@@ -4655,7 +5709,8 @@ export class GameUI {
     }
 
     const key =
-      'local|dedication|' +
+      locale +
+      '|local|dedication|' +
       localDedicationRows
         .map((r) =>
           [
@@ -4748,6 +5803,7 @@ export class GameUI {
   }
 
   private syncLobbyOverlay(state: GameUIState): void {
+    const locale = this.currentLocale;
     this.currentActiveProfileId = state.activeProfile.id;
     this.currentActiveProfileName = state.activeProfile.name;
 
@@ -4786,12 +5842,18 @@ export class GameUI {
     this.lobbyPeakValue.textContent = String(eloLedger.peakElo);
     this.lobbyRecordValue.textContent = `${eloLedger.wins} / ${eloLedger.draws} / ${eloLedger.losses}`;
     this.lobbyStreakValue.textContent = String(eloLedger.winStreak);
-    this.lobbyStreakValue.title = `Best win streak: ${eloLedger.bestStreak}`;
+    this.lobbyStreakValue.title = t(
+      'lobby.elo.bestStreakTitle',
+      { best: eloLedger.bestStreak },
+      locale,
+    );
 
     this.renderLobbyDraftSelection();
 
     const isHighQuality = state.quality === 'high';
-    this.lobbyQualityBtn.textContent = isHighQuality ? 'High' : 'Balanced';
+    this.lobbyQualityBtn.textContent = isHighQuality
+      ? t('lobby.quality.high', undefined, locale)
+      : t('lobby.quality.balanced', undefined, locale);
     this.lobbyQualityBtn.classList.toggle('is-active', isHighQuality);
     this.lobbyQualityBtn.setAttribute('aria-pressed', String(isHighQuality));
 
@@ -4801,7 +5863,7 @@ export class GameUI {
       this.lobbyFallback2dBtn.hidden = true;
     } else if (state.loadError) {
       this.lobbyLoadingSection.hidden = false;
-      this.loadingLabel.textContent = 'Asset Loading Failed';
+      this.loadingLabel.textContent = t('lobby.loadingFailed', undefined, locale);
       this.loadingError.textContent = state.loadError;
       this.loadingError.hidden = false;
       this.lobbyFallback2dBtn.hidden = false;
@@ -4812,7 +5874,11 @@ export class GameUI {
       const loaded = state.loadProgress?.loaded ?? 0;
       const total = state.loadProgress?.total ?? 12;
       const pct = total > 0 ? Math.round((loaded / total) * 100) : 0;
-      this.loadingLabel.textContent = `Loading 3D Pieces ${loaded} / ${total}...`;
+      this.loadingLabel.textContent = t(
+        'lobby.loadingPieces',
+        { loaded, total },
+        locale,
+      );
       this.loadingBarFill.style.width = `${pct}%`;
     } else {
       this.loadingBarFill.style.width = '100%';
@@ -4825,21 +5891,39 @@ export class GameUI {
       state.viewMode === '3d' && (state.isLoading || Boolean(state.loadError));
     const canResume = state.hasSavedMatch;
     this.lobbyEnterBtn.textContent = canResume
-      ? `Resume Saved Match (Move ${state.savedMatchFullMoves} · ${formatMatchTime(state.matchElapsedSeconds)})`
-      : 'Enter Arena';
+      ? t(
+          'lobby.cta.resumeMatch',
+          {
+            moves: state.savedMatchFullMoves,
+            time: formatMatchTime(state.matchElapsedSeconds),
+          },
+          locale,
+        )
+      : t('lobby.cta.enterArena', undefined, locale);
     this.lobbyEnterBtn.disabled = ctasDisabled;
 
     this.lobbyNewMatchBtn.hidden = !canResume;
     this.lobbyNewMatchBtn.disabled = ctasDisabled;
 
-    this.lobbyOpeningsBtn.textContent = `Opening Trainer (${state.openingMastery.totalStars}/${state.openingMastery.maxStars} ★)`;
+    this.lobbyOpeningsBtn.textContent = t(
+      'lobby.cta.openings',
+      {
+        stars: state.openingMastery.totalStars,
+        max: state.openingMastery.maxStars,
+      },
+      locale,
+    );
     this.lobbyOpeningsBtn.disabled = ctasDisabled;
 
     const puzzleSummarySuffix =
       state.puzzleStats.rating > 0
         ? `${state.puzzleMastery.totalStars}/${state.puzzleMastery.maxStars} ★ · ${state.puzzleStats.rating}`
         : `${state.puzzleMastery.totalStars}/${state.puzzleMastery.maxStars} ★`;
-    this.lobbyPuzzlesBtn.textContent = `Tactics Puzzles (${puzzleSummarySuffix})`;
+    this.lobbyPuzzlesBtn.textContent = t(
+      'lobby.cta.puzzles',
+      { summary: puzzleSummarySuffix },
+      locale,
+    );
     this.lobbyPuzzlesBtn.disabled = ctasDisabled;
 
     // Lobby Audio Track Label
@@ -4850,6 +5934,7 @@ export class GameUI {
   }
 
   private syncEndgameOverlay(state: GameUIState): void {
+    const locale = this.currentLocale;
     const wasHidden = this.endgameOverlay.hidden;
     const visible = state.showEndgameOverlay && !state.inLobby;
     this.endgameOverlay.hidden = !visible;
@@ -4859,27 +5944,27 @@ export class GameUI {
     if (status.isResigned) {
       this.endgameCard.dataset.outcome =
         status.winner === 'w' ? 'white' : 'black';
-      this.endgameTitle.textContent = 'RESIGNATION';
+      this.endgameTitle.textContent = t('endgame.title.resignation', undefined, locale);
       this.endgameSubtitle.textContent =
         status.resignedBy === 'w'
-          ? 'Human Resigned · Symbiote Prevails'
-          : 'Symbiote Resigned · Human Prevails';
+          ? t('endgame.sub.humanResigned', undefined, locale)
+          : t('endgame.sub.symbioteResigned', undefined, locale);
     } else if (status.isCheckmate && status.winner) {
       this.endgameCard.dataset.outcome =
         status.winner === 'w' ? 'white' : 'black';
-      this.endgameTitle.textContent = 'CHECKMATE';
+      this.endgameTitle.textContent = t('endgame.title.checkmate', undefined, locale);
       this.endgameSubtitle.textContent =
         status.winner === 'w'
-          ? 'The Old · Human Prevails'
-          : 'The Modern · Symbiote Prevails';
+          ? t('endgame.sub.humanPrevails', undefined, locale)
+          : t('endgame.sub.symbiotePrevails', undefined, locale);
     } else if (status.isStalemate) {
       this.endgameCard.dataset.outcome = 'draw';
-      this.endgameTitle.textContent = 'STALEMATE';
-      this.endgameSubtitle.textContent = 'Balance Restored · Draw';
+      this.endgameTitle.textContent = t('endgame.title.stalemate', undefined, locale);
+      this.endgameSubtitle.textContent = t('endgame.sub.balanceDraw', undefined, locale);
     } else {
       this.endgameCard.dataset.outcome = 'draw';
-      this.endgameTitle.textContent = 'DRAW';
-      this.endgameSubtitle.textContent = 'Balance Restored · Draw';
+      this.endgameTitle.textContent = t('endgame.title.draw', undefined, locale);
+      this.endgameSubtitle.textContent = t('endgame.sub.balanceDraw', undefined, locale);
     }
 
     this.endgamePracticeBadge.hidden = !state.isPracticeMatch;
@@ -4899,7 +5984,7 @@ export class GameUI {
     this.endgameStatMoves.textContent = String(fullMoves);
     this.endgameStatTime.textContent = formatMatchTime(displaySeconds);
     this.endgameStatCaptures.textContent = String(capturedSummary.totalCaptures);
-    this.endgameStatDiff.textContent = AI_DIFFICULTY_INFO[ratedDiff].label;
+    this.endgameStatDiff.textContent = getDifficultyLabel(ratedDiff, locale);
 
     if (wasHidden) {
       this.endgameNewBtn.focus();
@@ -4915,23 +6000,38 @@ export class GameUI {
       return;
     }
 
+    const locale = this.currentLocale;
     this.endgameEloBreakdown.hidden = false;
     this.endgameEloTransition.textContent = `${breakdown.eloBefore} → ${breakdown.eloAfter}`;
 
-    this.endgameEloDeltaBadge.textContent = formatSignedElo(breakdown.appliedDelta);
+    this.endgameEloDeltaBadge.textContent = formatSignedElo(
+      breakdown.appliedDelta,
+      locale,
+    );
     this.endgameEloDeltaBadge.classList.toggle('is-positive', breakdown.appliedDelta > 0);
     this.endgameEloDeltaBadge.classList.toggle('is-negative', breakdown.appliedDelta < 0);
     this.endgameEloDeltaBadge.classList.toggle('is-neutral', breakdown.appliedDelta === 0);
 
     this.endgameNewPeakBadge.hidden = !breakdown.isNewPeak;
 
-    const oppInfo = AI_DIFFICULTY_INFO[breakdown.difficulty];
-    this.endgameEloOpponentVal.textContent = `${oppInfo.label} (${breakdown.opponentElo} Elo)`;
-    this.endgameEloBaseVal.textContent = formatSignedElo(breakdown.baseEloDelta);
+    const oppLabel = getDifficultyLabel(breakdown.difficulty, locale);
+    this.endgameEloOpponentVal.textContent = `${oppLabel} (${breakdown.opponentElo} ${t('unit.elo', undefined, locale)})`;
+    this.endgameEloBaseVal.textContent = formatSignedElo(
+      breakdown.baseEloDelta,
+      locale,
+    );
 
     if (breakdown.outcome === 'win') {
       this.endgameEloSpeedRow.hidden = false;
-      this.endgameEloSpeedVal.textContent = `+${breakdown.speedBonusElo} Elo (+${breakdown.moveBonusPct}% moves · +${breakdown.timeBonusPct}% time)`;
+      this.endgameEloSpeedVal.textContent = t(
+        'endgame.speedValue',
+        {
+          bonus: breakdown.speedBonusElo,
+          movePct: breakdown.moveBonusPct,
+          timePct: breakdown.timeBonusPct,
+        },
+        locale,
+      );
     } else {
       this.endgameEloSpeedRow.hidden = true;
     }
@@ -4940,17 +6040,26 @@ export class GameUI {
       this.endgameEloPenaltyRow.hidden = false;
       const details: string[] = [];
       if (matchSideSwitched) {
-        details.push('side switched');
+        details.push(t('endgame.sideSwitched', undefined, locale));
       }
       const assistDetail = formatAssistSummary(
         breakdown.aiHintsUsed,
         breakdown.undosUsed,
+        locale,
       );
       if (assistDetail) {
         details.push(assistDetail);
       }
       const detailSuffix = details.length > 0 ? ` · ${details.join(' · ')}` : '';
-      this.endgameEloPenaltyVal.textContent = `-${breakdown.assistPenaltyElo} Elo (Max ${breakdown.gainCapPct}%${detailSuffix})`;
+      this.endgameEloPenaltyVal.textContent = t(
+        'endgame.penaltyValue',
+        {
+          penalty: breakdown.assistPenaltyElo,
+          capPct: breakdown.gainCapPct,
+          details: detailSuffix,
+        },
+        locale,
+      );
     } else {
       this.endgameEloPenaltyRow.hidden = true;
     }
@@ -4976,6 +6085,7 @@ export class GameUI {
     progress: Readonly<Record<string, OpeningProgressEntry>>,
     activeOpeningId: string,
   ): void {
+    const locale = this.currentLocale;
     const filtered = OPENINGS_CATALOG.filter(
       (opening) =>
         this.trainerSideFilter === 'all' ||
@@ -4983,6 +6093,8 @@ export class GameUI {
     );
 
     const key =
+      locale +
+      '\x1f' +
       this.trainerSideFilter +
       '\x1f' +
       activeOpeningId +
@@ -5015,6 +6127,7 @@ export class GameUI {
         : undefined;
       const stars: OpeningStarCount = entry ? entry.stars : 0;
       const isActive = opening.id === activeOpeningId;
+      const localized = getLocalizedOpening(opening, locale);
 
       const btn = el('button', 'trainer-opening-item');
       btn.type = 'button';
@@ -5037,20 +6150,24 @@ export class GameUI {
 
       const rightMeta = el('div', 'trainer-item-right');
       const starsWrap = el('span', 'trainer-item-stars');
-      appendStarsDom(starsWrap, stars);
+      appendStarsDom(starsWrap, stars, locale);
       rightMeta.append(starsWrap);
 
       if (entry && entry.bestTimeSec !== null) {
         const timeSpan = el(
           'span',
           'trainer-item-time',
-          `${entry.bestTimeSec.toFixed(1)}s`,
+          t(
+            'unit.secondsShort',
+            { sec: entry.bestTimeSec.toFixed(1) },
+            locale,
+          ),
         );
         rightMeta.append(timeSpan);
       }
 
       topRow.append(leftMeta, rightMeta);
-      const nameDiv = el('div', 'trainer-item-name', opening.name);
+      const nameDiv = el('div', 'trainer-item-name', localized.name);
       btn.append(topRow, nameDiv);
 
       btn.addEventListener('click', () => {
@@ -5121,6 +6238,7 @@ export class GameUI {
     this.trainerHud.hidden = !visible;
     if (!visible) return;
 
+    const locale = this.currentLocale;
     const { openingMastery, openingProgress, trainerState } = state;
     this.lastOpeningProgress = openingProgress;
     this.lastTrainerOpeningId = trainerState.opening.id;
@@ -5128,22 +6246,35 @@ export class GameUI {
     this.applyTrainerCollapseState();
     const isMobile = this.isMobileViewport();
     this.trainerLeftExpandBtn.textContent = isMobile
-      ? 'Openings ▾'
-      : `Openings (${openingMastery.totalStars}/${openingMastery.maxStars} ★) ▸`;
+      ? t('trainer.expandMobile', undefined, locale)
+      : t(
+          'trainer.expandDesktop',
+          { stars: openingMastery.totalStars, max: openingMastery.maxStars },
+          locale,
+        );
     this.trainerRightExpandBtn.textContent = isMobile
       ? trainerState.completed
-        ? 'Complete! ▴'
-        : 'Coach ▴'
+        ? t('trainer.coachExpandMobileDone', undefined, locale)
+        : t('trainer.coachExpandMobile', undefined, locale)
       : trainerState.completed
-        ? '◂ Complete!'
-        : '◂ Coach';
+        ? t('trainer.coachExpandDesktopDone', undefined, locale)
+        : t('trainer.coachExpandDesktop', undefined, locale);
     this.trainerRightExpandBtn.classList.toggle(
       'is-highlight',
       trainerState.completed,
     );
 
     // 1. Left Picker: mastery summary & memoized opening list
-    this.trainerMasterySummary.textContent = `${openingMastery.totalStars} / ${openingMastery.maxStars} ★ · ${openingMastery.masteredCount} / ${openingMastery.totalOpenings} Mastered`;
+    this.trainerMasterySummary.textContent = t(
+      'trainer.masterySummary',
+      {
+        stars: openingMastery.totalStars,
+        max: openingMastery.maxStars,
+        mastered: openingMastery.masteredCount,
+        total: openingMastery.totalOpenings,
+      },
+      locale,
+    );
     const pct =
       openingMastery.maxStars > 0
         ? Math.round((openingMastery.totalStars / openingMastery.maxStars) * 100)
@@ -5163,26 +6294,45 @@ export class GameUI {
 
     this.trainerEcoBadge.textContent = trainerState.opening.eco;
     const isWhiteOpening = trainerState.opening.side === 'w';
-    this.trainerSideBadge.textContent = isWhiteOpening ? 'White' : 'Black';
+    this.trainerSideBadge.textContent = getColorLabel(
+      trainerState.opening.side,
+      locale,
+    );
     this.trainerSideBadge.className = isWhiteOpening
       ? 'trainer-side-pill is-white'
       : 'trainer-side-pill is-black';
 
-    this.trainerOpeningName.textContent = trainerState.opening.name;
-    this.trainerOpeningTagline.textContent = trainerState.opening.tagline;
+    const localizedOpening = getLocalizedOpening(trainerState.opening, locale);
+    this.trainerOpeningName.textContent = localizedOpening.name;
+    this.trainerOpeningTagline.textContent = localizedOpening.tagline;
 
-    this.trainerProgressEl.textContent = `Move ${trainerState.playerMovesDone} / ${trainerState.playerMovesTotal}`;
+    this.trainerProgressEl.textContent = t(
+      'trainer.progress',
+      {
+        done: trainerState.playerMovesDone,
+        total: trainerState.playerMovesTotal,
+      },
+      locale,
+    );
 
     this.trainerDrillMetrics.hidden = !isDrill;
     if (isDrill) {
       const thinkStr = trainerState.thinkTimeSec.toFixed(1);
       const par = trainerState.opening.parSeconds;
-      this.trainerTimerEl.textContent = `Think: ${thinkStr}s / ${par}s par`;
+      this.trainerTimerEl.textContent = t(
+        'trainer.drillTimer',
+        { think: thinkStr, par },
+        locale,
+      );
       this.trainerTimerEl.classList.toggle(
         'is-over-par',
         trainerState.thinkTimeSec > par,
       );
-      this.trainerStatsEl.textContent = `Hints: ${trainerState.hintsUsed} · Mistakes: ${trainerState.mistakes}`;
+      this.trainerStatsEl.textContent = t(
+        'trainer.drillStats',
+        { hints: trainerState.hintsUsed, mistakes: trainerState.mistakes },
+        locale,
+      );
     }
 
     if (trainerState.feedback) {
@@ -5196,11 +6346,11 @@ export class GameUI {
 
     this.trainerHintBtn.hidden = !isDrill;
     if (trainerState.stepHintLevel >= 2) {
-      this.trainerHintBtn.textContent = 'Revealed';
+      this.trainerHintBtn.textContent = t('trainer.btn.revealed', undefined, locale);
     } else if (trainerState.stepHintLevel === 1) {
-      this.trainerHintBtn.textContent = 'Reveal Move';
+      this.trainerHintBtn.textContent = t('trainer.btn.revealMove', undefined, locale);
     } else {
-      this.trainerHintBtn.textContent = 'Hint';
+      this.trainerHintBtn.textContent = t('trainer.btn.hint', undefined, locale);
     }
     this.trainerHintBtn.disabled =
       !isDrill ||
@@ -5210,28 +6360,56 @@ export class GameUI {
       trainerState.stepHintLevel >= 2;
     this.trainerRestartBtn.disabled = state.viewMode === '3d' && state.isLoading;
 
-      this.trainerCompleteCard.hidden = !trainerState.completed;
-      if (trainerState.completed) {
-        if (isDrill && trainerState.evaluation) {
-          this.trainerCompleteStars.hidden = false;
-          appendStarsDom(this.trainerCompleteStars, trainerState.evaluation.stars);
-          this.trainerCompleteHeading.textContent = trainerState.evaluation.isMastered
-            ? 'Opening Mastered!'
-            : 'Drill Complete';
-          this.trainerCompleteSummary.textContent = trainerState.evaluation.summary;
-          this.trainerCompleteMeta.hidden = false;
-          this.trainerCompleteMeta.textContent = `Think: ${trainerState.evaluation.thinkTimeSec.toFixed(1)}s / ${trainerState.evaluation.parSeconds}s par · Hints: ${trainerState.evaluation.hintsUsed} · Mistakes: ${trainerState.evaluation.mistakes}`;
-          this.trainerRetryDrillBtn.textContent = 'Retry Drill';
-        } else {
-          this.trainerCompleteStars.hidden = true;
-          this.trainerCompleteHeading.textContent = 'Guided Line Complete';
-          this.trainerCompleteSummary.textContent =
-            'Nice work! Switch to Drill mode to play from memory and earn ★★★.';
-          this.trainerCompleteMeta.hidden = true;
-          this.trainerCompleteMeta.textContent = '';
-          this.trainerRetryDrillBtn.textContent = 'Try Drill';
-        }
+    this.trainerCompleteCard.hidden = !trainerState.completed;
+    if (trainerState.completed) {
+      if (isDrill && trainerState.evaluation) {
+        this.trainerCompleteStars.hidden = false;
+        appendStarsDom(
+          this.trainerCompleteStars,
+          trainerState.evaluation.stars,
+          locale,
+        );
+        this.trainerCompleteHeading.textContent = trainerState.evaluation.isMastered
+          ? t('trainer.complete.mastered', undefined, locale)
+          : t('trainer.complete.drillDone', undefined, locale);
+        this.trainerCompleteSummary.textContent = trainerState.evaluation.summary;
+        this.trainerCompleteMeta.hidden = false;
+        this.trainerCompleteMeta.textContent = t(
+          'trainer.complete.drillMeta',
+          {
+            think: trainerState.evaluation.thinkTimeSec.toFixed(1),
+            par: trainerState.evaluation.parSeconds,
+            hints: trainerState.evaluation.hintsUsed,
+            mistakes: trainerState.evaluation.mistakes,
+          },
+          locale,
+        );
+        this.trainerRetryDrillBtn.textContent = t(
+          'trainer.btn.retryDrill',
+          undefined,
+          locale,
+        );
+      } else {
+        this.trainerCompleteStars.hidden = true;
+        this.trainerCompleteHeading.textContent = t(
+          'trainer.complete.guidedDone',
+          undefined,
+          locale,
+        );
+        this.trainerCompleteSummary.textContent = t(
+          'trainer.complete.guidedSummary',
+          undefined,
+          locale,
+        );
+        this.trainerCompleteMeta.hidden = true;
+        this.trainerCompleteMeta.textContent = '';
+        this.trainerRetryDrillBtn.textContent = t(
+          'trainer.btn.tryDrill',
+          undefined,
+          locale,
+        );
       }
+    }
   }
 
   private setPuzzleTierFilter(filter: 'all' | PuzzleTier): void {
@@ -5257,6 +6435,7 @@ export class GameUI {
     progress: Readonly<Record<string, PuzzleProgressEntry>>,
     activePuzzleId: string,
   ): void {
+    const locale = this.currentLocale;
     const filtered = PUZZLES_CATALOG.filter((puzzle) => {
       if (
         this.puzzleTierFilter !== 'all' &&
@@ -5274,6 +6453,8 @@ export class GameUI {
     });
 
     const key =
+      locale +
+      '\x1f' +
       this.puzzleTierFilter +
       '\x1f' +
       this.puzzleThemeFilter +
@@ -5306,7 +6487,7 @@ export class GameUI {
       const emptyEl = el(
         'div',
         'puzzle-list-empty',
-        'No puzzles match these filters.',
+        t('puzzle.listEmpty', undefined, locale),
       );
       this.puzzleList.append(emptyEl);
       return;
@@ -5318,6 +6499,7 @@ export class GameUI {
         : undefined;
       const stars: PuzzleStarCount = entry ? entry.stars : 0;
       const isActive = puzzle.id === activePuzzleId;
+      const localized = getLocalizedPuzzle(puzzle, locale);
 
       const btn = el('button', 'puzzle-list-item');
       btn.type = 'button';
@@ -5338,26 +6520,30 @@ export class GameUI {
       const tierTag = el(
         'span',
         `puzzle-item-tier is-${puzzle.tier}`,
-        `${PUZZLE_TIER_LABELS[puzzle.tier]} · ${puzzle.rating}`,
+        `${getPuzzleTierLabel(puzzle.tier, locale)} · ${puzzle.rating}`,
       );
       leftMeta.append(sideDot, tierTag);
 
       const rightMeta = el('div', 'trainer-item-right');
       const starsWrap = el('span', 'trainer-item-stars');
-      appendStarsDom(starsWrap, stars);
+      appendStarsDom(starsWrap, stars, locale);
       rightMeta.append(starsWrap);
 
       if (entry && entry.bestTimeSec !== null) {
         const timeSpan = el(
           'span',
           'puzzle-item-time',
-          `${entry.bestTimeSec.toFixed(1)}s`,
+          t(
+            'unit.secondsShort',
+            { sec: entry.bestTimeSec.toFixed(1) },
+            locale,
+          ),
         );
         rightMeta.append(timeSpan);
       }
 
       topRow.append(leftMeta, rightMeta);
-      const titleDiv = el('div', 'trainer-item-name', puzzle.title);
+      const titleDiv = el('div', 'trainer-item-name', localized.title);
       btn.append(topRow, titleDiv);
 
       btn.addEventListener('click', () => {
@@ -5380,6 +6566,7 @@ export class GameUI {
       return;
     }
 
+    const locale = this.currentLocale;
     const { puzzleMastery, puzzleProgress, puzzleStats } = state;
     this.lastPuzzleProgress = puzzleProgress;
     this.lastActivePuzzleId = ps.puzzleId;
@@ -5399,33 +6586,47 @@ export class GameUI {
     const isMobile = this.isMobileViewport();
     const aliveHearts = '♥'.repeat(Math.max(0, ps.rushLives));
     const lostHearts = '♡'.repeat(Math.max(0, ps.rushMaxLives - ps.rushLives));
+    const hearts = `${aliveHearts}${lostHearts}`;
     if (isLibrary) {
       this.puzzleLeftExpandBtn.textContent = isMobile
-        ? 'Puzzles ▾'
-        : `Puzzles (${puzzleMastery.solvedCount}/${puzzleMastery.totalPuzzles}) ▸`;
+        ? t('puzzle.expandLibraryMobile', undefined, locale)
+        : t(
+            'puzzle.expandLibraryDesktop',
+            {
+              solved: puzzleMastery.solvedCount,
+              total: puzzleMastery.totalPuzzles,
+            },
+            locale,
+          );
       this.puzzleLeftExpandBtn.classList.remove('is-rush');
     } else {
       this.puzzleLeftExpandBtn.textContent = isMobile
-        ? `Rush ${aliveHearts}${lostHearts} · ${ps.rushScore} ▾`
-        : `Rush ${aliveHearts}${lostHearts} · ${ps.rushScore} ▸`;
+        ? t('puzzle.expandRushMobile', { hearts, score: ps.rushScore }, locale)
+        : t('puzzle.expandRushDesktop', { hearts, score: ps.rushScore }, locale);
       this.puzzleLeftExpandBtn.classList.add('is-rush');
     }
 
     if (isRushOver) {
       this.puzzleRightExpandBtn.textContent = isMobile
-        ? 'Rush Over ▴'
-        : '◂ Rush Over';
+        ? t('puzzle.coachExpandMobileRushOver', undefined, locale)
+        : t('puzzle.coachExpandDesktopRushOver', undefined, locale);
       this.puzzleRightExpandBtn.classList.add('is-highlight');
     } else if (isLibrary && ps.status === 'solved') {
       this.puzzleRightExpandBtn.textContent = isMobile
-        ? 'Solved! ▴'
-        : '◂ Solved!';
+        ? t('puzzle.coachExpandMobileSolved', undefined, locale)
+        : t('puzzle.coachExpandDesktopSolved', undefined, locale);
       this.puzzleRightExpandBtn.classList.add('is-highlight');
     } else if (isMobile && isRush) {
-      this.puzzleRightExpandBtn.textContent = `Puzzle ${aliveHearts}${lostHearts} · ${ps.rushScore} ▴`;
+      this.puzzleRightExpandBtn.textContent = t(
+        'puzzle.coachExpandMobileRush',
+        { hearts, score: ps.rushScore },
+        locale,
+      );
       this.puzzleRightExpandBtn.classList.remove('is-highlight');
     } else {
-      this.puzzleRightExpandBtn.textContent = isMobile ? 'Puzzle ▴' : '◂ Coach';
+      this.puzzleRightExpandBtn.textContent = isMobile
+        ? t('puzzle.coachExpandMobile', undefined, locale)
+        : t('trainer.coachExpandDesktop', undefined, locale);
       this.puzzleRightExpandBtn.classList.remove('is-highlight');
     }
 
@@ -5434,9 +6635,26 @@ export class GameUI {
     this.puzzleRushCard.hidden = isLibrary;
 
     if (isLibrary) {
-      this.puzzleRatingBadge.textContent = `Rating: ${puzzleStats.rating}`;
-      this.puzzleBestRushBadge.textContent = `Best Rush: ${puzzleStats.bestRushScore}`;
-      this.puzzleMasterySummary.textContent = `${puzzleMastery.totalStars} / ${puzzleMastery.maxStars} ★ · ${puzzleMastery.solvedCount} / ${puzzleMastery.totalPuzzles} Solved`;
+      this.puzzleRatingBadge.textContent = t(
+        'puzzle.ratingBadge',
+        { rating: puzzleStats.rating },
+        locale,
+      );
+      this.puzzleBestRushBadge.textContent = t(
+        'puzzle.bestRushBadge',
+        { best: puzzleStats.bestRushScore },
+        locale,
+      );
+      this.puzzleMasterySummary.textContent = t(
+        'puzzle.masterySummary',
+        {
+          stars: puzzleMastery.totalStars,
+          max: puzzleMastery.maxStars,
+          solved: puzzleMastery.solvedCount,
+          total: puzzleMastery.totalPuzzles,
+        },
+        locale,
+      );
       const pct =
         puzzleMastery.maxStars > 0
           ? Math.round((puzzleMastery.totalStars / puzzleMastery.maxStars) * 100)
@@ -5444,10 +6662,15 @@ export class GameUI {
       this.puzzleMasteryFill.style.width = `${pct}%`;
       this.renderPuzzleList(puzzleProgress, ps.puzzleId);
     } else {
-      const livesKey = `${ps.rushLives}/${ps.rushMaxLives}`;
+      const livesKey = `${locale}:${ps.rushLives}/${ps.rushMaxLives}`;
       if (livesKey !== this.lastRushLivesKey) {
         this.lastRushLivesKey = livesKey;
-        appendRushHeartsDom(this.rushLivesHost, ps.rushLives, ps.rushMaxLives);
+        appendRushHeartsDom(
+          this.rushLivesHost,
+          ps.rushLives,
+          ps.rushMaxLives,
+          locale,
+        );
       }
       this.rushScoreValue.textContent = String(ps.rushScore);
       this.rushStreakValue.textContent = String(puzzleStats.currentStreak);
@@ -5463,13 +6686,16 @@ export class GameUI {
 
     // Identity
     const { puzzle } = ps;
-    this.puzzleTierRatingBadge.textContent = `${PUZZLE_TIER_LABELS[puzzle.tier].toUpperCase()} · ${puzzle.rating}`;
+    const localizedPuzzle = getLocalizedPuzzle(puzzle, locale);
+    this.puzzleTierRatingBadge.textContent = `${getPuzzleTierLabel(puzzle.tier, locale).toUpperCase()} · ${puzzle.rating}`;
     this.puzzleTierRatingBadge.className = `puzzle-tier-pill is-${puzzle.tier}`;
 
     const isWhiteSide = puzzle.side === 'w';
-    this.puzzleSideBadge.textContent = isWhiteSide
-      ? 'White to Move'
-      : 'Black to Move';
+    this.puzzleSideBadge.textContent = t(
+      'puzzle.sideToMove',
+      { side: getColorLabel(puzzle.side, locale) },
+      locale,
+    );
     this.puzzleSideBadge.className = isWhiteSide
       ? 'trainer-side-pill is-white'
       : 'trainer-side-pill is-black';
@@ -5480,32 +6706,57 @@ export class GameUI {
     }
     this.puzzleRetryBadge.hidden = !(isLibrary && ps.isRetryForThreeStars);
 
-    this.puzzleTitleEl.textContent = puzzle.title;
+    this.puzzleTitleEl.textContent = localizedPuzzle.title;
 
-    if (this.lastPuzzleTagsId !== puzzle.id) {
-      this.lastPuzzleTagsId = puzzle.id;
+    const tagsKey = `${locale}:${puzzle.id}`;
+    if (this.lastPuzzleTagsId !== tagsKey) {
+      this.lastPuzzleTagsId = tagsKey;
       this.puzzleThemeTags.replaceChildren();
       for (const theme of puzzle.themes) {
-        const tag = el('span', 'puzzle-theme-tag', PUZZLE_THEME_LABELS[theme]);
+        const tag = el(
+          'span',
+          'puzzle-theme-tag',
+          getPuzzleThemeLabel(theme, locale),
+        );
         this.puzzleThemeTags.append(tag);
       }
     }
 
     // Metrics
-    this.puzzleProgressEl.textContent = `Move ${ps.completedPlayerMoves} of ${ps.totalPlayerMoves}`;
+    this.puzzleProgressEl.textContent = t(
+      'puzzle.progress',
+      { done: ps.completedPlayerMoves, total: ps.totalPlayerMoves },
+      locale,
+    );
     const clockStr = formatPuzzleClock(ps.thinkSeconds);
     if (isLibrary) {
       const parStr = formatPuzzleClock(ps.parSeconds);
-      this.puzzleTimerEl.textContent = `${clockStr} / ${parStr} par`;
+      this.puzzleTimerEl.textContent = t(
+        'puzzle.timerPar',
+        { clock: clockStr, par: parStr },
+        locale,
+      );
       this.puzzleTimerEl.classList.toggle(
         'is-over-par',
         ps.thinkSeconds > ps.parSeconds,
       );
-      this.puzzleStatsEl.textContent = `Hints: ${ps.hintsUsed} · Mistakes: ${ps.mistakes}`;
+      this.puzzleStatsEl.textContent = t(
+        'trainer.drillStats',
+        { hints: ps.hintsUsed, mistakes: ps.mistakes },
+        locale,
+      );
     } else {
       this.puzzleTimerEl.textContent = clockStr;
       this.puzzleTimerEl.classList.remove('is-over-par');
-      this.puzzleStatsEl.textContent = `Score: ${ps.rushScore} · Lives: ${ps.rushLives}/${ps.rushMaxLives}`;
+      this.puzzleStatsEl.textContent = t(
+        'puzzle.rushStats',
+        {
+          score: ps.rushScore,
+          lives: ps.rushLives,
+          max: ps.rushMaxLives,
+        },
+        locale,
+      );
     }
 
     // Feedback box
@@ -5525,11 +6776,11 @@ export class GameUI {
 
     if (isLibrary) {
       if (ps.stepHintLevel >= 2) {
-        this.puzzleHintBtn.textContent = 'Revealed';
+        this.puzzleHintBtn.textContent = t('trainer.btn.revealed', undefined, locale);
       } else if (ps.stepHintLevel === 1) {
-        this.puzzleHintBtn.textContent = 'Reveal Move';
+        this.puzzleHintBtn.textContent = t('trainer.btn.revealMove', undefined, locale);
       } else {
-        this.puzzleHintBtn.textContent = 'Hint';
+        this.puzzleHintBtn.textContent = t('trainer.btn.hint', undefined, locale);
       }
       this.puzzleHintBtn.disabled =
         ps.status !== 'playing' ||
@@ -5545,13 +6796,17 @@ export class GameUI {
     const showSolvedCard = isLibrary && ps.status === 'solved';
     this.puzzleSolvedCard.hidden = !showSolvedCard;
     if (showSolvedCard && ps.lastEvaluation) {
-      appendStarsDom(this.puzzleSolvedStars, ps.lastEvaluation.stars);
+      appendStarsDom(this.puzzleSolvedStars, ps.lastEvaluation.stars, locale);
       this.puzzleSolvedHeading.textContent = ps.lastEvaluation.isMastered
-        ? 'Puzzle Mastered!'
-        : 'Puzzle Solved!';
+        ? t('puzzle.solved.mastered', undefined, locale)
+        : t('puzzle.solved.heading', undefined, locale);
       if (ps.lastRatingDelta !== null && ps.lastRatingDelta !== 0) {
         this.puzzleRatingDeltaBadge.hidden = false;
-        this.puzzleRatingDeltaBadge.textContent = `${formatSignedRating(ps.lastRatingDelta)} Rating`;
+        this.puzzleRatingDeltaBadge.textContent = t(
+          'puzzle.solved.ratingDelta',
+          { delta: formatSignedRating(ps.lastRatingDelta) },
+          locale,
+        );
         this.puzzleRatingDeltaBadge.classList.toggle(
           'is-positive',
           ps.lastRatingDelta > 0,
@@ -5565,12 +6820,25 @@ export class GameUI {
       }
       if (ps.lastMainEloDelta !== null && ps.lastMainEloDelta > 0) {
         this.puzzleMainEloDeltaBadge.hidden = false;
-        this.puzzleMainEloDeltaBadge.textContent = `+${ps.lastMainEloDelta} Chess Elo`;
+        this.puzzleMainEloDeltaBadge.textContent = t(
+          'puzzle.solved.mainEloDelta',
+          { delta: ps.lastMainEloDelta },
+          locale,
+        );
       } else {
         this.puzzleMainEloDeltaBadge.hidden = true;
       }
-      this.puzzleSolvedExplanation.textContent = puzzle.explanation;
-      this.puzzleSolvedMeta.textContent = `Time: ${ps.lastEvaluation.thinkTimeSec.toFixed(1)}s / ${ps.lastEvaluation.parSeconds}s par · Hints: ${ps.lastEvaluation.hintsUsed} · Mistakes: ${ps.lastEvaluation.mistakes}`;
+      this.puzzleSolvedExplanation.textContent = localizedPuzzle.explanation;
+      this.puzzleSolvedMeta.textContent = t(
+        'puzzle.solved.meta',
+        {
+          think: ps.lastEvaluation.thinkTimeSec.toFixed(1),
+          par: ps.lastEvaluation.parSeconds,
+          hints: ps.lastEvaluation.hintsUsed,
+          mistakes: ps.lastEvaluation.mistakes,
+        },
+        locale,
+      );
       this.puzzlePracticeAiBtn.hidden = !ps.canPracticePosition;
     }
 
@@ -5580,15 +6848,37 @@ export class GameUI {
     if (showRushOver) {
       const isPerfect = ps.rushScore >= PUZZLES_CATALOG.length;
       this.puzzleRushOverHeading.textContent = isPerfect
-        ? 'PERFECT RUSH!'
-        : 'PUZZLE RUSH OVER';
-      this.puzzleRushOverScore.textContent = `${ps.rushScore} Solved`;
+        ? t('puzzle.rushOver.perfect', undefined, locale)
+        : t('puzzle.rushOver.heading', undefined, locale);
+      this.puzzleRushOverScore.textContent = t(
+        'puzzle.rushOver.solvedCount',
+        { score: ps.rushScore },
+        locale,
+      );
       this.puzzleRushNewBestBadge.hidden = !ps.isNewBestRush;
-      this.puzzleRushOverBest.textContent = `Best Rush: ${ps.rushBestScore}`;
-      this.puzzleRushOverRating.textContent = `Puzzle Rating: ${puzzleStats.rating} (${formatSignedRating(ps.rushRatingDeltaTotal)} this run)`;
+      this.puzzleRushOverBest.textContent = t(
+        'puzzle.bestRushBadge',
+        { best: ps.rushBestScore },
+        locale,
+      );
+      this.puzzleRushOverRating.textContent = t(
+        'puzzle.rushOver.ratingLine',
+        {
+          rating: puzzleStats.rating,
+          delta: formatSignedRating(ps.rushRatingDeltaTotal),
+        },
+        locale,
+      );
       if (ps.rushMainEloDeltaTotal > 0) {
         this.puzzleRushOverMainElo.hidden = false;
-        this.puzzleRushOverMainElo.textContent = `Chess Elo +${ps.rushMainEloDeltaTotal} (now ${state.eloLedger.currentElo})`;
+        this.puzzleRushOverMainElo.textContent = t(
+          'puzzle.rushOver.mainEloLine',
+          {
+            delta: ps.rushMainEloDeltaTotal,
+            elo: state.eloLedger.currentElo,
+          },
+          locale,
+        );
       } else {
         this.puzzleRushOverMainElo.hidden = true;
       }
@@ -5600,6 +6890,7 @@ export class GameUI {
     this.board2dStage.hidden = !show2D;
     if (state.viewMode !== '2d') return;
 
+    const locale = this.currentLocale;
     this.board2d.sync(state.board2d);
 
     const inTrainer = state.inOpeningTrainer || state.inPuzzleTrainer;
@@ -5607,38 +6898,51 @@ export class GameUI {
 
     if (state.inOpeningTrainer) {
       const opening = state.trainerState.opening;
+      const localizedOpening = getLocalizedOpening(opening, locale);
       const selfIsWhite = opening.side === 'w';
-      const oppLabel = selfIsWhite ? 'Black' : 'White';
+      const oppLabel = getColorLabel(selfIsWhite ? 'b' : 'w', locale);
       this.board2dOppDot.className = selfIsWhite
         ? 'board2d-player-dot is-black'
         : 'board2d-player-dot is-white';
-      this.board2dOppName.textContent = `${oppLabel} · Book (${opening.eco})`;
+      this.board2dOppName.textContent = `${oppLabel} · ${t('board2d.bookLabel', { eco: opening.eco }, locale)}`;
       this.board2dOppCaptured.textContent = '';
       this.board2dOppAdv.hidden = true;
       this.board2dTimer.textContent =
         state.trainerState.mode === 'drill'
-          ? `${state.trainerState.thinkTimeSec.toFixed(1)}s`
-          : 'Guided';
+          ? t(
+              'unit.secondsShort',
+              { sec: state.trainerState.thinkTimeSec.toFixed(1) },
+              locale,
+            )
+          : t('trainer.mode.guided', undefined, locale);
 
       this.board2dSelfDot.className = selfIsWhite
         ? 'board2d-player-dot is-white'
         : 'board2d-player-dot is-black';
-      this.board2dSelfName.textContent = `${state.activeProfile.name} · ${opening.name}`;
+      this.board2dSelfName.textContent = `${state.activeProfile.name} · ${localizedOpening.name}`;
       this.board2dSelfCaptured.textContent = '';
       this.board2dSelfAdv.hidden = true;
-      this.board2dRecentMoves.textContent = `Move ${state.trainerState.playerMovesDone}/${state.trainerState.playerMovesTotal}`;
+      this.board2dRecentMoves.textContent = t(
+        'board2d.moveShort',
+        {
+          done: state.trainerState.playerMovesDone,
+          total: state.trainerState.playerMovesTotal,
+        },
+        locale,
+      );
       this.board2dRecentMoves.hidden = false;
       return;
     }
 
     if (state.inPuzzleTrainer && state.puzzleState) {
       const ps = state.puzzleState;
+      const localizedPuzzle = getLocalizedPuzzle(ps.puzzle, locale);
       const selfIsWhite = ps.puzzle.side === 'w';
-      const oppLabel = selfIsWhite ? 'Black' : 'White';
+      const oppLabel = getColorLabel(selfIsWhite ? 'b' : 'w', locale);
       this.board2dOppDot.className = selfIsWhite
         ? 'board2d-player-dot is-black'
         : 'board2d-player-dot is-white';
-      this.board2dOppName.textContent = `${oppLabel} · ${PUZZLE_TIER_LABELS[ps.puzzle.tier]} ${ps.puzzle.rating}`;
+      this.board2dOppName.textContent = `${oppLabel} · ${getPuzzleTierLabel(ps.puzzle.tier, locale)} ${ps.puzzle.rating}`;
       this.board2dOppCaptured.textContent = '';
       this.board2dOppAdv.hidden = true;
       this.board2dTimer.textContent = formatPuzzleClock(ps.thinkSeconds);
@@ -5648,30 +6952,35 @@ export class GameUI {
         : 'board2d-player-dot is-black';
       this.board2dSelfName.textContent =
         ps.mode === 'rush'
-          ? `${state.activeProfile.name} · Rush ${ps.rushScore}`
-          : `${state.activeProfile.name} · ${ps.puzzle.title}`;
+          ? `${state.activeProfile.name} · ${t('board2d.rushShort', { score: ps.rushScore }, locale)}`
+          : `${state.activeProfile.name} · ${localizedPuzzle.title}`;
       this.board2dSelfCaptured.textContent = '';
       this.board2dSelfAdv.hidden = true;
-      this.board2dRecentMoves.textContent = `Move ${ps.completedPlayerMoves}/${ps.totalPlayerMoves}`;
+      this.board2dRecentMoves.textContent = t(
+        'board2d.moveShort',
+        { done: ps.completedPlayerMoves, total: ps.totalPlayerMoves },
+        locale,
+      );
       this.board2dRecentMoves.hidden = false;
       return;
     }
 
     // Live Arena 2D
     const selfIsWhite = state.playerColor === 'w';
-    const oppColorLabel = selfIsWhite ? 'Black' : 'White';
+    const oppColorLabel = getColorLabel(selfIsWhite ? 'b' : 'w', locale);
     const diffInfo = AI_DIFFICULTY_INFO[state.difficulty];
+    const diffLabel = getDifficultyLabel(state.difficulty, locale);
 
     this.board2dOppDot.className = selfIsWhite
       ? 'board2d-player-dot is-black'
       : 'board2d-player-dot is-white';
-    this.board2dOppName.textContent = `${oppColorLabel} · ${diffInfo.label} ${diffInfo.elo}`;
+    this.board2dOppName.textContent = `${oppColorLabel} · ${diffLabel} ${diffInfo.elo}`;
     this.board2dTimer.textContent = formatMatchTime(state.matchElapsedSeconds);
 
     this.board2dSelfDot.className = selfIsWhite
       ? 'board2d-player-dot is-white'
       : 'board2d-player-dot is-black';
-    this.board2dSelfName.textContent = `${state.activeProfile.name} · ${state.eloLedger.currentElo} Elo`;
+    this.board2dSelfName.textContent = `${state.activeProfile.name} · ${state.eloLedger.currentElo} ${t('unit.elo', undefined, locale)}`;
 
     const summary = state.capturedSummary;
     const oppCapturedText = selfIsWhite
@@ -5719,27 +7028,60 @@ export class GameUI {
 
     if (status.isGameOver) {
       if (status.isResigned) {
-        const winner = status.winner === 'w' ? 'White' : 'Black';
-        this.board2dStatusCard.textContent = `Resigned · ${winner} Wins!`;
+        const winner = getColorLabel(status.winner === 'w' ? 'w' : 'b', locale);
+        this.board2dStatusCard.textContent = t(
+          'board2d.status.resigned',
+          { winner },
+          locale,
+        );
       } else if (status.isCheckmate) {
-        const winner = status.winner === 'w' ? 'White' : 'Black';
-        this.board2dStatusCard.textContent = `Checkmate! ${winner} Wins.`;
+        const winner = getColorLabel(status.winner === 'w' ? 'w' : 'b', locale);
+        this.board2dStatusCard.textContent = t(
+          'board2d.status.checkmate',
+          { winner },
+          locale,
+        );
       } else if (status.isStalemate) {
-        this.board2dStatusCard.textContent = 'Stalemate · Draw.';
+        this.board2dStatusCard.textContent = t(
+          'board2d.status.stalemate',
+          undefined,
+          locale,
+        );
       } else {
-        const reason = status.drawReason ? ` (${status.drawReason})` : '';
-        this.board2dStatusCard.textContent = `Draw${reason}`;
+        this.board2dStatusCard.textContent = status.drawReason
+          ? t(
+              'board2d.status.drawWithReason',
+              { reason: localizeDrawReason(status.drawReason, locale) },
+              locale,
+            )
+          : t('board2d.status.draw', undefined, locale);
       }
     } else if (state.isAIThinking) {
-      this.board2dStatusCard.textContent = 'AI is thinking...';
+      this.board2dStatusCard.textContent = t(
+        'board2d.status.aiThinking',
+        undefined,
+        locale,
+      );
     } else if (status.inCheck) {
-      this.board2dStatusCard.textContent = 'Check! Protect your King.';
+      this.board2dStatusCard.textContent = t(
+        'board2d.status.inCheck',
+        undefined,
+        locale,
+      );
     } else if (status.turn === state.playerColor) {
-      const side = state.playerColor === 'w' ? 'White' : 'Black';
-      this.board2dStatusCard.textContent = `Your turn (${side})`;
+      const side = getColorLabel(state.playerColor, locale);
+      this.board2dStatusCard.textContent = t(
+        'board2d.status.yourTurn',
+        { side },
+        locale,
+      );
     } else {
-      const side = status.turn === 'w' ? 'White' : 'Black';
-      this.board2dStatusCard.textContent = `${side} to move`;
+      const side = getColorLabel(status.turn, locale);
+      this.board2dStatusCard.textContent = t(
+        'board2d.status.sideToMove',
+        { side },
+        locale,
+      );
     }
 
     this.board2dHintBtn.disabled = state.isBusy || status.isGameOver;
@@ -5748,12 +7090,17 @@ export class GameUI {
   }
 
   private syncView3DBanners(state: GameUIState): void {
+    const locale = this.currentLocale;
     this.view3dLoadingBanner.hidden = !state.isLoading3D;
     if (state.isLoading3D) {
       const loaded = state.loadProgress?.loaded ?? 0;
       const total = state.loadProgress?.total ?? 12;
       const pct = total > 0 ? Math.round((loaded / total) * 100) : 0;
-      this.view3dLoadingLabel.textContent = `Loading 3D Sanctum (${loaded} / ${total})...`;
+      this.view3dLoadingLabel.textContent = t(
+        'view3d.loading',
+        { loaded, total },
+        locale,
+      );
       this.view3dLoadingBarFill.style.width = `${pct}%`;
     }
 
@@ -5765,27 +7112,54 @@ export class GameUI {
   }
 
   private syncGoalsPanel(state: GameUIState): void {
+    const locale = this.currentLocale;
     const { goals, activeDailyQuest, activeWeeklyQuest } = state;
     this.lastGoalsSummary = goals;
 
     const ctasDisabled =
       state.viewMode === '3d' && (state.isLoading || Boolean(state.loadError));
 
+    const eloUnit = t('unit.elo', undefined, locale);
+    const ptsUnit = t('unit.pts', undefined, locale);
+
     // 1. Performance Rank Card
     const { rank, dedication } = goals;
     this.goalsRankTitle.textContent = rank.currentRank.label;
-    this.goalsRankElo.textContent = `${rank.currentElo} Elo`;
+    this.goalsRankElo.textContent = `${rank.currentElo} ${eloUnit}`;
     this.goalsRankProgress.textContent = rank.nextRank
-      ? `${rank.currentElo} / ${rank.nextRank.minElo} Elo · Next: ${rank.nextRank.label}`
-      : LOBBY_GOALS_COPY.topRankLabel;
+      ? t(
+          'goals.rankNextProgress',
+          {
+            current: rank.currentElo,
+            next: rank.nextRank.minElo,
+            label: rank.nextRank.label,
+          },
+          locale,
+        )
+      : t('goals.topRankReached', undefined, locale);
     this.goalsRankFill.style.width = `${Math.round(rank.progressRatio * 100)}%`;
 
     // 2. Dedication Tier Card
     this.goalsDedicationTitle.textContent = dedication.currentTier.label;
-    this.goalsDedicationPts.textContent = `${dedication.totalPoints} ${LOBBY_GOALS_COPY.ptsUnit}`;
+    this.goalsDedicationPts.textContent = `${dedication.totalPoints} ${ptsUnit}`;
     this.goalsDedicationProgress.textContent = dedication.nextTier
-      ? `${dedication.totalPoints} / ${dedication.nextTier.minPoints} ${LOBBY_GOALS_COPY.ptsUnit} · Next: ${dedication.nextTier.label}`
-      : `${LOBBY_GOALS_COPY.topDedicationPrefix} · ${dedication.badgesUnlocked} ${LOBBY_GOALS_COPY.badgesWord}`;
+      ? t(
+          'goals.dedicationNextProgress',
+          {
+            current: dedication.totalPoints,
+            next: dedication.nextTier.minPoints,
+            label: dedication.nextTier.label,
+          },
+          locale,
+        )
+      : t(
+          'goals.dedicationTopProgress',
+          {
+            prefix: t('goals.topDedicationReached', undefined, locale),
+            count: dedication.badgesUnlocked,
+          },
+          locale,
+        );
     this.goalsDedicationFill.style.width = `${Math.round(dedication.progressRatio * 100)}%`;
 
     // 3. Daily & Weekly Quest Cards
@@ -5801,7 +7175,7 @@ export class GameUI {
         refs.card.classList.remove('is-complete');
         refs.badgeTierEl.hidden = false;
         refs.badgeTierEl.className = `goals-badge-tier is-${next.badgeTier}`;
-        refs.badgeTierEl.textContent = `${BADGE_TIER_LABELS[next.badgeTier]} · +${next.points}`;
+        refs.badgeTierEl.textContent = `${getBadgeTierLabel(next.badgeTier, locale)} · +${next.points}`;
         refs.counterEl.textContent = `${next.displayCurrent} / ${next.target}`;
         refs.titleEl.textContent = next.title;
         refs.descEl.textContent = next.description;
@@ -5809,13 +7183,22 @@ export class GameUI {
         refs.ctaBtn.textContent = next.ctaLabel;
         refs.currentAction = next.cta;
       } else {
+        const trackLabel = getGoalTrackLabel(track, locale);
         refs.card.classList.add('is-complete');
         refs.badgeTierEl.hidden = true;
         refs.counterEl.textContent = `${goals.tracks[track].totalCount} / ${goals.tracks[track].totalCount}`;
-        refs.titleEl.textContent = `All ${GOAL_TRACK_LABELS[track]} Badges Unlocked!`;
-        refs.descEl.textContent = `Every ${GOAL_TRACK_LABELS[track].toLowerCase()} badge unlocked.`;
+        refs.titleEl.textContent = t(
+          'goals.trackAllUnlockedTitle',
+          { track: trackLabel },
+          locale,
+        );
+        refs.descEl.textContent = t(
+          'goals.trackAllUnlockedDesc',
+          { trackLower: trackLabel.toLowerCase() },
+          locale,
+        );
         refs.fillEl.style.width = '100%';
-        refs.ctaBtn.textContent = 'Practice';
+        refs.ctaBtn.textContent = t('goals.practiceCta', undefined, locale);
         refs.currentAction = DEFAULT_TRACK_CTA_ACTION[track];
       }
       refs.ctaBtn.disabled = ctasDisabled;
@@ -5833,6 +7216,7 @@ export class GameUI {
     ctasDisabled: boolean,
     kind: 'daily' | 'weekly',
   ): void {
+    const locale = this.currentLocale;
     const isDaily = kind === 'daily';
     const card = isDaily ? this.dailyQuestCard : this.weeklyQuestCard;
     const rewardEl = isDaily ? this.dailyQuestReward : this.weeklyQuestReward;
@@ -5845,15 +7229,15 @@ export class GameUI {
     const ctaBtn = isDaily ? this.dailyQuestCtaBtn : this.weeklyQuestCtaBtn;
 
     card.dataset.completed = String(quest.completed);
-    rewardEl.textContent = `+${quest.rewardPoints} ${LOBBY_GOALS_COPY.ptsUnit}`;
+    rewardEl.textContent = `+${quest.rewardPoints} ${t('unit.pts', undefined, locale)}`;
     progressEl.textContent = quest.completed
-      ? LOBBY_GOALS_COPY.questDoneShort
+      ? t('goals.questDoneShort', undefined, locale)
       : `${quest.displayProgress} / ${quest.target}`;
     titleEl.textContent = quest.title;
     descEl.textContent = quest.description;
     fillEl.style.width = `${Math.round(quest.progressRatio * 100)}%`;
     ctaBtn.textContent = quest.completed
-      ? LOBBY_GOALS_COPY.questCompletedCta
+      ? t('goals.questCompletedCta', undefined, locale)
       : quest.ctaLabel;
     ctaBtn.disabled = quest.completed || ctasDisabled;
 
@@ -5865,19 +7249,26 @@ export class GameUI {
   }
 
   private updateToggleAllGoalsLabel(goals: GoalsSummary): void {
+    const locale = this.currentLocale;
     const arrow = this.allGoalsExpanded ? '▴' : '▾';
-    this.toggleAllGoalsBtn.textContent = `${LOBBY_GOALS_COPY.allBadgesLabel} (${goals.completedCount} / ${goals.totalCount}) ${arrow}`;
+    this.toggleAllGoalsBtn.textContent = `${t('goals.allBadgesLabel', undefined, locale)} (${goals.completedCount} / ${goals.totalCount}) ${arrow}`;
   }
 
   private renderAllGoalsList(goals: GoalsSummary): void {
-    const key = goals.allMilestones
-      .map(
-        (m) => `${m.id}:${m.status}:${m.displayCurrent}:${m.badgeTier}:${m.points}`,
-      )
-      .join('|');
+    const locale = this.currentLocale;
+    const key =
+      locale +
+      '|' +
+      goals.allMilestones
+        .map(
+          (m) =>
+            `${m.id}:${m.status}:${m.displayCurrent}:${m.badgeTier}:${m.points}`,
+        )
+        .join('|');
     if (key === this.lastAllGoalsKey) return;
     this.lastAllGoalsKey = key;
 
+    const ptsUnit = t('unit.pts', undefined, locale);
     this.goalsAllList.replaceChildren();
     for (const track of GOAL_TRACK_ORDER) {
       const summary = goals.tracks[track];
@@ -5909,12 +7300,12 @@ export class GameUI {
         const tierPill = el(
           'span',
           `goals-badge-tier is-${m.badgeTier}`,
-          BADGE_TIER_LABELS[m.badgeTier],
+          getBadgeTierLabel(m.badgeTier, locale),
         );
         const ptsEl = el(
           'span',
           'goals-milestone-pts',
-          `+${m.points} ${LOBBY_GOALS_COPY.ptsUnit}`,
+          `+${m.points} ${ptsUnit}`,
         );
         titleRow.append(titleEl, tierPill, ptsEl);
         copy.append(titleRow, el('div', 'goals-milestone-desc', m.description));

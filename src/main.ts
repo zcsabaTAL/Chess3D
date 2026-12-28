@@ -1,7 +1,15 @@
 import './styles.css';
 import { resolveAssetUrl } from './utils/assetUrl';
 import { ChessGameApp } from './game/ChessGameApp';
-import { GameUI } from './game/gameUi';
+import { GameUI, type GameUIHandlers } from './game/gameUi';
+import {
+  getLocale,
+  loadLocale,
+  setActiveLocale,
+  type Locale,
+} from './i18n/locale';
+import { ensureLocaleContentLoaded } from './i18n/contentLoader';
+import { t } from './i18n/messages';
 import { InspectorApp } from './inspector/InspectorApp';
 import { InspectorUI } from './inspector/ui';
 import type {
@@ -98,7 +106,11 @@ function mountArena(
   manifest: AssetManifest,
   onSwitchMode: (mode: AppMode) => void,
 ): () => void {
-  document.title = 'Chess3D · Split Cathedral Arena';
+  const syncDocumentLocale = (locale: Locale = getLocale()): void => {
+    document.documentElement.lang = locale;
+    document.title = t('app.title.arena', undefined, locale);
+  };
+  syncDocumentLocale();
 
   root.replaceChildren();
   const shell = document.createElement('main');
@@ -112,27 +124,36 @@ function mountArena(
 
   let ui: GameUI | null = null;
   let app: ChessGameApp;
+  let pendingFocusTestId: string | null = null;
 
-  try {
-    app = new ChessGameApp(canvasHost, manifest, {
-      onStateChange: (state) => {
-        ui?.syncState(state);
-      },
-      onPromotionRequest: (request) => {
-        if (!ui) return Promise.resolve('q');
-        return ui.promptPromotion(request);
-      },
-    });
-  } catch (err) {
-    const detail =
-      err instanceof Error
-        ? err.message
-        : 'WebGL context could not be initialized.';
-    renderFatalError(root, 'WebGL Initialization Failed', detail);
-    return () => {};
-  }
+  const findByTestId = (
+    rootEl: ParentNode,
+    testId: string,
+  ): HTMLElement | null => {
+    const nodes = rootEl.querySelectorAll<HTMLElement>('[data-testid]');
+    for (const node of nodes) {
+      if (node.dataset.testid === testId) {
+        return node;
+      }
+    }
+    return null;
+  };
 
-  ui = new GameUI(shell, {
+  const restorePendingFocus = (): void => {
+    if (!pendingFocusTestId) return;
+    const targetId = pendingFocusTestId;
+    pendingFocusTestId = null;
+    const candidate = findByTestId(shell, targetId);
+    if (
+      candidate &&
+      !candidate.hasAttribute('disabled') &&
+      !candidate.hidden
+    ) {
+      candidate.focus({ preventScroll: true });
+    }
+  };
+
+  const createHandlers = (): GameUIHandlers => ({
     onSwitchToInspector: () => onSwitchMode('inspector'),
     onOpenLobby: () => app.openLobby(),
     onEnterArena: (config) => app.enterArena(config),
@@ -193,8 +214,45 @@ function mountArena(
     onBoard2DSquareTap: (sq) => app.handleBoardSquareInput(sq),
     onDismissActiveCelebration: () => app.dismissActiveCelebration(),
     onExecuteGoalAction: (action) => app.executeGoalAction(action),
+    onSetLocale: (locale) => {
+      void app.setLocale(locale);
+    },
   });
 
+  const remountUI = (): void => {
+    const activeEl = document.activeElement;
+    pendingFocusTestId =
+      activeEl instanceof HTMLElement && shell.contains(activeEl)
+        ? (activeEl.dataset.testid ?? null)
+        : null;
+    const prefs = ui?.captureViewPrefs();
+    ui?.destroy();
+    ui = new GameUI(shell, createHandlers(), prefs);
+  };
+
+  try {
+    app = new ChessGameApp(canvasHost, manifest, {
+      onStateChange: (state) => {
+        ui?.syncState(state);
+        restorePendingFocus();
+      },
+      onPromotionRequest: (request) => {
+        if (!ui) return Promise.resolve('q');
+        return ui.promptPromotion(request);
+      },
+      onLocaleChange: (nextLocale) => {
+        syncDocumentLocale(nextLocale);
+        remountUI();
+      },
+    });
+  } catch (err) {
+    const detail =
+      err instanceof Error ? err.message : t('error.webglFallbackDetail');
+    renderFatalError(root, t('error.webglInitTitle'), detail);
+    return () => {};
+  }
+
+  ui = new GameUI(shell, createHandlers());
   ui.syncState(app.getState());
   void app.start();
 
@@ -209,7 +267,8 @@ function mountInspector(
   manifest: AssetManifest,
   onSwitchMode: (mode: AppMode) => void,
 ): () => void {
-  document.title = 'Chess3D · Rig & Asset Inspector';
+  document.documentElement.lang = getLocale();
+  document.title = t('app.title.inspector');
 
   root.replaceChildren();
   const shell = document.createElement('main');
@@ -236,10 +295,8 @@ function mountInspector(
     });
   } catch (err) {
     const detail =
-      err instanceof Error
-        ? err.message
-        : 'WebGL context could not be initialized.';
-    renderFatalError(root, 'WebGL Initialization Failed', detail);
+      err instanceof Error ? err.message : t('error.webglFallbackDetail');
+    renderFatalError(root, t('error.webglInitTitle'), detail);
     return () => {};
   }
 
@@ -355,13 +412,24 @@ async function bootstrap(): Promise<void> {
     throw new Error('Missing #app mount container in index.html.');
   }
 
+  const initialLocale = loadLocale();
+  setActiveLocale(initialLocale);
+  document.documentElement.lang = initialLocale;
+  document.title = t('app.title.arena', undefined, initialLocale);
+
   let manifest: AssetManifest;
   try {
-    manifest = await fetchManifest();
+    const [loadedManifest] = await Promise.all([
+      fetchManifest(),
+      ensureLocaleContentLoaded(initialLocale).catch(() => {
+        // Fallback cleanly to English catalog strings if lazy locale chunk fails
+      }),
+    ]);
+    manifest = loadedManifest;
   } catch (err) {
     const detail =
-      err instanceof Error ? err.message : 'Unable to load asset manifest.';
-    renderFatalError(root, 'Asset Manifest Unavailable', detail);
+      err instanceof Error ? err.message : t('error.manifestFallbackDetail');
+    renderFatalError(root, t('error.manifestUnavailableTitle'), detail);
     return;
   }
 

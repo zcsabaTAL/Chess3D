@@ -10,20 +10,10 @@ import {
   type Auth,
   type User,
 } from 'firebase/auth';
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  getFirestore,
-  limit,
-  orderBy,
-  query,
-  setDoc,
-  type Firestore,
-} from 'firebase/firestore';
-import type { LeaderboardSortMode, PlayerProfile } from '../chess/profileStore';
+import type { Firestore } from 'firebase/firestore';
+import type { LeaderboardSortMode, PlayerProfile } from '../chess/profileStore.ts';
+import { getLocale, type Locale } from '../i18n/locale.ts';
+import { t, type MessageKey } from '../i18n/messages.ts';
 import {
   buildCloudUserProfileDoc,
   buildLeaderboardDoc,
@@ -32,8 +22,8 @@ import {
   type CloudIdentity,
   type CloudUserProfileDoc,
   type GlobalLeaderboardEntry,
-} from './cloudMerge';
-import { FIREBASE_CONFIG } from './firebaseConfig';
+} from './cloudMerge.ts';
+import { FIREBASE_CONFIG } from './firebaseConfig.ts';
 
 export interface CloudAuthUser {
   uid: string;
@@ -44,11 +34,20 @@ export interface CloudAuthUser {
 interface FirebaseHandles {
   app: FirebaseApp;
   auth: Auth;
+}
+
+type FirestoreModule = typeof import('firebase/firestore');
+
+interface FirestoreRuntime {
   db: Firestore;
+  fs: FirestoreModule;
 }
 
 let cachedHandles: FirebaseHandles | null = null;
 let initFailed = false;
+let cachedFirestore: FirestoreRuntime | null = null;
+let pendingFirestore: Promise<FirestoreRuntime | null> | null = null;
+let firestoreInitFailed = false;
 
 function getFirebaseHandles(): FirebaseHandles | null {
   if (cachedHandles) return cachedHandles;
@@ -59,13 +58,35 @@ function getFirebaseHandles(): FirebaseHandles | null {
     const existing = getApps();
     const app = existing.length > 0 ? existing[0] : initializeApp(FIREBASE_CONFIG);
     const auth = getAuth(app);
-    const db = getFirestore(app);
-    cachedHandles = { app, auth, db };
+    cachedHandles = { app, auth };
     return cachedHandles;
   } catch {
     initFailed = true;
     return null;
   }
+}
+
+async function getFirestoreRuntime(): Promise<FirestoreRuntime | null> {
+  if (cachedFirestore) return cachedFirestore;
+  if (firestoreInitFailed) return null;
+  const handles = getFirebaseHandles();
+  if (!handles) return null;
+  if (pendingFirestore) return pendingFirestore;
+
+  pendingFirestore = import('firebase/firestore')
+    .then((fs) => {
+      const db = fs.getFirestore(handles.app);
+      cachedFirestore = { db, fs };
+      pendingFirestore = null;
+      return cachedFirestore;
+    })
+    .catch(() => {
+      firestoreInitFailed = true;
+      pendingFirestore = null;
+      return null;
+    });
+
+  return pendingFirestore;
 }
 
 function toCloudAuthUser(user: User): CloudAuthUser {
@@ -76,7 +97,53 @@ function toCloudAuthUser(user: User): CloudAuthUser {
   };
 }
 
-function mapFirebaseAuthError(err: unknown): string {
+export type CloudErrorSource =
+  | { kind: 'key'; key: MessageKey }
+  | { kind: 'auth'; err: unknown }
+  | { kind: 'leaderboard'; sortBy: LeaderboardSortMode; err: unknown };
+
+export class LocalizedCloudError extends Error {
+  public readonly source: CloudErrorSource;
+
+  constructor(source: CloudErrorSource, locale: Locale = getLocale()) {
+    super(formatCloudErrorSource(source, locale));
+    this.name = 'LocalizedCloudError';
+    this.source = source;
+  }
+}
+
+export function formatCloudErrorSource(
+  source: CloudErrorSource,
+  locale: Locale = getLocale(),
+): string {
+  switch (source.kind) {
+    case 'key':
+      return t(source.key, undefined, locale);
+    case 'auth':
+      return mapFirebaseAuthError(source.err, locale);
+    case 'leaderboard':
+      return mapFirestoreLeaderboardError(source.err, source.sortBy, locale);
+  }
+}
+
+export function formatCloudError(
+  err: unknown,
+  fallbackKey: MessageKey,
+  locale: Locale = getLocale(),
+): string {
+  if (err instanceof LocalizedCloudError) {
+    return formatCloudErrorSource(err.source, locale);
+  }
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return err.message;
+  }
+  return t(fallbackKey, undefined, locale);
+}
+
+export function mapFirebaseAuthError(
+  err: unknown,
+  locale: Locale = getLocale(),
+): string {
   const code =
     err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
       ? err.code
@@ -84,26 +151,26 @@ function mapFirebaseAuthError(err: unknown): string {
 
   switch (code) {
     case 'auth/popup-closed-by-user':
-      return 'Sign-in cancelled before completion.';
+      return t('cloud.error.popupClosed', undefined, locale);
     case 'auth/cancelled-popup-request':
-      return 'A sign-in popup is already open.';
+      return t('cloud.error.cancelledPopup', undefined, locale);
     case 'auth/popup-blocked':
-      return 'Sign-in popup was blocked by your browser. Please allow popups and retry.';
+      return t('cloud.error.popupBlocked', undefined, locale);
     case 'auth/unauthorized-domain':
-      return 'This domain is not authorized for Google Sign-In in Firebase.';
+      return t('cloud.error.unauthorizedDomain', undefined, locale);
     case 'auth/network-request-failed':
-      return 'Network error while connecting to Google Sign-In.';
+      return t('cloud.error.networkFailed', undefined, locale);
     case 'auth/operation-not-allowed':
-      return 'Google Sign-In is not enabled on this Firebase project.';
+      return t('cloud.error.operationNotAllowed', undefined, locale);
     case 'auth/requires-recent-login':
-      return 'Please re-confirm your Google sign-in to delete your account.';
+      return t('cloud.error.requiresRecentLogin', undefined, locale);
     case 'auth/user-mismatch':
-      return 'Please select the same Google account you are currently signed in with.';
+      return t('cloud.error.userMismatch', undefined, locale);
     default:
       if (err instanceof Error && err.message) {
         return err.message;
       }
-      return 'Unable to sign in with Google right now.';
+      return t('cloud.error.genericSignIn', undefined, locale);
   }
 }
 
@@ -235,7 +302,10 @@ export function subscribeAuthState(
 export async function signInWithGooglePopup(): Promise<CloudAuthUser> {
   const handles = getFirebaseHandles();
   if (!handles) {
-    throw new Error('Cloud services are unavailable in this environment.');
+    throw new LocalizedCloudError({
+      kind: 'key',
+      key: 'cloud.error.unavailable',
+    });
   }
 
   const provider = new GoogleAuthProvider();
@@ -245,7 +315,7 @@ export async function signInWithGooglePopup(): Promise<CloudAuthUser> {
     const result = await signInWithPopup(handles.auth, provider);
     return toCloudAuthUser(result.user);
   } catch (err) {
-    throw new Error(mapFirebaseAuthError(err));
+    throw new LocalizedCloudError({ kind: 'auth', err });
   }
 }
 
@@ -273,13 +343,20 @@ function needsFreshReauth(user: User): boolean {
  */
 export async function deleteCloudAccountAndData(): Promise<void> {
   const handles = getFirebaseHandles();
-  if (!handles) {
-    throw new Error('Cloud services are unavailable in this environment.');
+  const firestore = await getFirestoreRuntime();
+  if (!handles || !firestore) {
+    throw new LocalizedCloudError({
+      kind: 'key',
+      key: 'cloud.error.unavailable',
+    });
   }
 
   const currentUser = handles.auth.currentUser;
   if (!currentUser) {
-    throw new Error('No signed-in Google account found.');
+    throw new LocalizedCloudError({
+      kind: 'key',
+      key: 'cloud.error.noSignedInAccount',
+    });
   }
 
   const provider = new GoogleAuthProvider();
@@ -291,9 +368,10 @@ export async function deleteCloudAccountAndData(): Promise<void> {
     }
 
     const uid = currentUser.uid;
+    const { db, fs } = firestore;
     await Promise.all([
-      deleteDoc(doc(handles.db, 'users', uid)),
-      deleteDoc(doc(handles.db, 'leaderboard', uid)),
+      fs.deleteDoc(fs.doc(db, 'users', uid)),
+      fs.deleteDoc(fs.doc(db, 'leaderboard', uid)),
     ]);
 
     try {
@@ -311,17 +389,19 @@ export async function deleteCloudAccountAndData(): Promise<void> {
       }
     }
   } catch (err) {
-    throw new Error(mapFirebaseAuthError(err));
+    throw new LocalizedCloudError({ kind: 'auth', err });
   }
 }
 
 export async function loadCloudUserProfile(
   uid: string,
 ): Promise<CloudUserProfileDoc | null> {
-  const handles = getFirebaseHandles();
-  if (!handles || !uid) return null;
+  if (!uid) return null;
+  const firestore = await getFirestoreRuntime();
+  if (!firestore) return null;
 
-  const snap = await getDoc(doc(handles.db, 'users', uid));
+  const { db, fs } = firestore;
+  const snap = await fs.getDoc(fs.doc(db, 'users', uid));
   if (!snap.exists()) {
     return null;
   }
@@ -333,33 +413,25 @@ export async function saveCloudProfileAndLeaderboard(
   profile: PlayerProfile,
   identity: CloudIdentity,
 ): Promise<void> {
-  const handles = getFirebaseHandles();
-  if (!handles || !uid) return;
+  if (!uid) return;
+  const firestore = await getFirestoreRuntime();
+  if (!firestore) return;
 
   const nowIso = new Date().toISOString();
   const userDoc = buildCloudUserProfileDoc(profile, identity, nowIso);
   const leaderboardDoc = buildLeaderboardDoc(uid, profile, identity, nowIso);
 
+  const { db, fs } = firestore;
   await Promise.all([
-    setDoc(doc(handles.db, 'users', uid), userDoc),
-    setDoc(doc(handles.db, 'leaderboard', uid), leaderboardDoc),
+    fs.setDoc(fs.doc(db, 'users', uid), userDoc),
+    fs.setDoc(fs.doc(db, 'leaderboard', uid), leaderboardDoc),
   ]);
 }
 
-const LEADERBOARD_ERROR_COPY = {
-  dedicationIndexInitializing:
-    'Global Dedication leaderboard is initializing. Please try again shortly.',
-  eloIndexInitializing:
-    'Global Top 50 leaderboard is initializing. Please try again shortly.',
-  unavailable:
-    'Unable to reach Global Top 50 right now. Please try again.',
-  generic:
-    'Unable to load Global Top 50 right now. Please try again.',
-} as const;
-
-function mapFirestoreLeaderboardError(
+export function mapFirestoreLeaderboardError(
   err: unknown,
   sortBy: LeaderboardSortMode,
+  locale: Locale = getLocale(),
 ): string {
   const code =
     err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
@@ -383,45 +455,50 @@ function mapFirestoreLeaderboardError(
     lowerMessage.includes('console.firebase.google.com')
   ) {
     return sortBy === 'dedication'
-      ? LEADERBOARD_ERROR_COPY.dedicationIndexInitializing
-      : LEADERBOARD_ERROR_COPY.eloIndexInitializing;
+      ? t('cloud.error.leaderboardDedicationIndex', undefined, locale)
+      : t('cloud.error.leaderboardEloIndex', undefined, locale);
   }
 
   if (code === 'unavailable' || code === 'firestore/unavailable') {
-    return LEADERBOARD_ERROR_COPY.unavailable;
+    return t('cloud.error.leaderboardUnavailable', undefined, locale);
   }
 
-  return LEADERBOARD_ERROR_COPY.generic;
+  return sortBy === 'dedication'
+    ? t('cloud.error.leaderboardDedicationGeneric', undefined, locale)
+    : t('cloud.error.leaderboardGeneric', undefined, locale);
 }
 
 export async function fetchGlobalLeaderboard(
   maxRows = 50,
   sortBy: LeaderboardSortMode = 'elo',
 ): Promise<GlobalLeaderboardEntry[]> {
-  const handles = getFirebaseHandles();
-  if (!handles) return [];
+  const firestore = await getFirestoreRuntime();
+  if (!firestore) return [];
 
-  const safeLimit = Math.min(100, Math.max(1, Math.floor(maxRows)));
+  const safeLimit = Number.isFinite(maxRows)
+    ? Math.min(100, Math.max(1, Math.floor(maxRows)))
+    : 50;
+  const { db, fs } = firestore;
   const q =
     sortBy === 'dedication'
-      ? query(
-          collection(handles.db, 'leaderboard'),
-          orderBy('dedicationPoints', 'desc'),
-          orderBy('currentElo', 'desc'),
-          limit(safeLimit),
+      ? fs.query(
+          fs.collection(db, 'leaderboard'),
+          fs.orderBy('dedicationPoints', 'desc'),
+          fs.orderBy('currentElo', 'desc'),
+          fs.limit(safeLimit),
         )
-      : query(
-          collection(handles.db, 'leaderboard'),
-          orderBy('currentElo', 'desc'),
-          orderBy('peakElo', 'desc'),
-          limit(safeLimit),
+      : fs.query(
+          fs.collection(db, 'leaderboard'),
+          fs.orderBy('currentElo', 'desc'),
+          fs.orderBy('peakElo', 'desc'),
+          fs.limit(safeLimit),
         );
 
   let snapshot;
   try {
-    snapshot = await getDocs(q);
+    snapshot = await fs.getDocs(q);
   } catch (err) {
-    throw new Error(mapFirestoreLeaderboardError(err, sortBy));
+    throw new LocalizedCloudError({ kind: 'leaderboard', sortBy, err });
   }
 
   const rows: GlobalLeaderboardEntry[] = [];

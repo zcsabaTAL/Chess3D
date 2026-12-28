@@ -6,11 +6,9 @@ import type {
   RankNumber,
   SquareName,
 } from '../chess/types';
-import {
-  COLOR_ACCESSIBLE_NAMES,
-  PIECE_ACCESSIBLE_NAMES,
-  createPieceSvgElement,
-} from './pieceSvgs';
+import { getLocale, type Locale } from '../i18n/locale';
+import { t, type MessageKey } from '../i18n/messages';
+import { createPieceSvgElement } from './pieceSvgs';
 
 export interface Board2DSnapshot {
   pieces: readonly BoardPiece[];
@@ -60,30 +58,44 @@ interface CellSlot {
   ariaLabel: string;
 }
 
+const PIECE_MESSAGE_KEYS: Readonly<Record<PieceKind, MessageKey>> = {
+  p: 'piece.pawn',
+  n: 'piece.knight',
+  b: 'piece.bishop',
+  r: 'piece.rook',
+  q: 'piece.queen',
+  k: 'piece.king',
+};
+
 function buildSquareAriaLabel(
   square: SquareName,
   color: ChessColor | null,
   kind: PieceKind | null,
   stateMask: number,
+  locale: Locale = getLocale(),
 ): string {
+  const colorLabel =
+    color !== null
+      ? t(color === 'w' ? 'color.white' : 'color.black', undefined, locale)
+      : '';
   let label =
     color !== null && kind !== null
-      ? `${square}, ${COLOR_ACCESSIBLE_NAMES[color]} ${PIECE_ACCESSIBLE_NAMES[kind]}`
-      : `${square}, empty`;
+      ? `${square}, ${colorLabel} ${t(PIECE_MESSAGE_KEYS[kind], undefined, locale)}`
+      : `${square}, ${t('board2d.empty', undefined, locale)}`;
 
   if ((stateMask & FLAG_SELECTED) !== 0) {
-    label += ', selected';
+    label += `, ${t('board2d.selected', undefined, locale)}`;
   }
   if ((stateMask & FLAG_CAPTURE) !== 0) {
-    label += ', capture';
+    label += `, ${t('board2d.capture', undefined, locale)}`;
   } else if ((stateMask & FLAG_LEGAL) !== 0) {
-    label += ', legal move';
+    label += `, ${t('board2d.legalMove', undefined, locale)}`;
   }
   if ((stateMask & FLAG_CHECK) !== 0) {
-    label += ', in check';
+    label += `, ${t('board2d.inCheck', undefined, locale)}`;
   }
   if ((stateMask & (FLAG_HINT_FROM | FLAG_HINT_TO)) !== 0) {
-    label += ', hint';
+    label += `, ${t('board2d.hint', undefined, locale)}`;
   }
 
   return label;
@@ -112,6 +124,7 @@ export class Board2D {
   private readonly captureSet = new Set<SquareName>();
 
   private currentOrientation: ChessColor = 'w';
+  private currentLocale: Locale = getLocale();
   private isInteractive = true;
   private destroyed = false;
 
@@ -128,10 +141,11 @@ export class Board2D {
   constructor(container: HTMLElement, onSquareTap: (square: SquareName) => void) {
     this.onSquareTap = onSquareTap;
 
+    const locale = this.currentLocale;
     const root = document.createElement('div');
     root.className = 'board2d-grid';
     root.setAttribute('role', 'group');
-    root.setAttribute('aria-label', '2D Chess Board');
+    root.setAttribute('aria-label', t('board2d.ariaLabel', undefined, locale));
     root.setAttribute('data-testid', 'board-2d');
     root.dataset.orientation = 'w';
     root.style.touchAction = 'manipulation';
@@ -148,7 +162,7 @@ export class Board2D {
       button.setAttribute('data-testid', `sq-${square}`);
       button.style.touchAction = 'manipulation';
 
-      const initialAriaLabel = buildSquareAriaLabel(square, null, null, 0);
+      const initialAriaLabel = buildSquareAriaLabel(square, null, null, 0, locale);
       button.setAttribute('aria-label', initialAriaLabel);
 
       let rankCoordEl: HTMLSpanElement | null = null;
@@ -202,6 +216,15 @@ export class Board2D {
 
   public sync(snapshot: Board2DSnapshot): void {
     if (this.destroyed) return;
+
+    const locale = getLocale();
+    if (this.currentLocale !== locale) {
+      this.currentLocale = locale;
+      this.root.setAttribute('aria-label', t('board2d.ariaLabel', undefined, locale));
+      for (let i = 0; i < this.slots.length; i++) {
+        this.slots[i].ariaLabel = '';
+      }
+    }
 
     if (this.currentOrientation !== snapshot.orientation) {
       this.applyOrientation(snapshot.orientation);
@@ -292,6 +315,7 @@ export class Board2D {
           piece?.color ?? null,
           piece?.type ?? null,
           nextMask,
+          locale,
         );
         if (slot.ariaLabel !== nextAriaLabel) {
           slot.button.setAttribute('aria-label', nextAriaLabel);

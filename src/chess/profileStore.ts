@@ -1,4 +1,6 @@
 import type { AIDifficulty, ChessColor } from './types.ts';
+import { getLocale, type Locale } from '../i18n/locale.ts';
+import { t } from '../i18n/messages.ts';
 import {
   OPENINGS_BY_ID,
   type DrillEvaluation,
@@ -416,21 +418,24 @@ export function getActiveProfile(state: ProfileStoreState): PlayerProfile {
 export function createProfileInStore(
   state: ProfileStoreState,
   rawName: string,
+  locale: Locale = getLocale(),
 ): { state: ProfileStoreState; profile: PlayerProfile } | { error: string } {
   if (state.profiles.length >= MAX_PROFILES) {
     return {
-      error: `Maximum of ${MAX_PROFILES} profiles reached.`,
+      error: t('profile.error.maxProfiles', { max: MAX_PROFILES }, locale),
     };
   }
 
   const cleaned = normalizeProfileName(rawName);
   if (cleaned.length === 0) {
-    return { error: 'Profile name cannot be empty.' };
+    return { error: t('profile.error.emptyName', undefined, locale) };
   }
 
   const cleanedLower = cleaned.toLowerCase();
   if (state.profiles.some((p) => p.name.toLowerCase() === cleanedLower)) {
-    return { error: `A profile named "${cleaned}" already exists.` };
+    return {
+      error: t('profile.error.duplicateName', { name: cleaned }, locale),
+    };
   }
 
   const existingIds = new Set(state.profiles.map((p) => p.id));
@@ -477,15 +482,16 @@ export function renameProfileInStore(
   state: ProfileStoreState,
   profileId: string,
   rawName: string,
+  locale: Locale = getLocale(),
 ): { state: ProfileStoreState } | { error: string } {
   const target = state.profiles.find((p) => p.id === profileId);
   if (!target) {
-    return { error: 'Profile not found.' };
+    return { error: t('profile.error.notFound', undefined, locale) };
   }
 
   const cleaned = normalizeProfileName(rawName);
   if (cleaned.length === 0) {
-    return { error: 'Profile name cannot be empty.' };
+    return { error: t('profile.error.emptyName', undefined, locale) };
   }
 
   const cleanedLower = cleaned.toLowerCase();
@@ -494,7 +500,9 @@ export function renameProfileInStore(
       (p) => p.id !== profileId && p.name.toLowerCase() === cleanedLower,
     )
   ) {
-    return { error: `A profile named "${cleaned}" already exists.` };
+    return {
+      error: t('profile.error.duplicateName', { name: cleaned }, locale),
+    };
   }
 
   const now = new Date().toISOString();
@@ -511,13 +519,14 @@ export function renameProfileInStore(
 export function deleteProfileInStore(
   state: ProfileStoreState,
   profileId: string,
+  locale: Locale = getLocale(),
 ): { state: ProfileStoreState } | { error: string } {
   if (state.profiles.length <= 1) {
-    return { error: 'Cannot delete the last remaining profile.' };
+    return { error: t('profile.error.cannotDeleteLast', undefined, locale) };
   }
 
   if (!state.profiles.some((p) => p.id === profileId)) {
-    return { error: 'Profile not found.' };
+    return { error: t('profile.error.notFound', undefined, locale) };
   }
 
   const remaining = state.profiles.filter((p) => p.id !== profileId);
@@ -919,6 +928,7 @@ export function recordProfileMotivationEvent(
   state: ProfileStoreState,
   event: QuestProgressEvent,
   now?: Date,
+  locale: Locale = getLocale(),
 ): {
   state: ProfileStoreState;
   celebrations: GoalCelebrationEvent[];
@@ -931,6 +941,7 @@ export function recordProfileMotivationEvent(
     active.ledger.currentElo,
     event,
     now,
+    locale,
   );
   const nowIso = new Date().toISOString();
   const nextState: ProfileStoreState = {
@@ -1019,18 +1030,19 @@ export function getLeaderboard(
 function sanitizeProfileStoreState(
   raw: unknown,
   strict = false,
+  locale: Locale = getLocale(),
 ): { state: ProfileStoreState; migrated: boolean } | { error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { error: 'Backup root must be a JSON object.' };
+    return { error: t('profile.error.backupRootObject', undefined, locale) };
   }
 
   const obj = raw as Record<string, unknown>;
   if (obj.version !== 1) {
-    return { error: 'Unsupported profile backup version (expected version 1).' };
+    return { error: t('profile.error.backupVersion', undefined, locale) };
   }
 
   if (!Array.isArray(obj.profiles) || obj.profiles.length === 0) {
-    return { error: 'Backup must contain at least one profile.' };
+    return { error: t('profile.error.backupMinProfiles', undefined, locale) };
   }
 
   const hasZeroOrigin = obj.eloOrigin === 0;
@@ -1045,20 +1057,26 @@ function sanitizeProfileStoreState(
     }
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
       if (strict) {
-        return { error: 'Backup contains an invalid profile entry.' };
+        return {
+          error: t('profile.error.backupInvalidEntry', undefined, locale),
+        };
       }
       continue;
     }
     const p = item as Record<string, unknown>;
     if (typeof p.name !== 'string') {
       if (strict) {
-        return { error: 'Backup contains a profile with an invalid name.' };
+        return {
+          error: t('profile.error.backupInvalidName', undefined, locale),
+        };
       }
       continue;
     }
     if (!p.ledger || typeof p.ledger !== 'object' || Array.isArray(p.ledger)) {
       if (strict) {
-        return { error: 'Backup contains a profile with an invalid Elo ledger.' };
+        return {
+          error: t('profile.error.backupInvalidLedger', undefined, locale),
+        };
       }
       continue;
     }
@@ -1068,7 +1086,9 @@ function sanitizeProfileStoreState(
       !Number.isFinite(rawLedger.currentElo)
     ) {
       if (strict) {
-        return { error: 'Backup contains a profile with an invalid Elo rating.' };
+        return {
+          error: t('profile.error.backupInvalidRating', undefined, locale),
+        };
       }
       continue;
     }
@@ -1124,7 +1144,9 @@ function sanitizeProfileStoreState(
   }
 
   if (profiles.length === 0) {
-    return { error: 'Backup contains no valid profiles.' };
+    return {
+      error: t('profile.error.backupNoValidProfiles', undefined, locale),
+    };
   }
 
   const requestedActiveId =
@@ -1222,19 +1244,20 @@ export function exportProfileStoreJson(state: ProfileStoreState): string {
 
 export function importProfileStoreJson(
   rawJson: string,
+  locale: Locale = getLocale(),
 ): { state: ProfileStoreState } | { error: string } {
   if (typeof rawJson !== 'string' || rawJson.trim().length === 0) {
-    return { error: 'Backup JSON is empty.' };
+    return { error: t('profile.error.backupEmpty', undefined, locale) };
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
   } catch {
-    return { error: 'Invalid JSON format.' };
+    return { error: t('profile.error.invalidJson', undefined, locale) };
   }
 
-  const sanitized = sanitizeProfileStoreState(parsed, true);
+  const sanitized = sanitizeProfileStoreState(parsed, true, locale);
   if ('error' in sanitized) {
     return sanitized;
   }

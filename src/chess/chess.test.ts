@@ -21,6 +21,7 @@ import {
   computeGainCapFactor,
   computeSpeedMultiplier,
   createDefaultLedger,
+  getDifficultyLabel,
   loadEloLedger,
   previewMaxWinGain,
   resetEloLedger,
@@ -83,9 +84,12 @@ import {
   calculatePuzzleRatingDelta,
   evaluatePuzzleStars,
   getPuzzleById,
+  getPuzzleThemeLabel,
+  getPuzzleTierLabel,
   pickSmartNextLibraryPuzzle,
   summarizePuzzleMastery,
   type PuzzleProgressEntry,
+  type PuzzleTheme,
   type PuzzleTier,
 } from './puzzles.ts';
 import {
@@ -102,6 +106,12 @@ import {
   normalizePhotoUrl,
   type CloudUserProfileDoc,
 } from '../cloud/cloudMerge.ts';
+import {
+  LocalizedCloudError,
+  formatCloudError,
+  mapFirebaseAuthError,
+  mapFirestoreLeaderboardError,
+} from '../cloud/cloudService.ts';
 import {
   VIEW_MODE_STORAGE_KEY,
   isViewMode,
@@ -134,6 +144,7 @@ import {
   evaluateDedicationLadder,
   evaluateGoals,
   evaluateRankLadder,
+  getGoalTrackLabel,
   getLocalDateKey,
   getLocalIsoWeekKey,
   getProfileDailyQuest,
@@ -146,6 +157,25 @@ import {
   selectWeeklyQuestTemplate,
 } from './goals.ts';
 import type { AIDifficulty } from './types.ts';
+import {
+  LOCALE_STORAGE_KEY,
+  detectBrowserLocale,
+  getLocale,
+  isLocale,
+  loadLocale,
+  saveLocale,
+  setActiveLocale,
+} from '../i18n/locale.ts';
+import { formatSanForLocale } from '../i18n/notation.ts';
+import { EN_MESSAGES, HU_MESSAGES, t, type MessageKey } from '../i18n/messages.ts';
+import {
+  ensureLocaleContentLoaded,
+  getLocalizedOpening,
+  getLocalizedPuzzle,
+  isLocaleContentLoaded,
+} from '../i18n/contentLoader.ts';
+import { OPENINGS_HU } from '../i18n/openings.hu.ts';
+import { PUZZLES_HU } from '../i18n/puzzles.hu.ts';
 
 test('initializes 32 pieces with stable IDs across moves and undo', () => {
   const game = new ChessGame();
@@ -5304,4 +5334,818 @@ test('cloudMerge merges motivation across devices without double-counting, handl
   );
   assert.ok(extremeLbDoc.badgesCount > 0 && extremeLbDoc.badgesCount <= 200);
   assert.equal(extremeLbDoc.questsCompleted, 120_000);
+});
+
+// ============================================================================
+// Phase 20 WP1: i18n core, notation, messages, and lazy content loader
+// ============================================================================
+
+test('i18n locale: detectBrowserLocale checks languages first, then language, with safe fallbacks', () => {
+  assert.equal(detectBrowserLocale({ language: 'hu' }), 'hu');
+  assert.equal(detectBrowserLocale({ language: 'hu-HU' }), 'hu');
+  assert.equal(detectBrowserLocale({ language: 'hu_HU' }), 'hu');
+  assert.equal(detectBrowserLocale({ language: 'HU-hu' }), 'hu');
+  assert.equal(detectBrowserLocale({ language: 'hup' }), 'en');
+  assert.equal(detectBrowserLocale({ language: 'hup-US' }), 'en');
+  assert.equal(detectBrowserLocale({ languages: ['en-US', 'hu'] }), 'en');
+  assert.equal(detectBrowserLocale({ languages: ['hu-HU', 'en'] }), 'hu');
+  assert.equal(
+    detectBrowserLocale({ languages: ['en-US', 'hu'], language: 'hu-HU' }),
+    'en',
+  );
+  assert.equal(
+    detectBrowserLocale({ languages: [], language: 'hu-HU' }),
+    'hu',
+  );
+  assert.equal(
+    detectBrowserLocale({ languages: ['  ', 'hu-HU'], language: 'en-US' }),
+    'hu',
+  );
+  assert.equal(detectBrowserLocale({ language: 'en-US' }), 'en');
+  assert.equal(detectBrowserLocale({ language: 'de-DE' }), 'en');
+  assert.equal(detectBrowserLocale({}), 'en');
+  assert.equal(detectBrowserLocale(null), 'en');
+});
+
+test('i18n locale: loadLocale and saveLocale persistence priority and active state', () => {
+  assert.equal(isLocale('en'), true);
+  assert.equal(isLocale('hu'), true);
+  assert.equal(isLocale('de'), false);
+  assert.equal(isLocale(''), false);
+  assert.equal(isLocale(null), false);
+  assert.equal(isLocale(undefined), false);
+
+  const map = new Map<string, string>();
+  let setItemCalls = 0;
+  const mockStorage: StorageLike = {
+    getItem(key: string): string | null {
+      return map.has(key) ? (map.get(key) ?? null) : null;
+    },
+    setItem(key: string, value: string): void {
+      setItemCalls += 1;
+      map.set(key, value);
+    },
+  };
+
+  // Unset storage falls back to browser locale without writing to storage
+  assert.equal(loadLocale(mockStorage, { language: 'hu-HU' }), 'hu');
+  assert.equal(setItemCalls, 0);
+  assert.equal(map.has(LOCALE_STORAGE_KEY), false);
+
+  // Explicit saved 'en' beats Hungarian browser locale
+  saveLocale('en', mockStorage);
+  assert.equal(map.get(LOCALE_STORAGE_KEY), 'en');
+  assert.equal(loadLocale(mockStorage, { language: 'hu-HU' }), 'en');
+
+  // Explicit saved 'hu' beats English browser locale
+  saveLocale('hu', mockStorage);
+  assert.equal(loadLocale(mockStorage, { language: 'en-US' }), 'hu');
+
+  // Invalid stored value falls back cleanly to browser detection
+  map.set(LOCALE_STORAGE_KEY, 'fr');
+  assert.equal(loadLocale(mockStorage, { language: 'hu-HU' }), 'hu');
+  assert.equal(loadLocale(mockStorage, { language: 'en-US' }), 'en');
+
+  // Throwing storage degrades safely
+  const throwingStorage: StorageLike = {
+    getItem(): string | null {
+      throw new Error('blocked');
+    },
+    setItem(): void {
+      throw new Error('quota');
+    },
+  };
+  assert.equal(loadLocale(throwingStorage, { language: 'hu-HU' }), 'hu');
+  assert.doesNotThrow(() => saveLocale('hu', throwingStorage));
+
+  // Module-level active locale defaults to 'en' and updates cleanly
+  const previousLocale = getLocale();
+  assert.equal(previousLocale, 'en');
+  try {
+    setActiveLocale('hu');
+    assert.equal(getLocale(), 'hu');
+    setActiveLocale('en');
+    assert.equal(getLocale(), 'en');
+  } finally {
+    setActiveLocale(previousLocale);
+  }
+});
+
+test('i18n notation: formatSanForLocale translates Hungarian piece letters without touching files or castling', () => {
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    ['Nf3', 'Hf3'],
+    ['Bc4', 'Fc4'],
+    ['Qd8#', 'Vd8#'],
+    ['R1e2+', 'B1e2+'],
+    ['Nbd2', 'Hbd2'],
+    ['b4', 'b4'],
+    ['bxc5', 'bxc5'],
+    ['exd6', 'exd6'],
+    ['e8=Q+', 'e8=V+'],
+    ['exf8=N#', 'exf8=H#'],
+    ['a1=R', 'a1=B'],
+    ['b8=B+', 'b8=F+'],
+    ['Bxb7+', 'Fxb7+'],
+    ['Ke2', 'Ke2'],
+    ['O-O', 'O-O'],
+    ['O-O-O#', 'O-O-O#'],
+    ['O-O+', 'O-O+'],
+  ];
+
+  for (const [enSan, expectedHu] of cases) {
+    assert.equal(
+      formatSanForLocale(enSan, 'hu'),
+      expectedHu,
+      `Expected HU SAN for ${enSan}`,
+    );
+    assert.equal(
+      formatSanForLocale(enSan, 'en'),
+      enSan,
+      `Expected EN passthrough for ${enSan}`,
+    );
+  }
+});
+
+test('i18n messages: EN and HU dictionaries have exact key parity, matching placeholders, non-empty strings, and zero em-dashes', () => {
+  const enKeys = Object.keys(EN_MESSAGES).sort() as MessageKey[];
+  const huKeys = Object.keys(HU_MESSAGES).sort() as MessageKey[];
+  assert.deepEqual(huKeys, enKeys);
+  assert.ok(enKeys.length > 0);
+
+  const extractPlaceholders = (text: string): string[] => {
+    const found = new Set<string>();
+    for (const match of text.matchAll(/\{([a-zA-Z0-9_]+)\}/g)) {
+      found.add(match[1]);
+    }
+    return [...found].sort();
+  };
+
+  for (const key of enKeys) {
+    const enVal = EN_MESSAGES[key];
+    const huVal = HU_MESSAGES[key];
+    assert.ok(enVal.trim().length > 0, `EN message empty for ${key}`);
+    assert.ok(huVal.trim().length > 0, `HU message empty for ${key}`);
+    assert.equal(enVal.includes('\u2014'), false, `EN message contains em-dash for ${key}`);
+    assert.equal(huVal.includes('\u2014'), false, `HU message contains em-dash for ${key}`);
+    assert.deepEqual(
+      extractPlaceholders(huVal),
+      extractPlaceholders(enVal),
+      `Placeholder mismatch for ${key}`,
+    );
+  }
+
+  assert.equal(
+    t('lang.switchAria', { language: 'Magyar' }, 'en'),
+    'Switch language to Magyar',
+  );
+  assert.equal(
+    t('lang.switchAria', { language: 'Magyar' }, 'hu'),
+    'Nyelv váltása erre: Magyar',
+  );
+  assert.equal(t('color.white', undefined, 'hu'), 'Világos');
+  assert.equal(t('color.white', undefined, 'en'), 'White');
+});
+
+test('i18n contentLoader: lazy loads HU content and falls back cleanly to English when entries are absent', async () => {
+  assert.equal(isLocaleContentLoaded('en'), true);
+  await ensureLocaleContentLoaded('en');
+
+  // Deduplicate concurrent HU loads
+  const [first, second] = [
+    ensureLocaleContentLoaded('hu'),
+    ensureLocaleContentLoaded('hu'),
+  ];
+  await Promise.all([first, second]);
+  assert.equal(isLocaleContentLoaded('hu'), true);
+
+  const opening = OPENINGS_CATALOG[0];
+  assert.ok(opening);
+  const enOpening = getLocalizedOpening(opening, 'en');
+  assert.equal(enOpening.name, opening.name);
+  assert.equal(enOpening.tagline, opening.tagline);
+  assert.equal(enOpening.noteAt(0), opening.moves[0].note);
+  assert.equal(enOpening.noteAt(999), '');
+
+  const huOpening = getLocalizedOpening(opening, 'hu');
+  const huOpeningEntry = OPENINGS_HU[opening.id];
+  assert.ok(huOpeningEntry);
+  assert.equal(huOpening.name, huOpeningEntry.name);
+  assert.equal(huOpening.tagline, huOpeningEntry.tagline);
+  assert.equal(huOpening.noteAt(0), huOpeningEntry.notes[0]);
+  assert.equal(huOpening.noteAt(999), '');
+
+  const missingOpening = { ...opening, id: 'nonexistent_opening_fallback_test' };
+  const huMissingOpening = getLocalizedOpening(missingOpening, 'hu');
+  assert.equal(huMissingOpening.name, missingOpening.name);
+  assert.equal(huMissingOpening.tagline, missingOpening.tagline);
+  assert.equal(huMissingOpening.noteAt(0), missingOpening.moves[0].note);
+  assert.equal(huMissingOpening.noteAt(999), '');
+
+  const puzzle = PUZZLES_CATALOG[0];
+  assert.ok(puzzle);
+  const enPuzzle = getLocalizedPuzzle(puzzle, 'en');
+  assert.equal(enPuzzle.title, puzzle.title);
+  assert.equal(enPuzzle.explanation, puzzle.explanation);
+  assert.equal(enPuzzle.noteAt(0), puzzle.solution[0].note);
+  assert.equal(enPuzzle.noteAt(999), '');
+
+  const huPuzzle = getLocalizedPuzzle(puzzle, 'hu');
+  const huPuzzleEntry = PUZZLES_HU[puzzle.id];
+  assert.ok(huPuzzleEntry);
+  assert.equal(huPuzzle.title, huPuzzleEntry.title);
+  assert.equal(huPuzzle.explanation, huPuzzleEntry.explanation);
+  assert.equal(huPuzzle.noteAt(0), huPuzzleEntry.notes[0]);
+  assert.equal(huPuzzle.noteAt(999), '');
+
+  const missingPuzzle = { ...puzzle, id: 'nonexistent_puzzle_fallback_test' };
+  const huMissingPuzzle = getLocalizedPuzzle(missingPuzzle, 'hu');
+  assert.equal(huMissingPuzzle.title, missingPuzzle.title);
+  assert.equal(huMissingPuzzle.explanation, missingPuzzle.explanation);
+  assert.equal(huMissingPuzzle.noteAt(0), missingPuzzle.solution[0].note);
+  assert.equal(huMissingPuzzle.noteAt(999), '');
+});
+
+// ============================================================================
+// Phase 20 WP2: Domain & Cloud Hungarian localization
+// ============================================================================
+
+test('WP2 goals: evaluateRankLadder, evaluateDedicationLadder, and getGoalTrackLabel localize all entries in HU without em-dashes', () => {
+  const expectedHuRanks: ReadonlyArray<readonly [number, string]> = [
+    [0, 'Gyalog'],
+    [100, 'Apród'],
+    [250, 'Huszár'],
+    [500, 'Futó'],
+    [750, 'Bástya'],
+    [1000, 'Vezér'],
+    [1400, 'Sanctum Mester'],
+    [1800, 'Nagymester'],
+  ];
+
+  assert.equal(RANK_LADDER.length, expectedHuRanks.length);
+  for (let i = 0; i < expectedHuRanks.length; i++) {
+    const [elo, expectedLabel] = expectedHuRanks[i];
+    const hu = evaluateRankLadder(elo, 'hu');
+    const en = evaluateRankLadder(elo, 'en');
+    assert.equal(hu.currentRank.label, expectedLabel);
+    assert.equal(hu.currentRank.label.includes('\u2014'), false);
+    assert.equal(en.currentRank.label, RANK_LADDER[i].label);
+    if (i + 1 < expectedHuRanks.length) {
+      assert.equal(hu.nextRank?.label, expectedHuRanks[i + 1][1]);
+    } else {
+      assert.equal(hu.nextRank, null);
+    }
+  }
+
+  const expectedHuTiers: ReadonlyArray<readonly [number, string]> = [
+    [0, 'Beavatott'],
+    [150, 'Kereső'],
+    [400, 'Állhatatos'],
+    [800, 'Elkötelezett'],
+    [1500, 'Élvonalbeli'],
+    [2500, 'Örökös'],
+  ];
+
+  assert.equal(DEDICATION_LADDER.length, expectedHuTiers.length);
+  for (let i = 0; i < expectedHuTiers.length; i++) {
+    const [pts, expectedLabel] = expectedHuTiers[i];
+    const hu = evaluateDedicationLadder(pts, 'hu');
+    const en = evaluateDedicationLadder(pts, 'en');
+    assert.equal(hu.currentTier.label, expectedLabel);
+    assert.equal(hu.currentTier.label.includes('\u2014'), false);
+    assert.equal(en.currentTier.label, DEDICATION_LADDER[i].label);
+    if (i + 1 < expectedHuTiers.length) {
+      assert.equal(hu.nextTier?.label, expectedHuTiers[i + 1][1]);
+    } else {
+      assert.equal(hu.nextTier, null);
+    }
+  }
+
+  assert.equal(getGoalTrackLabel('arena', 'hu'), 'Aréna');
+  assert.equal(getGoalTrackLabel('tactics', 'hu'), 'Taktika');
+  assert.equal(getGoalTrackLabel('openings', 'hu'), 'Megnyitások');
+  assert.equal(getGoalTrackLabel('dedication', 'hu'), 'Elszántság');
+  for (const track of GOAL_TRACK_ORDER) {
+    assert.equal(getGoalTrackLabel(track, 'en'), GOAL_TRACK_LABELS[track]);
+  }
+});
+
+test('WP2 goals: evaluateGoals (all 39 badges), describeActiveQuest (6 daily + 4 weekly), and celebrations localize in HU', () => {
+  const store = createDefaultProfileStore();
+  const profile = getActiveProfile(store);
+
+  const enSummary = evaluateGoals(profile, 'en');
+  const huSummary = evaluateGoals(profile, 'hu');
+
+  assert.equal(huSummary.allMilestones.length, 39);
+  assert.equal(enSummary.allMilestones.length, 39);
+  assert.equal(huSummary.rank.currentRank.label, 'Gyalog');
+  assert.equal(huSummary.dedication.currentTier.label, 'Beavatott');
+
+  for (const track of GOAL_TRACK_ORDER) {
+    assert.equal(huSummary.tracks[track].label, getGoalTrackLabel(track, 'hu'));
+    assert.notEqual(huSummary.tracks[track].label, enSummary.tracks[track].label);
+    const huNext = huSummary.nextByTrack[track];
+    const enNext = enSummary.nextByTrack[track];
+    assert.ok(huNext && enNext);
+    assert.notEqual(huNext.title, enNext.title);
+  }
+
+  for (let i = 0; i < huSummary.allMilestones.length; i++) {
+    const huM = huSummary.allMilestones[i];
+    const enM = enSummary.allMilestones[i];
+    assert.equal(huM.id, enM.id);
+    assert.ok(huM.title.trim().length > 0, `Empty HU title for ${huM.id}`);
+    assert.ok(huM.description.trim().length > 0, `Empty HU description for ${huM.id}`);
+    assert.ok(huM.ctaLabel.trim().length > 0, `Empty HU ctaLabel for ${huM.id}`);
+    assert.notEqual(huM.title, enM.title, `Untranslated HU title for ${huM.id}`);
+    assert.notEqual(
+      huM.description,
+      enM.description,
+      `Untranslated HU description for ${huM.id}`,
+    );
+    assert.notEqual(huM.ctaLabel, enM.ctaLabel, `Untranslated HU ctaLabel for ${huM.id}`);
+    assert.equal(huM.title.includes('\u2014'), false);
+    assert.equal(huM.description.includes('\u2014'), false);
+  }
+
+  assert.equal(DAILY_QUEST_TEMPLATES.length, 6);
+  for (const tmpl of DAILY_QUEST_TEMPLATES) {
+    for (const tier of ['starter', 'challenger'] as const) {
+      const state = {
+        key: '2026-12-27',
+        templateId: tmpl.id,
+        tier,
+        target: tmpl.targets[tier],
+        progress: 0,
+        completed: false,
+        rewardPoints: DAILY_QUEST_REWARD_POINTS,
+      };
+      const enVm = describeActiveQuest(state, 'daily', 'en');
+      const huVm = describeActiveQuest(state, 'daily', 'hu');
+      assert.ok(huVm.title.trim().length > 0);
+      assert.ok(huVm.description.trim().length > 0);
+      assert.ok(huVm.ctaLabel.trim().length > 0);
+      assert.notEqual(huVm.title, enVm.title, `Untranslated daily quest ${tmpl.id}`);
+      assert.notEqual(huVm.description, enVm.description);
+      assert.notEqual(huVm.ctaLabel, enVm.ctaLabel);
+      assert.equal(huVm.title.includes('\u2014'), false);
+      assert.equal(huVm.description.includes('\u2014'), false);
+    }
+  }
+
+  assert.equal(WEEKLY_QUEST_TEMPLATES.length, 4);
+  for (const tmpl of WEEKLY_QUEST_TEMPLATES) {
+    const state = {
+      key: '2026-W52',
+      templateId: tmpl.id,
+      tier: 'starter' as const,
+      target: tmpl.targets.starter,
+      progress: 0,
+      completed: false,
+      rewardPoints: WEEKLY_QUEST_REWARD_POINTS,
+    };
+    const enVm = describeActiveQuest(state, 'weekly', 'en');
+    const huVm = describeActiveQuest(state, 'weekly', 'hu');
+    assert.ok(huVm.title.trim().length > 0);
+    assert.ok(huVm.description.trim().length > 0);
+    assert.ok(huVm.ctaLabel.trim().length > 0);
+    assert.notEqual(huVm.title, enVm.title, `Untranslated weekly quest ${tmpl.id}`);
+    assert.notEqual(huVm.description, enVm.description);
+    assert.notEqual(huVm.ctaLabel, enVm.ctaLabel);
+    assert.equal(huVm.title.includes('\u2014'), false);
+    assert.equal(huVm.description.includes('\u2014'), false);
+  }
+
+  // Celebrations diff in HU (rank_up + dedication_tier + milestone)
+  const baseline = captureGoalBaseline(huSummary);
+  const upgradedProfile = {
+    ...profile,
+    ledger: {
+      ...profile.ledger,
+      currentElo: 260,
+      peakElo: 260,
+      gamesPlayed: 3,
+      wins: 3,
+      bestStreak: 3,
+    },
+    motivation: {
+      ...profile.motivation,
+      questPoints: 160,
+    },
+  };
+  const afterHu = evaluateGoals(upgradedProfile, 'hu');
+  const eventsHu = diffGoalCelebrations(baseline, afterHu, 'hu');
+
+  const rankUp = eventsHu.find((e) => e.kind === 'rank_up');
+  assert.ok(rankUp);
+  assert.equal(rankUp.badge, 'Ranglépés');
+  assert.equal(rankUp.title, 'Huszár');
+  assert.equal(rankUp.subtitle, '250 sakk Élő elérve');
+
+  const dedUp = eventsHu.find((e) => e.kind === 'dedication_tier');
+  assert.ok(dedUp);
+  assert.equal(dedUp.badge, 'Elszántság szint');
+  assert.equal(dedUp.title, 'Kereső');
+  assert.equal(dedUp.subtitle, '150 elszántság pont elérve');
+
+  const msEv = eventsHu.find((e) => e.kind === 'milestone');
+  assert.ok(msEv);
+  assert.equal(msEv.badge, 'Aréna mérföldkő');
+  assert.equal(msEv.subtitle.includes('elszántság pont'), true);
+
+  for (const ev of eventsHu) {
+    assert.equal(ev.badge.includes('\u2014'), false);
+    assert.equal(ev.title.includes('\u2014'), false);
+    assert.equal(ev.subtitle.includes('\u2014'), false);
+  }
+
+  // Daily + weekly quest completion celebrations in HU
+  const seededMotivation = {
+    ...createDefaultMotivationProgress(),
+    activeDaily: {
+      key: '2026-12-27',
+      templateId: 'daily_arena_battle',
+      tier: 'starter' as const,
+      target: 1,
+      progress: 0,
+      completed: false,
+      rewardPoints: DAILY_QUEST_REWARD_POINTS,
+    },
+    activeWeekly: {
+      key: '2026-W52',
+      templateId: 'weekly_arena_campaign',
+      tier: 'starter' as const,
+      target: 1,
+      progress: 0,
+      completed: false,
+      rewardPoints: WEEKLY_QUEST_REWARD_POINTS,
+    },
+  };
+  const questRes = recordQuestProgress(
+    seededMotivation,
+    0,
+    {
+      type: 'arena_match',
+      outcome: 'win',
+      playerColor: 'w',
+      difficulty: 'beginner',
+      aiHintsUsed: 0,
+      undosUsed: 0,
+    },
+    new Date(2026, 11, 27, 12, 0, 0),
+    'hu',
+  );
+  assert.equal(questRes.dailyJustCompleted, true);
+  assert.equal(questRes.weeklyJustCompleted, true);
+  const dailyEv = questRes.celebrations.find((e) => e.kind === 'daily_quest');
+  const weeklyEv = questRes.celebrations.find((e) => e.kind === 'weekly_quest');
+  assert.equal(dailyEv?.badge, 'Napi küldetés');
+  assert.equal(dailyEv?.title, 'Aréna csata');
+  assert.equal(dailyEv?.subtitle, 'Küldetés teljesítve · +50 elszántság pont');
+  assert.equal(weeklyEv?.badge, 'Heti küldetés');
+  assert.equal(weeklyEv?.title, 'Aréna hadjárat');
+  assert.equal(weeklyEv?.subtitle, 'Heti küldetés teljesítve · +200 elszántság pont');
+});
+
+test('WP2 domain labels & evaluations: difficulty, puzzle tiers/themes, opening & puzzle summaries localize in HU', () => {
+  const expectedDifficulties: Record<AIDifficulty, string> = {
+    beginner: 'Kezdő',
+    novice: 'Újonc',
+    apprentice: 'Tanítvány',
+    casual: 'Hobbijátékos',
+    tactical: 'Taktikus',
+    master: 'Mester',
+    grandmaster: 'Nagymester',
+  };
+  for (const info of AI_DIFFICULTY_LIST) {
+    assert.equal(getDifficultyLabel(info.id, 'hu'), expectedDifficulties[info.id]);
+    assert.equal(getDifficultyLabel(info.id, 'en'), info.label);
+  }
+
+  const expectedTiers: Record<PuzzleTier, string> = {
+    beginner: 'Kezdő',
+    tactical: 'Taktikai',
+    club: 'Klub',
+    master: 'Mester',
+  };
+  for (const [tier, expectedHu] of Object.entries(expectedTiers) as [
+    PuzzleTier,
+    string,
+  ][]) {
+    assert.equal(getPuzzleTierLabel(tier, 'hu'), expectedHu);
+    assert.equal(getPuzzleTierLabel(tier, 'en'), PUZZLE_TIER_LABELS[tier]);
+  }
+
+  const expectedThemes: Record<PuzzleTheme, string> = {
+    mate_in_1: '1 lépéses matt',
+    mate_in_2: '2 lépéses matt',
+    mate_in_3: '3 lépéses matt',
+    fork: 'Villa',
+    pin_skewer: 'Kötés és nyárs',
+    sacrifice: 'Áldozat',
+    discovered_attack: 'Felfedett támadás',
+    deflection: 'Elterelés',
+    promotion: 'Átváltozás',
+  };
+  for (const [theme, expectedHu] of Object.entries(expectedThemes) as [
+    PuzzleTheme,
+    string,
+  ][]) {
+    assert.equal(getPuzzleThemeLabel(theme, 'hu'), expectedHu);
+    assert.equal(getPuzzleThemeLabel(theme, 'en'), PUZZLE_THEME_LABELS[theme]);
+  }
+
+  // Opening drill summaries (all 5 branches)
+  const drillCases = [
+    { thinkTimeSec: 12, parSeconds: 30, hintsUsed: 0, mistakes: 0 },
+    { thinkTimeSec: 45, parSeconds: 30, hintsUsed: 0, mistakes: 0 },
+    { thinkTimeSec: 15, parSeconds: 30, hintsUsed: 1, mistakes: 1 },
+    { thinkTimeSec: 20, parSeconds: 30, hintsUsed: 2, mistakes: 2 },
+    { thinkTimeSec: 20, parSeconds: 30, hintsUsed: 3, mistakes: 3 },
+  ];
+  for (const input of drillCases) {
+    const enRes = evaluateDrillStars(input, 'en');
+    const huRes = evaluateDrillStars(input, 'hu');
+    assert.equal(huRes.stars, enRes.stars);
+    assert.ok(huRes.summary.trim().length > 0);
+    assert.notEqual(huRes.summary, enRes.summary);
+    assert.equal(huRes.summary.includes('\u2014'), false);
+  }
+
+  // Puzzle solve summaries (all 4 branches)
+  const puzzleCases = [
+    { thinkTimeSec: 10, parSeconds: 20, hintsUsed: 0, mistakes: 0 },
+    { thinkTimeSec: 35, parSeconds: 20, hintsUsed: 0, mistakes: 0 },
+    { thinkTimeSec: 10, parSeconds: 20, hintsUsed: 1, mistakes: 1 },
+    { thinkTimeSec: 10, parSeconds: 20, hintsUsed: 3, mistakes: 2 },
+  ];
+  for (const input of puzzleCases) {
+    const enRes = evaluatePuzzleStars(input, 'en');
+    const huRes = evaluatePuzzleStars(input, 'hu');
+    assert.equal(huRes.stars, enRes.stars);
+    assert.ok(huRes.summary.trim().length > 0);
+    assert.notEqual(huRes.summary, enRes.summary);
+    assert.equal(huRes.summary.includes('\u2014'), false);
+  }
+});
+
+test('WP2 profileStore: validation and backup import errors localize cleanly when active locale is HU', () => {
+  const prevLocale = getLocale();
+  try {
+    setActiveLocale('hu');
+    const store = createDefaultProfileStore();
+    const activeId = getActiveProfile(store).id;
+
+    const emptyCreate = createProfileInStore(store, '   ');
+    assert.ok('error' in emptyCreate);
+    assert.equal(emptyCreate.error, 'A profilnév nem lehet üres.');
+
+    const dupCreate = createProfileInStore(store, DEFAULT_PROFILE_NAME);
+    assert.ok('error' in dupCreate);
+    assert.equal(
+      dupCreate.error,
+      `Már létezik „${DEFAULT_PROFILE_NAME}” nevű profil.`,
+    );
+
+    const renameMissing = renameProfileInStore(store, 'missing_id', 'Zoli');
+    assert.ok('error' in renameMissing);
+    assert.equal(renameMissing.error, 'A profil nem található.');
+
+    const deleteLast = deleteProfileInStore(store, activeId);
+    assert.ok('error' in deleteLast);
+    assert.equal(deleteLast.error, 'Az utolsó megmaradt profil nem törölhető.');
+
+    const emptyJson = importProfileStoreJson('   ');
+    assert.ok('error' in emptyJson);
+    assert.equal(emptyJson.error, 'A biztonsági mentés JSON üres.');
+
+    const badJson = importProfileStoreJson('{bad');
+    assert.ok('error' in badJson);
+    assert.equal(badJson.error, 'Érvénytelen JSON formátum.');
+
+    const badVersion = importProfileStoreJson(
+      JSON.stringify({ version: 2, profiles: [] }),
+    );
+    assert.ok('error' in badVersion);
+    assert.equal(
+      badVersion.error,
+      'Nem támogatott profil mentési verzió (1-es verzió szükséges).',
+    );
+  } finally {
+    setActiveLocale(prevLocale);
+  }
+});
+
+test('WP2 cloudService: mapFirestoreLeaderboardError & mapFirebaseAuthError localize in EN/HU and never leak Firebase Console URLs', () => {
+  const indexErr = {
+    code: 'failed-precondition',
+    message:
+      'The query requires an index. You can create it here: https://console.firebase.google.com/v1/r/project/chess3d-sanctum/firestore/indexes?create_composite=abc123',
+  };
+
+  for (const locale of ['en', 'hu'] as const) {
+    const dedMsg = mapFirestoreLeaderboardError(indexErr, 'dedication', locale);
+    const eloMsg = mapFirestoreLeaderboardError(indexErr, 'elo', locale);
+    const unavailMsg = mapFirestoreLeaderboardError(
+      { code: 'unavailable' },
+      'elo',
+      locale,
+    );
+    const genericEloMsg = mapFirestoreLeaderboardError(
+      new Error('Unexpected raw server failure'),
+      'elo',
+      locale,
+    );
+    const genericDedMsg = mapFirestoreLeaderboardError(
+      new Error('Unexpected raw server failure'),
+      'dedication',
+      locale,
+    );
+
+    assert.equal(
+      genericEloMsg,
+      t('cloud.error.leaderboardGeneric', undefined, locale),
+    );
+    assert.equal(
+      genericDedMsg,
+      t('cloud.error.leaderboardDedicationGeneric', undefined, locale),
+    );
+    assert.notEqual(genericDedMsg, genericEloMsg);
+
+    for (const msg of [
+      dedMsg,
+      eloMsg,
+      unavailMsg,
+      genericEloMsg,
+      genericDedMsg,
+    ]) {
+      assert.ok(msg.trim().length > 0);
+      assert.equal(msg.includes('console.firebase.google.com'), false);
+      assert.equal(msg.includes('https://'), false);
+      assert.equal(msg.includes('\u2014'), false);
+    }
+  }
+
+  assert.notEqual(
+    mapFirestoreLeaderboardError(indexErr, 'dedication', 'hu'),
+    mapFirestoreLeaderboardError(indexErr, 'dedication', 'en'),
+  );
+  assert.notEqual(
+    mapFirestoreLeaderboardError(indexErr, 'elo', 'hu'),
+    mapFirestoreLeaderboardError(indexErr, 'elo', 'en'),
+  );
+  assert.notEqual(
+    mapFirestoreLeaderboardError(new Error('raw'), 'elo', 'hu'),
+    mapFirestoreLeaderboardError(new Error('raw'), 'elo', 'en'),
+  );
+  assert.notEqual(
+    mapFirestoreLeaderboardError(new Error('raw'), 'dedication', 'hu'),
+    mapFirestoreLeaderboardError(new Error('raw'), 'dedication', 'en'),
+  );
+  assert.equal(
+    mapFirebaseAuthError({ code: 'auth/popup-blocked' }, 'hu').includes(
+      'felugró',
+    ),
+    true,
+  );
+  assert.equal(
+    mapFirebaseAuthError({ code: 'auth/popup-closed-by-user' }, 'en'),
+    'Sign-in cancelled before completion.',
+  );
+
+  // LocalizedCloudError re-localizes across EN <-> HU dynamically
+  const authErr = new LocalizedCloudError(
+    { kind: 'auth', err: { code: 'auth/popup-blocked' } },
+    'en',
+  );
+  assert.equal(
+    formatCloudError(authErr, 'cloud.status.signInFailed', 'en'),
+    t('cloud.error.popupBlocked', undefined, 'en'),
+  );
+  assert.equal(
+    formatCloudError(authErr, 'cloud.status.signInFailed', 'hu'),
+    t('cloud.error.popupBlocked', undefined, 'hu'),
+  );
+
+  const dedErr = new LocalizedCloudError(
+    { kind: 'leaderboard', sortBy: 'dedication', err: new Error('boom') },
+    'en',
+  );
+  assert.equal(
+    formatCloudError(dedErr, 'cloud.error.leaderboardDedicationGeneric', 'hu'),
+    t('cloud.error.leaderboardDedicationGeneric', undefined, 'hu'),
+  );
+  assert.equal(
+    formatCloudError(dedErr, 'cloud.error.leaderboardDedicationGeneric', 'en'),
+    t('cloud.error.leaderboardDedicationGeneric', undefined, 'en'),
+  );
+});
+
+test('Phase 20 Fix Loop: Hungarian copy uses Feladványroham / Roham and English copy uses Rush consistently without cross-locale leaks', () => {
+  for (const [key, value] of Object.entries(HU_MESSAGES)) {
+    assert.equal(
+      /\brush\b/i.test(value),
+      false,
+      `HU_MESSAGES[${key}] still contains English "Rush": "${value}"`,
+    );
+  }
+  for (const [key, value] of Object.entries(EN_MESSAGES)) {
+    assert.equal(
+      /\broham\b/i.test(value),
+      false,
+      `EN_MESSAGES[${key}] contains Hungarian "Roham": "${value}"`,
+    );
+  }
+  assert.equal(HU_MESSAGES['puzzle.rush.eyebrow'], 'FELADVÁNYROHAM');
+  assert.equal(HU_MESSAGES['puzzle.rushOver.heading'], 'FELADVÁNYROHAM VÉGE');
+  assert.equal(HU_MESSAGES['puzzle.mode.rush'], 'Roham');
+  assert.equal(HU_MESSAGES['puzzle.bestRushBadge'], 'Legjobb Roham: {best}');
+  assert.equal(HU_MESSAGES['leaderboard.col.rush'], 'Roham');
+  assert.equal(t('board2d.rushShort', { score: 5 }, 'en'), 'Rush 5');
+  assert.equal(t('hud.mobileRush', { score: 5 }, 'en'), 'Rush · 5');
+  assert.equal(t('leaderboard.col.rush', undefined, 'en'), 'Rush');
+});
+
+test('WP5 openings.hu: covers all 36 openings and 348 move notes with zero em-dashes', async () => {
+  assert.equal(Object.keys(OPENINGS_HU).length, OPENINGS_CATALOG.length);
+  assert.equal(OPENINGS_CATALOG.length, 36);
+
+  await ensureLocaleContentLoaded('hu');
+
+  let totalNotes = 0;
+  for (const opening of OPENINGS_CATALOG) {
+    const hu = OPENINGS_HU[opening.id];
+    assert.ok(hu, `Missing HU translation for opening ${opening.id}`);
+    assert.ok(hu.name.trim().length > 0, `Empty HU name for ${opening.id}`);
+    assert.ok(hu.tagline.trim().length > 0, `Empty HU tagline for ${opening.id}`);
+    assert.equal(
+      hu.notes.length,
+      opening.moves.length,
+      `Note count mismatch for ${opening.id}`,
+    );
+    assert.equal(hu.name.includes('\u2014'), false, `Em-dash in name for ${opening.id}`);
+    assert.equal(hu.tagline.includes('\u2014'), false, `Em-dash in tagline for ${opening.id}`);
+
+    const localized = getLocalizedOpening(opening, 'hu');
+    assert.equal(localized.name, hu.name);
+    assert.equal(localized.tagline, hu.tagline);
+
+    for (let i = 0; i < opening.moves.length; i++) {
+      const note = hu.notes[i];
+      assert.ok(note && note.trim().length > 0, `Empty HU note ${i} for ${opening.id}`);
+      assert.equal(
+        note.includes('\u2014'),
+        false,
+        `Em-dash in note ${i} for ${opening.id}`,
+      );
+      assert.equal(localized.noteAt(i), note);
+      totalNotes += 1;
+    }
+  }
+
+  assert.equal(totalNotes, 348);
+});
+
+test('WP6 puzzles.hu: covers all 80 puzzles and 236 move notes with zero em-dashes', async () => {
+  assert.equal(Object.keys(PUZZLES_HU).length, PUZZLES_CATALOG.length);
+  assert.equal(PUZZLES_CATALOG.length, 80);
+
+  await ensureLocaleContentLoaded('hu');
+
+  let totalNotes = 0;
+  for (const puzzle of PUZZLES_CATALOG) {
+    const hu = PUZZLES_HU[puzzle.id];
+    assert.ok(hu, `Missing HU translation for puzzle ${puzzle.id}`);
+    assert.ok(hu.title.trim().length > 0, `Empty HU title for ${puzzle.id}`);
+    assert.ok(hu.explanation.trim().length > 0, `Empty HU explanation for ${puzzle.id}`);
+    assert.equal(
+      hu.notes.length,
+      puzzle.solution.length,
+      `Note count mismatch for ${puzzle.id}`,
+    );
+    assert.equal(hu.title.includes('\u2014'), false, `Em-dash in title for ${puzzle.id}`);
+    assert.equal(
+      hu.explanation.includes('\u2014'),
+      false,
+      `Em-dash in explanation for ${puzzle.id}`,
+    );
+
+    const localized = getLocalizedPuzzle(puzzle, 'hu');
+    assert.equal(localized.title, hu.title);
+    assert.equal(localized.explanation, hu.explanation);
+
+    for (let i = 0; i < puzzle.solution.length; i++) {
+      const note = hu.notes[i];
+      assert.ok(note && note.trim().length > 0, `Empty HU note ${i} for ${puzzle.id}`);
+      assert.equal(
+        note.includes('\u2014'),
+        false,
+        `Em-dash in note ${i} for ${puzzle.id}`,
+      );
+      assert.equal(localized.noteAt(i), note);
+      totalNotes += 1;
+    }
+  }
+
+  assert.equal(totalNotes, 236);
 });

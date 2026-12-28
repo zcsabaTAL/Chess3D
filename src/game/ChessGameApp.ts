@@ -79,6 +79,7 @@ import {
 import {
   deleteCloudAccountAndData,
   fetchGlobalLeaderboard,
+  formatCloudError,
   loadCloudUserProfile,
   saveCloudProfileAndLeaderboard,
   signInWithGooglePopup,
@@ -124,6 +125,19 @@ import {
   type ProfileDailyQuest,
   type QuestProgressEvent,
 } from '../chess/goals';
+import {
+  getLocale,
+  saveLocale,
+  setActiveLocale,
+  type Locale,
+} from '../i18n/locale';
+import { formatSanForLocale } from '../i18n/notation';
+import { t, type MessageKey } from '../i18n/messages';
+import {
+  ensureLocaleContentLoaded,
+  getLocalizedOpening,
+  getLocalizedPuzzle,
+} from '../i18n/contentLoader';
 import type { AssetManifest } from '../inspector/types';
 import type { Board2DSnapshot } from './Board2D';
 import { SanctumEnvironment } from './SanctumEnvironment';
@@ -218,6 +232,29 @@ export interface TrainerFeedback {
   text: string;
 }
 
+type TrainerFeedbackSource =
+  | { kind: 'opponent_opening' }
+  | { kind: 'guided_prompt'; stepIndex: number }
+  | { kind: 'drill_prompt' }
+  | { kind: 'hint_piece' }
+  | { kind: 'hint_move'; stepIndex: number }
+  | { kind: 'good_move'; stepIndex: number }
+  | { kind: 'wrong_guided'; stepIndex: number }
+  | { kind: 'wrong_drill' };
+
+type PuzzleFeedbackSource =
+  | { kind: 'setting_up' }
+  | { kind: 'side_to_move' }
+  | { kind: 'hint_square'; stepIndex: number }
+  | { kind: 'reveal_move'; stepIndex: number }
+  | { kind: 'not_quite' }
+  | { kind: 'rush_missed'; stepIndex: number }
+  | { kind: 'step_good'; stepIndex: number }
+  | { kind: 'reply_continuation'; stepIndex: number }
+  | { kind: 'solved_explanation' }
+  | { kind: 'rush_correct'; score: number; mainEloDelta: number }
+  | { kind: 'rush_finished'; isPerfect: boolean; score: number; total: number };
+
 export interface TrainerUIState {
   opening: OpeningDefinition;
   mode: OpeningMode;
@@ -298,6 +335,7 @@ export interface CloudUIState {
 }
 
 export interface GameUIState {
+  locale: Locale;
   status: GameStatus;
   playerColor: ChessColor;
   difficulty: AIDifficulty;
@@ -371,6 +409,7 @@ export interface ChessGameAppCallbacks {
   onPromotionRequest?: (
     request: PromotionRequest,
   ) => Promise<PromotionPiece | null>;
+  onLocaleChange?: (locale: Locale) => void;
 }
 
 function detectMobileViewport(): boolean {
@@ -392,13 +431,22 @@ function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - c, 3);
 }
 
-function formatRecentMoves(history: readonly MoveRecord[], maxCount = 8): string[] {
+function formatRecentMoves(
+  history: readonly MoveRecord[],
+  maxCount = 8,
+  locale: Locale = getLocale(),
+): string[] {
   const start = Math.max(0, history.length - maxCount);
   const out: string[] = [];
   for (let i = start; i < history.length; i++) {
     const rec = history[i];
     const moveNum = Math.floor(i / 2) + 1;
-    out.push(rec.color === 'w' ? `${moveNum}. ${rec.san}` : `${moveNum}... ${rec.san}`);
+    const displaySan = formatSanForLocale(rec.san, locale);
+    out.push(
+      rec.color === 'w'
+        ? `${moveNum}. ${displaySan}`
+        : `${moveNum}... ${displaySan}`,
+    );
   }
   return out;
 }
@@ -468,13 +516,16 @@ export class ChessGameApp {
   private viewMode: ViewMode;
   private isLoading3D = false;
   private viewModeNotice: string | null = null;
+  private viewModeNoticeKey: MessageKey | null = null;
   private viewModeSeq = 0;
+  private localeRequestSeq = 0;
   private templatesLoadPromise: Promise<void> | null = null;
   private templatesReady = false;
   private profileHydrated = false;
   private isLoading = true;
   private loadProgress: PieceLoadProgress | null = null;
   private loadError: string | null = null;
+  private loadErrorKey: MessageKey | null = null;
   private isAIThinking = false;
   private isAnimating = false;
   private pendingPromotion: PromotionRequest | null = null;
@@ -529,6 +580,7 @@ export class ChessGameApp {
   private trainerCompleted = false;
   private trainerEvaluation: DrillEvaluation | null = null;
   private trainerFeedback: TrainerFeedback | null = null;
+  private trainerFeedbackSource: TrainerFeedbackSource | null = null;
   private trainerReplyTimer: number | null = null;
   private trainerOpponentPending = false;
 
@@ -545,6 +597,7 @@ export class ChessGameApp {
   private puzzleStatus: PuzzleStatus = 'setup';
   private puzzleFeedbackKind: PuzzleFeedbackKind = 'info';
   private puzzleFeedbackText = '';
+  private puzzleFeedbackSource: PuzzleFeedbackSource | null = null;
   private puzzleLastEvaluation: PuzzleStarEvaluation | null = null;
   private puzzleLastRatingDelta: number | null = null;
   private puzzleLastMainEloDelta: number | null = null;
@@ -567,14 +620,19 @@ export class ChessGameApp {
   private cloudUser: CloudAuthUser | null = null;
   private cloudSyncStatus: CloudSyncStatus = 'guest';
   private cloudStatusMessage: string | null = null;
+  private cloudStatusMessageKey: MessageKey | null = null;
+  private cloudStatusError: { err: unknown; fallbackKey: MessageKey } | null =
+    null;
   private cloudStatusTone: CloudStatusTone = 'neutral';
   private isDeletingCloudAccount = false;
   private globalLeaderboard: GlobalLeaderboardEntry[] = [];
   private globalLeaderboardLoading = false;
   private globalLeaderboardError: string | null = null;
+  private globalLeaderboardErrorSource: { err: unknown } | null = null;
   private globalDedicationLeaderboard: GlobalLeaderboardEntry[] = [];
   private globalDedicationLeaderboardLoading = false;
   private globalDedicationLeaderboardError: string | null = null;
+  private globalDedicationLeaderboardErrorSource: { err: unknown } | null = null;
   private authUnsubscribe: (() => void) | null = null;
   private cloudSyncTimer: number | null = null;
   private cloudAuthSeq = 0;
@@ -822,18 +880,335 @@ export class ChessGameApp {
     }
   }
 
+  public async setLocale(nextLocale: Locale): Promise<boolean> {
+    if (this.disposed) return false;
+    const reqSeq = ++this.localeRequestSeq;
+
+    if (nextLocale === getLocale()) {
+      saveLocale(nextLocale);
+      return false;
+    }
+
+    try {
+      await ensureLocaleContentLoaded(nextLocale);
+    } catch {
+      // Gracefully keep English catalog fallback while still switching UI locale
+    }
+
+    if (this.disposed || reqSeq !== this.localeRequestSeq) {
+      return false;
+    }
+
+    setActiveLocale(nextLocale);
+    saveLocale(nextLocale);
+    this.refreshLocalizedDynamicState(nextLocale);
+    this.callbacks.onLocaleChange?.(nextLocale);
+    this.emitState();
+    return true;
+  }
+
+  private setViewModeNotice(key: MessageKey | null): void {
+    this.viewModeNoticeKey = key;
+    this.viewModeNotice = key ? t(key) : null;
+  }
+
+  private setLoadError(err: unknown | null): void {
+    if (err === null) {
+      this.loadErrorKey = null;
+      this.loadError = null;
+      return;
+    }
+    if (err instanceof Error && err.message.trim().length > 0) {
+      this.loadErrorKey = null;
+      this.loadError = err.message;
+      return;
+    }
+    this.loadErrorKey = 'arena.error.load3DPieces';
+    this.loadError = t('arena.error.load3DPieces');
+  }
+
+  private setCloudStatusMessageKey(key: MessageKey | null): void {
+    this.cloudStatusError = null;
+    this.cloudStatusMessageKey = key;
+    this.cloudStatusMessage = key ? t(key) : null;
+  }
+
+  private setCloudStatusFromError(err: unknown, fallbackKey: MessageKey): void {
+    this.cloudStatusMessageKey = null;
+    this.cloudStatusError = { err, fallbackKey };
+    this.cloudStatusMessage = formatCloudError(err, fallbackKey);
+  }
+
+  private renderTrainerFeedback(
+    source: TrainerFeedbackSource,
+    locale: Locale = getLocale(),
+  ): TrainerFeedback {
+    const opening = this.getActiveTrainerOpening();
+    const localized = getLocalizedOpening(opening, locale);
+    switch (source.kind) {
+      case 'opponent_opening':
+        return {
+          tone: 'neutral',
+          text: t('trainer.feedback.opponentOpening', undefined, locale),
+        };
+      case 'guided_prompt':
+        return {
+          tone: 'neutral',
+          text: localized.noteAt(source.stepIndex),
+        };
+      case 'drill_prompt':
+        return {
+          tone: 'neutral',
+          text: t('trainer.feedback.playFromMemory', undefined, locale),
+        };
+      case 'hint_piece':
+        return {
+          tone: 'neutral',
+          text: t('trainer.feedback.hintPiece', undefined, locale),
+        };
+      case 'hint_move': {
+        const step = opening.moves[source.stepIndex];
+        const move = step ? formatSanForLocale(step.san, locale) : '';
+        return {
+          tone: 'neutral',
+          text: t('trainer.feedback.hintPlayMove', { move }, locale),
+        };
+      }
+      case 'good_move': {
+        const step = opening.moves[source.stepIndex];
+        const move = step ? formatSanForLocale(step.san, locale) : '';
+        const note = localized.noteAt(source.stepIndex);
+        return {
+          tone: 'good',
+          text: note ? `${move}: ${note}` : move,
+        };
+      }
+      case 'wrong_guided': {
+        const step = opening.moves[source.stepIndex];
+        const move = step ? formatSanForLocale(step.san, locale) : '';
+        return {
+          tone: 'warn',
+          text: t('trainer.feedback.followHighlighted', { move }, locale),
+        };
+      }
+      case 'wrong_drill':
+        return {
+          tone: 'warn',
+          text: t('trainer.feedback.notBookMove', undefined, locale),
+        };
+    }
+  }
+
+  private setTrainerFeedback(source: TrainerFeedbackSource | null): void {
+    this.trainerFeedbackSource = source;
+    this.trainerFeedback = source ? this.renderTrainerFeedback(source) : null;
+  }
+
+  private applyPuzzleFeedback(
+    source: PuzzleFeedbackSource,
+    locale: Locale = getLocale(),
+  ): void {
+    const puzzle = this.getActivePuzzle();
+    const localized = getLocalizedPuzzle(puzzle, locale);
+    switch (source.kind) {
+      case 'setting_up':
+        this.puzzleFeedbackKind = 'info';
+        this.puzzleFeedbackText = t('puzzle.feedback.settingUp', undefined, locale);
+        break;
+      case 'side_to_move': {
+        const side = t(
+          puzzle.side === 'w' ? 'color.white' : 'color.black',
+          undefined,
+          locale,
+        );
+        this.puzzleFeedbackKind = 'info';
+        this.puzzleFeedbackText = t(
+          'puzzle.feedback.sideToMove',
+          { side },
+          locale,
+        );
+        break;
+      }
+      case 'hint_square': {
+        const step = puzzle.solution[source.stepIndex];
+        const square = step ? step.from.toUpperCase() : '';
+        this.puzzleFeedbackKind = 'hint';
+        this.puzzleFeedbackText = t(
+          'puzzle.feedback.hintSquare',
+          { square },
+          locale,
+        );
+        break;
+      }
+      case 'reveal_move': {
+        const step = puzzle.solution[source.stepIndex];
+        const move = step ? formatSanForLocale(step.san, locale) : '';
+        this.puzzleFeedbackKind = 'hint';
+        this.puzzleFeedbackText = t(
+          'puzzle.feedback.revealMove',
+          { move, from: step?.from ?? '', to: step?.to ?? '' },
+          locale,
+        );
+        break;
+      }
+      case 'not_quite':
+        this.puzzleFeedbackKind = 'error';
+        this.puzzleFeedbackText = t('puzzle.feedback.notQuite', undefined, locale);
+        break;
+      case 'rush_missed': {
+        const step = puzzle.solution[source.stepIndex];
+        const move = step ? formatSanForLocale(step.san, locale) : '';
+        this.puzzleFeedbackKind = 'error';
+        this.puzzleFeedbackText = t(
+          'puzzle.feedback.rushMissed',
+          { move },
+          locale,
+        );
+        break;
+      }
+      case 'step_good': {
+        const step = puzzle.solution[source.stepIndex];
+        const move = step ? formatSanForLocale(step.san, locale) : '';
+        const note = localized.noteAt(source.stepIndex);
+        this.puzzleFeedbackKind = 'success';
+        this.puzzleFeedbackText = note ? `${move}: ${note}` : move;
+        break;
+      }
+      case 'reply_continuation': {
+        const step = puzzle.solution[source.stepIndex];
+        const move = step ? formatSanForLocale(step.san, locale) : '';
+        const note = localized.noteAt(source.stepIndex);
+        this.puzzleFeedbackKind = 'info';
+        this.puzzleFeedbackText = note
+          ? t('puzzle.feedback.replyNoteContinuation', { move, note }, locale)
+          : t('puzzle.feedback.findContinuation', undefined, locale);
+        break;
+      }
+      case 'solved_explanation':
+        this.puzzleFeedbackKind = 'success';
+        this.puzzleFeedbackText = localized.explanation;
+        break;
+      case 'rush_correct':
+        this.puzzleFeedbackKind = 'success';
+        this.puzzleFeedbackText =
+          source.mainEloDelta > 0
+            ? t(
+                'puzzle.feedback.rushCorrectWithElo',
+                { score: source.score, eloDelta: source.mainEloDelta },
+                locale,
+              )
+            : t(
+                'puzzle.feedback.rushCorrect',
+                { score: source.score },
+                locale,
+              );
+        break;
+      case 'rush_finished':
+        this.puzzleFeedbackKind = source.isPerfect ? 'success' : 'info';
+        this.puzzleFeedbackText = source.isPerfect
+          ? t(
+              'puzzle.feedback.rushPerfect',
+              { score: source.score, total: source.total },
+              locale,
+            )
+          : t(
+              'puzzle.feedback.rushComplete',
+              { score: source.score, total: source.total },
+              locale,
+            );
+        break;
+    }
+  }
+
+  private setPuzzleFeedback(source: PuzzleFeedbackSource | null): void {
+    this.puzzleFeedbackSource = source;
+    if (source) {
+      this.applyPuzzleFeedback(source);
+    } else {
+      this.puzzleFeedbackKind = 'info';
+      this.puzzleFeedbackText = '';
+    }
+  }
+
+  private refreshLocalizedDynamicState(locale: Locale): void {
+    if (this.loadErrorKey !== null) {
+      this.loadError = t(this.loadErrorKey, undefined, locale);
+    }
+    if (this.viewModeNoticeKey !== null) {
+      this.viewModeNotice = t(this.viewModeNoticeKey, undefined, locale);
+    }
+    if (this.cloudStatusMessageKey !== null) {
+      this.cloudStatusMessage = t(this.cloudStatusMessageKey, undefined, locale);
+    } else if (this.cloudStatusError !== null) {
+      this.cloudStatusMessage = formatCloudError(
+        this.cloudStatusError.err,
+        this.cloudStatusError.fallbackKey,
+        locale,
+      );
+    }
+    if (this.globalLeaderboardErrorSource !== null) {
+      this.globalLeaderboardError = formatCloudError(
+        this.globalLeaderboardErrorSource.err,
+        'cloud.error.leaderboardGeneric',
+        locale,
+      );
+    }
+    if (this.globalDedicationLeaderboardErrorSource !== null) {
+      this.globalDedicationLeaderboardError = formatCloudError(
+        this.globalDedicationLeaderboardErrorSource.err,
+        'cloud.error.leaderboardDedicationGeneric',
+        locale,
+      );
+    }
+    if (this.inOpeningTrainer) {
+      if (this.trainerFeedbackSource !== null) {
+        this.trainerFeedback = this.renderTrainerFeedback(
+          this.trainerFeedbackSource,
+          locale,
+        );
+      }
+      if (this.trainerEvaluation !== null) {
+        this.trainerEvaluation = evaluateDrillStars(
+          {
+            thinkTimeSec: this.trainerEvaluation.thinkTimeSec,
+            parSeconds: this.trainerEvaluation.parSeconds,
+            hintsUsed: this.trainerEvaluation.hintsUsed,
+            mistakes: this.trainerEvaluation.mistakes,
+          },
+          locale,
+        );
+      }
+    }
+    if (this.inPuzzleTrainer) {
+      if (this.puzzleFeedbackSource !== null) {
+        this.applyPuzzleFeedback(this.puzzleFeedbackSource, locale);
+      }
+      if (this.puzzleLastEvaluation !== null) {
+        this.puzzleLastEvaluation = evaluatePuzzleStars(
+          {
+            thinkTimeSec: this.puzzleLastEvaluation.thinkTimeSec,
+            parSeconds: this.puzzleLastEvaluation.parSeconds,
+            hintsUsed: this.puzzleLastEvaluation.hintsUsed,
+            mistakes: this.puzzleLastEvaluation.mistakes,
+          },
+          locale,
+        );
+      }
+    }
+  }
+
   public async setViewMode(nextMode: ViewMode): Promise<void> {
     if (this.disposed) return;
     if (nextMode === '3d' && this.isLoading3D) return;
     const seq = ++this.viewModeSeq;
-    this.viewModeNotice = null;
+    this.setViewModeNotice(null);
 
     if (nextMode === '2d') {
       this.viewMode = '2d';
       saveViewMode('2d');
       this.isLoading = false;
       this.isLoading3D = false;
-      this.loadError = null;
+      this.setLoadError(null);
       this.loadProgress = null;
 
       this.hoveredPiece = null;
@@ -856,7 +1231,7 @@ export class ChessGameApp {
       saveViewMode('3d');
       this.isLoading = false;
       this.isLoading3D = false;
-      this.loadError = null;
+      this.setLoadError(null);
       this.loadProgress = null;
       this.sync3DSceneToCurrentState();
       this.emitState();
@@ -884,7 +1259,7 @@ export class ChessGameApp {
       saveViewMode('3d');
       this.isLoading = false;
       this.isLoading3D = false;
-      this.loadError = null;
+      this.setLoadError(null);
       this.loadProgress = null;
       this.sync3DSceneToCurrentState();
       this.emitState();
@@ -899,11 +1274,10 @@ export class ChessGameApp {
       this.isLoading = false;
       this.isLoading3D = false;
       this.loadProgress = null;
-      this.loadError = null;
+      this.setLoadError(null);
       this.viewMode = '2d';
       saveViewMode('2d');
-      this.viewModeNotice =
-        'Could not load 3D Sanctum right now. Staying in 2D Classic.';
+      this.setViewModeNotice('arena.notice.fallback2d');
       this.emitState();
     }
   }
@@ -914,7 +1288,7 @@ export class ChessGameApp {
 
   public dismissViewModeNotice(): void {
     if (this.viewModeNotice !== null) {
-      this.viewModeNotice = null;
+      this.setViewModeNotice(null);
       this.emitState();
     }
   }
@@ -1046,7 +1420,7 @@ export class ChessGameApp {
 
     if (this.viewMode === '2d') {
       this.isLoading = false;
-      this.loadError = null;
+      this.setLoadError(null);
       this.loadProgress = null;
       this.syncBoardStatusAndAtmosphere();
       this.resetGoalBaseline();
@@ -1056,7 +1430,7 @@ export class ChessGameApp {
 
     const seq = this.viewModeSeq;
     this.isLoading = true;
-    this.loadError = null;
+    this.setLoadError(null);
     this.loadProgress = {
       loaded: 0,
       total: this.manifest.pieces.length,
@@ -1092,13 +1466,13 @@ export class ChessGameApp {
       }
       this.isLoading = false;
       this.loadProgress = null;
-      this.loadError =
-        err instanceof Error ? err.message : 'Failed to load 3D chess pieces.';
+      this.setLoadError(err);
       this.emitState();
     }
   }
 
   public getState(): GameUIState {
+    const locale = getLocale();
     const status = this.game.getStatus();
     const history = this.game.getHistory();
     const livePieces = this.game.getPieces();
@@ -1150,13 +1524,16 @@ export class ChessGameApp {
     const activeDailyQuest = describeActiveQuest(
       ensuredMotivation.activeDaily!,
       'daily',
+      locale,
     );
     const activeWeeklyQuest = describeActiveQuest(
       ensuredMotivation.activeWeekly!,
       'weekly',
+      locale,
     );
 
     return {
+      locale,
       status,
       playerColor: this.playerColor,
       difficulty: this.difficulty,
@@ -1197,7 +1574,7 @@ export class ChessGameApp {
       currentTrackTitle: musicState.currentTrackTitle,
       musicVolume: musicState.volume,
       capturedSummary: computeCapturedSummary(history, livePieces),
-      recentMoves: formatRecentMoves(history, 8),
+      recentMoves: formatRecentMoves(history, 8, locale),
       matchElapsedSeconds: Math.floor(this.matchElapsedSeconds),
       aiHintsUsed: this.aiHintsUsed,
       undosUsed: this.undosUsed,
@@ -1271,7 +1648,7 @@ export class ChessGameApp {
       isLoading3D: this.isLoading3D,
       viewModeNotice: this.viewModeNotice,
       board2d: this.buildBoard2DSnapshot(status, livePieces, lastMove),
-      goals: evaluateGoals(activeProfile),
+      goals: evaluateGoals(activeProfile, locale),
       dailyQuest: getProfileDailyQuest(this.dailyQuestStore, activeProfile.id),
       activeDailyQuest,
       activeWeeklyQuest,
@@ -1472,19 +1849,16 @@ export class ChessGameApp {
       this.trainerStepHintLevel = 1;
       this.trainerHintsUsed += 1;
       this.setActiveBoardHint(expected.from, null);
-      this.trainerFeedback = {
-        tone: 'neutral',
-        text: 'Hint: move the highlighted piece.',
-      };
+      this.setTrainerFeedback({ kind: 'hint_piece' });
       this.soundEngine.playSelect();
     } else if (this.trainerStepHintLevel === 1) {
       this.trainerStepHintLevel = 2;
       this.trainerHintsUsed += 1;
       this.setActiveBoardHint(expected.from, expected.to);
-      this.trainerFeedback = {
-        tone: 'neutral',
-        text: `Hint: play ${expected.san}.`,
-      };
+      this.setTrainerFeedback({
+        kind: 'hint_move',
+        stepIndex: this.trainerStepIndex,
+      });
       this.soundEngine.playSelect();
     } else {
       // Already at full hint (level 2): keep showing without double-charging
@@ -1660,15 +2034,19 @@ export class ChessGameApp {
       this.puzzleStepHintLevel = 1;
       this.puzzleHintsUsed += 1;
       this.setActiveBoardHint(expected.from, null);
-      this.puzzleFeedbackKind = 'hint';
-      this.puzzleFeedbackText = `Hint: look closely at the piece on ${expected.from.toUpperCase()}.`;
+      this.setPuzzleFeedback({
+        kind: 'hint_square',
+        stepIndex: this.puzzleStepIndex,
+      });
       this.soundEngine.playSelect();
     } else if (this.puzzleStepHintLevel === 1) {
       this.puzzleStepHintLevel = 2;
       this.puzzleHintsUsed += 1;
       this.setActiveBoardHint(expected.from, expected.to);
-      this.puzzleFeedbackKind = 'hint';
-      this.puzzleFeedbackText = `Reveal: play ${expected.san} (${expected.from} to ${expected.to}).`;
+      this.setPuzzleFeedback({
+        kind: 'reveal_move',
+        stepIndex: this.puzzleStepIndex,
+      });
       this.soundEngine.playSelect();
     } else {
       this.setActiveBoardHint(expected.from, expected.to);
@@ -2160,7 +2538,7 @@ export class ChessGameApp {
     if (this.cloudSyncStatus === 'signing_in' || this.isDeletingCloudAccount) return;
     this.cloudSyncStatus = 'signing_in';
     this.cloudStatusTone = 'neutral';
-    this.cloudStatusMessage = 'Opening Google Sign-In...';
+    this.setCloudStatusMessageKey('cloud.status.openingSignIn');
     this.emitState();
 
     try {
@@ -2171,8 +2549,7 @@ export class ChessGameApp {
       if (this.disposed) return;
       this.cloudSyncStatus = this.cloudUser ? 'error' : 'guest';
       this.cloudStatusTone = 'error';
-      this.cloudStatusMessage =
-        err instanceof Error ? err.message : 'Google Sign-In failed.';
+      this.setCloudStatusFromError(err, 'cloud.status.signInFailed');
       this.emitState();
     }
   }
@@ -2187,7 +2564,7 @@ export class ChessGameApp {
     this.cloudLinkedProfileId = null;
     this.cloudSyncStatus = 'guest';
     this.cloudStatusTone = 'neutral';
-    this.cloudStatusMessage = null;
+    this.setCloudStatusMessageKey(null);
     this.emitState();
 
     try {
@@ -2211,7 +2588,7 @@ export class ChessGameApp {
 
     this.cloudSyncStatus = 'deleting';
     this.cloudStatusTone = 'neutral';
-    this.cloudStatusMessage = 'Deleting cloud profile and leaderboard entry...';
+    this.setCloudStatusMessageKey('cloud.status.deletingAccount');
     this.emitState();
 
     try {
@@ -2239,19 +2616,18 @@ export class ChessGameApp {
 
       this.cloudSyncStatus = 'guest';
       this.cloudStatusTone = 'success';
-      this.cloudStatusMessage = clearLocalProfile
-        ? 'Account, cloud data, and local profile permanently deleted.'
-        : 'Cloud account and leaderboard entry deleted. Local browser save kept.';
+      this.setCloudStatusMessageKey(
+        clearLocalProfile
+          ? 'cloud.status.deletedAll'
+          : 'cloud.status.deletedCloudOnly',
+      );
       this.emitState();
       void this.refreshGlobalLeaderboard();
     } catch (err) {
       if (this.disposed || deleteSeq !== this.cloudAuthSeq) return;
       this.cloudSyncStatus = this.cloudUser ? 'error' : 'guest';
       this.cloudStatusTone = 'error';
-      this.cloudStatusMessage =
-        err instanceof Error
-          ? err.message
-          : 'Unable to delete account right now. Please try again.';
+      this.setCloudStatusFromError(err, 'cloud.status.deleteFailed');
       this.emitState();
     } finally {
       this.isDeletingCloudAccount = false;
@@ -2286,6 +2662,7 @@ export class ChessGameApp {
     if (sortBy === 'dedication') {
       const reqSeq = ++this.leaderboardDedicationReqSeq;
       this.globalDedicationLeaderboardLoading = true;
+      this.globalDedicationLeaderboardErrorSource = null;
       this.globalDedicationLeaderboardError = null;
       this.emitState();
 
@@ -2294,15 +2671,17 @@ export class ChessGameApp {
         if (this.disposed || reqSeq !== this.leaderboardDedicationReqSeq) return;
         this.globalDedicationLeaderboard = rows;
         this.globalDedicationLeaderboardLoading = false;
+        this.globalDedicationLeaderboardErrorSource = null;
         this.globalDedicationLeaderboardError = null;
         this.emitState();
       } catch (err) {
         if (this.disposed || reqSeq !== this.leaderboardDedicationReqSeq) return;
         this.globalDedicationLeaderboardLoading = false;
-        this.globalDedicationLeaderboardError =
-          err instanceof Error
-            ? err.message
-            : 'Unable to load Global Dedication Top 50 right now.';
+        this.globalDedicationLeaderboardErrorSource = { err };
+        this.globalDedicationLeaderboardError = formatCloudError(
+          err,
+          'cloud.error.leaderboardDedicationGeneric',
+        );
         this.emitState();
       }
       return;
@@ -2310,6 +2689,7 @@ export class ChessGameApp {
 
     const reqSeq = ++this.leaderboardEloReqSeq;
     this.globalLeaderboardLoading = true;
+    this.globalLeaderboardErrorSource = null;
     this.globalLeaderboardError = null;
     this.emitState();
 
@@ -2318,15 +2698,17 @@ export class ChessGameApp {
       if (this.disposed || reqSeq !== this.leaderboardEloReqSeq) return;
       this.globalLeaderboard = rows;
       this.globalLeaderboardLoading = false;
+      this.globalLeaderboardErrorSource = null;
       this.globalLeaderboardError = null;
       this.emitState();
     } catch (err) {
       if (this.disposed || reqSeq !== this.leaderboardEloReqSeq) return;
       this.globalLeaderboardLoading = false;
-      this.globalLeaderboardError =
-        err instanceof Error
-          ? err.message
-          : 'Unable to load Global Top 50 right now.';
+      this.globalLeaderboardErrorSource = { err };
+      this.globalLeaderboardError = formatCloudError(
+        err,
+        'cloud.error.leaderboardGeneric',
+      );
       this.emitState();
     }
   }
@@ -2381,7 +2763,7 @@ export class ChessGameApp {
     }
 
     this.cloudSyncStatus = 'syncing';
-    this.cloudStatusMessage = null;
+    this.setCloudStatusMessageKey(null);
     this.emitState();
 
     try {
@@ -2398,7 +2780,7 @@ export class ChessGameApp {
       }
       this.cloudSyncStatus = 'synced';
       this.cloudStatusTone = 'neutral';
-      this.cloudStatusMessage = null;
+      this.setCloudStatusMessageKey(null);
       this.emitState();
       if (refreshLeaderboardAfter) {
         void this.refreshGlobalLeaderboard();
@@ -2413,8 +2795,7 @@ export class ChessGameApp {
       }
       this.cloudSyncStatus = 'error';
       this.cloudStatusTone = 'error';
-      this.cloudStatusMessage =
-        err instanceof Error ? err.message : 'Cloud sync failed.';
+      this.setCloudStatusFromError(err, 'cloud.status.syncFailed');
       this.emitState();
     }
   }
@@ -2438,7 +2819,7 @@ export class ChessGameApp {
       if (this.cloudSyncStatus !== 'signing_in') {
         this.cloudSyncStatus = 'guest';
         this.cloudStatusTone = 'neutral';
-        this.cloudStatusMessage = null;
+        this.setCloudStatusMessageKey(null);
       }
       this.emitState();
       return;
@@ -2462,7 +2843,7 @@ export class ChessGameApp {
     this.cloudLinkedProfileId = null;
     this.cloudSyncStatus = 'syncing';
     this.cloudStatusTone = 'neutral';
-    this.cloudStatusMessage = 'Syncing cloud profile...';
+    this.setCloudStatusMessageKey('cloud.status.syncingProfile');
     this.emitState();
 
     try {
@@ -2523,15 +2904,14 @@ export class ChessGameApp {
       this.cloudHydratedUid = user.uid;
       this.cloudSyncStatus = 'synced';
       this.cloudStatusTone = 'neutral';
-      this.cloudStatusMessage = null;
+      this.setCloudStatusMessageKey(null);
       this.emitState();
       void this.refreshGlobalLeaderboard();
     } catch (err) {
       if (this.disposed || authSeq !== this.cloudAuthSeq) return;
       this.cloudSyncStatus = 'error';
       this.cloudStatusTone = 'error';
-      this.cloudStatusMessage =
-        err instanceof Error ? err.message : 'Cloud sync failed.';
+      this.setCloudStatusFromError(err, 'cloud.status.syncFailed');
       this.emitState();
     }
   }
@@ -2548,10 +2928,11 @@ export class ChessGameApp {
     this.profileStore = ensureActiveProfileQuests(this.profileStore).state;
     saveProfileStore(this.profileStore);
     if (this.cloudUser && this.cloudLinkedProfileId) {
-      this.cloudStatusMessage =
+      this.setCloudStatusMessageKey(
         profileId === this.cloudLinkedProfileId
           ? null
-          : 'Local profile active (Google Cloud sync paused)';
+          : 'cloud.status.localProfilePaused',
+      );
     }
     this.resetTrainerModesForProfileSwitch();
     this.restoreActiveProfileMatch();
@@ -2561,7 +2942,7 @@ export class ChessGameApp {
 
   public createProfile(name: string): { ok: true } | { ok: false; error: string } {
     if (this.disposed) {
-      return { ok: false, error: 'Application is closed.' };
+      return { ok: false, error: t('app.error.closed') };
     }
     this.persistActiveMatchSnapshot();
     const created = createProfileInStore(this.profileStore, name);
@@ -2573,8 +2954,7 @@ export class ChessGameApp {
     this.profileStore = ensureActiveProfileQuests(this.profileStore).state;
     saveProfileStore(this.profileStore);
     if (this.cloudUser && this.cloudLinkedProfileId) {
-      this.cloudStatusMessage =
-        'Local profile active (Google Cloud sync paused)';
+      this.setCloudStatusMessageKey('cloud.status.localProfilePaused');
     }
     this.resetTrainerModesForProfileSwitch();
     this.restoreActiveProfileMatch();
@@ -2588,7 +2968,7 @@ export class ChessGameApp {
     name: string,
   ): { ok: true } | { ok: false; error: string } {
     if (this.disposed) {
-      return { ok: false, error: 'Application is closed.' };
+      return { ok: false, error: t('app.error.closed') };
     }
     const renamed = renameProfileInStore(this.profileStore, profileId, name);
     if ('error' in renamed) {
@@ -2605,12 +2985,12 @@ export class ChessGameApp {
     profileId: string,
   ): { ok: true } | { ok: false; error: string } {
     if (this.disposed) {
-      return { ok: false, error: 'Application is closed.' };
+      return { ok: false, error: t('app.error.closed') };
     }
     if (this.cloudUser && this.cloudLinkedProfileId === profileId) {
       return {
         ok: false,
-        error: 'Sign out of Google before deleting your cloud-linked profile.',
+        error: t('profile.error.signOutBeforeDeleteCloud'),
       };
     }
     const activeBefore = getActiveProfile(this.profileStore).id;
@@ -2632,10 +3012,11 @@ export class ChessGameApp {
     saveDailyQuestStore(this.dailyQuestStore);
     const activeAfter = getActiveProfile(this.profileStore).id;
     if (this.cloudUser && this.cloudLinkedProfileId) {
-      this.cloudStatusMessage =
+      this.setCloudStatusMessageKey(
         activeAfter === this.cloudLinkedProfileId
           ? null
-          : 'Local profile active (Google Cloud sync paused)';
+          : 'cloud.status.localProfilePaused',
+      );
     }
     if (activeAfter !== activeBefore) {
       this.resetTrainerModesForProfileSwitch();
@@ -2659,7 +3040,7 @@ export class ChessGameApp {
     rawJson: string,
   ): { ok: true; count: number } | { ok: false; error: string } {
     if (this.disposed) {
-      return { ok: false, error: 'Application is closed.' };
+      return { ok: false, error: t('app.error.closed') };
     }
     const imported = importProfileStoreJson(rawJson);
     if ('error' in imported) {
@@ -3196,13 +3577,10 @@ export class ChessGameApp {
     this.trainerMistakes = 0;
     this.trainerCompleted = false;
     this.trainerEvaluation = null;
-    this.trainerFeedback = null;
+    this.setTrainerFeedback(null);
 
     if (!this.isTrainerPlayersTurn()) {
-      this.trainerFeedback = {
-        tone: 'neutral',
-        text: 'Opponent opening...',
-      };
+      this.setTrainerFeedback({ kind: 'opponent_opening' });
       this.scheduleTrainerOpponentReply(500);
     } else {
       this.applyTrainerTurnPrompt();
@@ -3221,16 +3599,13 @@ export class ChessGameApp {
     const expected = opening.moves[this.trainerStepIndex];
     if (this.trainerMode === 'guided') {
       this.setActiveBoardHint(expected.from, expected.to);
-      this.trainerFeedback = {
-        tone: 'neutral',
-        text: expected.note,
-      };
+      this.setTrainerFeedback({
+        kind: 'guided_prompt',
+        stepIndex: this.trainerStepIndex,
+      });
     } else {
       this.clearActiveBoardHint();
-      this.trainerFeedback = {
-        tone: 'neutral',
-        text: 'Play the next book move from memory.',
-      };
+      this.setTrainerFeedback({ kind: 'drill_prompt' });
     }
   }
 
@@ -3367,12 +3742,10 @@ export class ChessGameApp {
     this.renderer.domElement.style.cursor = 'default';
     this.board.setLastMove(moveResult.record.from, moveResult.record.to);
 
+    const playedStepIndex = this.trainerStepIndex;
     this.trainerStepIndex += 1;
     this.trainerStepHintLevel = 0;
-    this.trainerFeedback = {
-      tone: 'good',
-      text: `${expected.san}: ${expected.note}`,
-    };
+    this.setTrainerFeedback({ kind: 'good_move', stepIndex: playedStepIndex });
 
     this.isAnimating = true;
     this.emitState();
@@ -3532,10 +3905,12 @@ export class ChessGameApp {
     const isPerfect = this.rushScore >= this.rushQueue.length;
     this.puzzleStatus = 'rush_over';
     this.puzzlePending = false;
-    this.puzzleFeedbackKind = isPerfect ? 'success' : 'info';
-    this.puzzleFeedbackText = isPerfect
-      ? `PERFECT RUSH! ${this.rushScore}/${this.rushQueue.length} puzzles solved!`
-      : `Rush Complete! ${this.rushScore}/${this.rushQueue.length} puzzles solved.`;
+    this.setPuzzleFeedback({
+      kind: 'rush_finished',
+      isPerfect,
+      score: this.rushScore,
+      total: this.rushQueue.length,
+    });
     this.soundEngine.playGameOver(isPerfect ? 'win' : 'draw');
     this.emitState();
   }
@@ -3611,8 +3986,7 @@ export class ChessGameApp {
     this.puzzleMistakes = 0;
     this.puzzleStepHintLevel = 0;
     this.puzzleStatus = 'setup';
-    this.puzzleFeedbackKind = 'info';
-    this.puzzleFeedbackText = 'Setting up tactical position...';
+    this.setPuzzleFeedback({ kind: 'setting_up' });
     this.puzzleLastEvaluation = null;
     this.puzzleLastRatingDelta = null;
     this.puzzleRatingUpdatedForCurrent = false;
@@ -3648,9 +4022,7 @@ export class ChessGameApp {
     if (!moveResult) {
       this.puzzleStatus = 'playing';
       this.puzzlePending = false;
-      const sideLabel = puzzle.side === 'w' ? 'White' : 'Black';
-      this.puzzleFeedbackKind = 'info';
-      this.puzzleFeedbackText = `${sideLabel} to move. Find the best tactic!`;
+      this.setPuzzleFeedback({ kind: 'side_to_move' });
       this.emitState();
       return;
     }
@@ -3671,9 +4043,7 @@ export class ChessGameApp {
         this.puzzlePending = false;
         this.syncBoardStatusAndAtmosphere();
         this.puzzleStatus = 'playing';
-        const sideLabel = puzzle.side === 'w' ? 'White' : 'Black';
-        this.puzzleFeedbackKind = 'info';
-        this.puzzleFeedbackText = `${sideLabel} to move. Find the best tactic!`;
+        this.setPuzzleFeedback({ kind: 'side_to_move' });
         this.emitState();
       }
       return;
@@ -3696,9 +4066,7 @@ export class ChessGameApp {
 
     this.puzzleStatus = 'playing';
     this.puzzlePending = false;
-    const sideLabel = puzzle.side === 'w' ? 'White' : 'Black';
-    this.puzzleFeedbackKind = 'info';
-    this.puzzleFeedbackText = `${sideLabel} to move. Find the best tactic!`;
+    this.setPuzzleFeedback({ kind: 'side_to_move' });
     this.emitState();
   }
 
@@ -3750,8 +4118,7 @@ export class ChessGameApp {
 
       if (this.puzzleMode === 'library') {
         this.soundEngine.playSelect();
-        this.puzzleFeedbackKind = 'error';
-        this.puzzleFeedbackText = 'Not quite. Try another move or use Hint.';
+        this.setPuzzleFeedback({ kind: 'not_quite' });
         this.emitState();
         return;
       }
@@ -3765,8 +4132,10 @@ export class ChessGameApp {
       this.puzzleLastRatingDelta = miss.ratingDelta;
       this.rushRatingDeltaTotal += miss.ratingDelta;
       this.setActiveBoardHint(expected.from, expected.to);
-      this.puzzleFeedbackKind = 'error';
-      this.puzzleFeedbackText = `Missed! Best was ${expected.san}.`;
+      this.setPuzzleFeedback({
+        kind: 'rush_missed',
+        stepIndex: this.puzzleStepIndex,
+      });
 
       if (this.rushLives <= 0) {
         this.rushIsNewBest =
@@ -3825,6 +4194,7 @@ export class ChessGameApp {
     this.renderer.domElement.style.cursor = 'default';
     this.board.setLastMove(moveResult.record.from, moveResult.record.to);
 
+    const playedStepIndex = this.puzzleStepIndex;
     this.puzzleStepIndex += 1;
     this.puzzleStepHintLevel = 0;
 
@@ -3871,8 +4241,7 @@ export class ChessGameApp {
 
     this.puzzleStatus = 'awaiting_reply';
     this.puzzlePending = true;
-    this.puzzleFeedbackKind = 'success';
-    this.puzzleFeedbackText = `${expected.san}: ${expected.note}`;
+    this.setPuzzleFeedback({ kind: 'step_good', stepIndex: playedStepIndex });
     this.emitState();
 
     this.puzzleTimer = window.setTimeout(() => {
@@ -3936,9 +4305,7 @@ export class ChessGameApp {
         this.puzzlePending = false;
         this.syncBoardStatusAndAtmosphere();
         this.puzzleStatus = 'playing';
-        const sideLabel = puzzle.side === 'w' ? 'White' : 'Black';
-        this.puzzleFeedbackKind = 'info';
-        this.puzzleFeedbackText = `${sideLabel} to move. Find the best tactic!`;
+        this.setPuzzleFeedback({ kind: 'side_to_move' });
         this.emitState();
       }
       return;
@@ -3952,6 +4319,7 @@ export class ChessGameApp {
       return;
     }
 
+    const replyStepIndex = this.puzzleStepIndex;
     this.isAnimating = false;
     this.puzzlePending = false;
     this.puzzleStepIndex += 1;
@@ -3969,10 +4337,10 @@ export class ChessGameApp {
     }
 
     this.puzzleStatus = 'playing';
-    this.puzzleFeedbackKind = 'info';
-    this.puzzleFeedbackText = replyStep.note
-      ? `${replyStep.san}: ${replyStep.note} Find the continuation!`
-      : 'Find the winning continuation!';
+    this.setPuzzleFeedback({
+      kind: 'reply_continuation',
+      stepIndex: replyStepIndex,
+    });
     this.emitState();
   }
 
@@ -4027,8 +4395,7 @@ export class ChessGameApp {
         result.mainEloDelta > 0 ? result.mainEloDelta : null;
       this.puzzleStatus = 'solved';
       this.puzzlePending = false;
-      this.puzzleFeedbackKind = 'success';
-      this.puzzleFeedbackText = puzzle.explanation;
+      this.setPuzzleFeedback({ kind: 'solved_explanation' });
       this.soundEngine.playPromotion();
       this.evaluateAndCelebrateProgress({
         type: 'puzzle_solve',
@@ -4078,11 +4445,11 @@ export class ChessGameApp {
 
     this.puzzleStatus = 'solved';
     this.puzzlePending = true;
-    this.puzzleFeedbackKind = 'success';
-    this.puzzleFeedbackText =
-      result.mainEloDelta > 0
-        ? `Correct! +1 (Score: ${this.rushScore}) · Chess Elo +${result.mainEloDelta}`
-        : `Correct! +1 (Score: ${this.rushScore})`;
+    this.setPuzzleFeedback({
+      kind: 'rush_correct',
+      score: this.rushScore,
+      mainEloDelta: result.mainEloDelta,
+    });
     this.emitState();
 
     this.puzzleTimer = window.setTimeout(() => {
@@ -4530,13 +4897,11 @@ export class ChessGameApp {
               this.trainerMistakes += 1;
             }
             this.soundEngine.playSelect();
-            this.trainerFeedback = {
-              tone: 'warn',
-              text:
-                this.trainerMode === 'guided'
-                  ? `Follow the highlighted book move: ${expected.san}`
-                  : 'Not the book move. Try again or press Hint.',
-            };
+            this.setTrainerFeedback(
+              this.trainerMode === 'guided'
+                ? { kind: 'wrong_guided', stepIndex: this.trainerStepIndex }
+                : { kind: 'wrong_drill' },
+            );
             this.emitState();
           }
           return;

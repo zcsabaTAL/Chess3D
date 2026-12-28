@@ -1,4 +1,6 @@
 import type { AIDifficulty } from './types.ts';
+import { getLocale, type Locale } from '../i18n/locale.ts';
+import { t, type MessageKey } from '../i18n/messages.ts';
 
 export const STARTING_ELO = 0;
 export const MIN_ELO = 0;
@@ -36,6 +38,23 @@ export const AI_DIFFICULTY_INFO: Record<AIDifficulty, AIDifficultyInfo> = {
   master: AI_DIFFICULTY_LIST[5],
   grandmaster: AI_DIFFICULTY_LIST[6],
 };
+
+const DIFFICULTY_MESSAGE_KEYS: Record<AIDifficulty, MessageKey> = {
+  beginner: 'difficulty.beginner',
+  novice: 'difficulty.novice',
+  apprentice: 'difficulty.apprentice',
+  casual: 'difficulty.casual',
+  tactical: 'difficulty.tactical',
+  master: 'difficulty.master',
+  grandmaster: 'difficulty.grandmaster',
+};
+
+export function getDifficultyLabel(
+  id: AIDifficulty,
+  locale: Locale = getLocale(),
+): string {
+  return t(DIFFICULTY_MESSAGE_KEYS[id], undefined, locale);
+}
 
 export type MatchOutcome = 'win' | 'draw' | 'loss';
 

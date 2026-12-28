@@ -1,4 +1,6 @@
 import type { ChessColor, PromotionPiece, SquareName } from './types.ts';
+import { getLocale, type Locale } from '../i18n/locale.ts';
+import { t, type MessageKey } from '../i18n/messages.ts';
 
 export type PuzzleTier = 'beginner' | 'tactical' | 'club' | 'master';
 export type PuzzleDifficultyTier = PuzzleTier;
@@ -118,6 +120,39 @@ export const PUZZLE_THEME_LABELS: Record<PuzzleTheme, string> = {
   deflection: 'Deflection',
   promotion: 'Promotion',
 };
+
+const PUZZLE_TIER_MESSAGE_KEYS: Record<PuzzleTier, MessageKey> = {
+  beginner: 'puzzleTier.beginner',
+  tactical: 'puzzleTier.tactical',
+  club: 'puzzleTier.club',
+  master: 'puzzleTier.master',
+};
+
+const PUZZLE_THEME_MESSAGE_KEYS: Record<PuzzleTheme, MessageKey> = {
+  mate_in_1: 'puzzleTheme.mate_in_1',
+  mate_in_2: 'puzzleTheme.mate_in_2',
+  mate_in_3: 'puzzleTheme.mate_in_3',
+  fork: 'puzzleTheme.fork',
+  pin_skewer: 'puzzleTheme.pin_skewer',
+  sacrifice: 'puzzleTheme.sacrifice',
+  discovered_attack: 'puzzleTheme.discovered_attack',
+  deflection: 'puzzleTheme.deflection',
+  promotion: 'puzzleTheme.promotion',
+};
+
+export function getPuzzleTierLabel(
+  tier: PuzzleTier,
+  locale: Locale = getLocale(),
+): string {
+  return t(PUZZLE_TIER_MESSAGE_KEYS[tier], undefined, locale);
+}
+
+export function getPuzzleThemeLabel(
+  theme: PuzzleTheme,
+  locale: Locale = getLocale(),
+): string {
+  return t(PUZZLE_THEME_MESSAGE_KEYS[theme], undefined, locale);
+}
 
 const TIER_ORDER: readonly PuzzleTier[] = [
   'beginner',
@@ -2838,6 +2873,7 @@ export function getPuzzleById(id: string): PuzzleDefinition | undefined {
 
 export function evaluatePuzzleStars(
   input: PuzzleStarEvaluationInput,
+  locale: Locale = getLocale(),
 ): PuzzleStarEvaluation {
   const thinkTimeSec =
     typeof input.thinkTimeSec === 'number' && Number.isFinite(input.thinkTimeSec)
@@ -2861,16 +2897,16 @@ export function evaluatePuzzleStars(
 
   if (hintsUsed === 0 && mistakes === 0 && thinkTimeSec <= parSeconds) {
     stars = 3;
-    summary = 'Mastered! Flawless solve within par time.';
+    summary = t('puzzle.eval.threeStars', undefined, locale);
   } else if (hintsUsed === 0 && mistakes === 0) {
     stars = 2;
-    summary = `Clean solve! Beat the ${parSeconds}s par time for ★★★.`;
+    summary = t('puzzle.eval.twoStarsOvertime', { parSeconds }, locale);
   } else if (hintsUsed <= 1 && mistakes <= 1) {
     stars = 2;
-    summary = `Solid tactic! Solve with 0 hints and 0 mistakes within ${parSeconds}s for ★★★.`;
+    summary = t('puzzle.eval.twoStarsSolid', { parSeconds }, locale);
   } else {
     stars = 1;
-    summary = 'Puzzle solved! Trim hints and mistakes to earn more stars.';
+    summary = t('puzzle.eval.oneStar', undefined, locale);
   }
 
   return {
